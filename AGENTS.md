@@ -6,7 +6,7 @@ Issues are tracked as GitHub issues on `kihyun1998/justpdf` via the `gh` CLI. Se
 
 ### Triage labels
 
-Uses the canonical five-role label vocabulary unchanged (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Uses the canonical five triage roles; the `needs-triage` role is labelled `needs-grill`, the other four (`needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) keep their names. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
