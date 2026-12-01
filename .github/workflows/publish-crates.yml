@@ -1,0 +1,52 @@
+name: publish-crates
+
+on:
+  push:
+    tags:
+      - "justpdf-v*"
+      - "justpdf-core-v*"
+      - "justpdf-render-v*"
+      - "justpdf-formats-v*"
+      - "justpdf-special-v*"
+      - "justpdf-cli-v*"
+      - "justpdf-ffi-v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Crate and version from the tag
+        id: tag
+        run: |
+          crate="${GITHUB_REF_NAME%-v*}"
+          version="${GITHUB_REF_NAME##*-v}"
+          manifest="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .version')"
+          if [ -z "$manifest" ]; then
+            echo "no workspace crate named $crate" >&2
+            exit 1
+          fi
+          if [ "$version" != "$manifest" ]; then
+            echo "tag $GITHUB_REF_NAME does not match $crate $manifest" >&2
+            exit 1
+          fi
+          echo "crate=$crate" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      - name: Publish
+        run: cargo publish -p "${{ steps.tag.outputs.crate }}" --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
