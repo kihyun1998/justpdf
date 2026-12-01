@@ -175,6 +175,12 @@ All notable changes to this project will be documented in this file.
 - **CI feature-isolation check** — `cargo tree` prints ASCII glyphs on CI, so the script's checks were failing or vacuous; they now match dependency names directly (#62)
 - **Encryption round-trip** — binary strings with bytes ≥ 0x7F (e.g. `/O`, `/U`) were written as literal strings and corrupted, so some password pairs produced files that could not be opened. Such strings are now hex-encoded (#20)
 
+## [0.1.4] - 2026-12-01 (justpdf-compress-wasm)
+
+### Changed
+- **Built from the current core** — npm 0.1.3 was built from core as of 2026-05-08. 0.1.4 carries every core change listed under [Unreleased] since then, among them 20-byte cross-reference table entries (#102), which `qpdf --check` rejected in 0.1.3 (#465). The JavaScript API is unchanged.
+- **Published from CI** — through npm trusted publishing, with a provenance attestation.
+
 ## [0.1.4] - 2026-05-08 (justpdf-core)
 
 ### Fixed

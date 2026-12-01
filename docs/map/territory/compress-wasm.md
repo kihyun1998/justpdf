@@ -34,14 +34,14 @@ A WASM module that compresses PDFs in the browser with no server. It exposes onl
 ## Blast radius
 - [Compress presets](compress-presets.md) — `compress` accepts exactly the names `from_preset` knows, and the README and doc comment describe what each does.
 - [Compress pipeline](compress-pipeline.md) — `CompressStats` and `AnalyzeResult` are copied field by field; a new field is invisible here until copied, and a renamed one breaks the build. `analyze_pdf`'s image count is what the web's sanity check compares.
-- [Crate publishing](crate-publishing.md) — the dependency on core has a `path` and no `version`, so `cargo publish` would refuse the crate (inferred, not run); it is not on crates.io (measured, `cargo search justpdf-compress-wasm` finds nothing, 2026-10-30). No workflow in `.github/workflows/` builds or publishes the npm package.
+- [Crate publishing](crate-publishing.md) — the dependency on core has a `path` and no `version`, so `cargo publish` would refuse the crate (inferred, not run); it is not on crates.io (measured, `cargo search justpdf-compress-wasm` finds nothing, 2026-10-30). `.github/workflows/publish-compress-wasm.yml` builds and publishes the npm package on a `compress-wasm-v*` tag.
 - [CI](ci.md) — CI checks and tests this crate only for the host target (`cargo check --workspace`, `cargo test --workspace`); no job builds it for wasm32, so a change that breaks the wasm32 build passes CI.
 - The external repo just-pdf-web (not a node of this map) — renaming `compress`, `analyze`, a getter it reads, or a preset name breaks its worker and its `Preset` type when it upgrades; `^0.1.3` takes any 0.1.x release without a change on its side.
 
 ## Known holes / open
 - `compress_advanced` truncates `jpeg_quality` and nothing range-checks it; `compress_custom(…, 0, …)` encodes at quality 1; with `jpeg_quality` 0 and `max_dpi > 0` images are still re-encoded at q75 (README says so). Decided on #57 (triage, 2026-10-07): 0 = off, 1–100 pass, anything else a JS error, taken as a type wide enough to check; `None` plus downscaling stays q75 with the docs fixed. Tracked: #57.
 - `extreme` removes embedded files, which breaks ZUGFeRD/Factur-X invoices; the README warns. Tracked: #58.
-- The npm package lags the repository by every compress fix since 2026-05-08 (measured above). No issue tracks a release. Open question for the maintainer: how is the npm package built and published (no workflow does it)?
-- No job builds the crate for wasm32 or runs `wasm-pack` (above). #201 asks for wasm32 builds of the bindings outside the workspace (`justpdf-wasm` and others), not this crate.
+- The npm package lags the repository by every compress fix since 2026-05-08 (measured above) until 0.1.4 is published. A local `wasm-pack` build of 0.1.4 at `4d0875d` writes 20-byte xref entries where npm 0.1.3 writes 21 (measured 2026-12-01, `medium` preset on `interest_free_loans_brochure.pdf`). Tracked: #465.
+- Only the publish workflow builds the crate for wasm32, on a release tag; CI does not, so a change that breaks the wasm32 build passes CI until the next tag. #201 asks for wasm32 builds of the bindings outside the workspace (`justpdf-wasm` and others), not this crate.
 - just-pdf-web's sanity check fails on a correct output when dedup or GC removes an image stream ([Compress pipeline](compress-pipeline.md), measured on `testpdf.pdf`).
 - The crate has no tests of its own (no `#[test]` and no wasm-bindgen tests in `src/lib.rs`, read at 88b2a08); the JS surface is exercised only by just-pdf-web.

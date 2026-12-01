@@ -1,7 +1,7 @@
 # Crate publishing
 
 ## What it is
-Publishing to crates.io (each crate), npm (compress-wasm, node, wasm) and PyPI (python), plus the version requirements between crates and the CHANGELOG. The repository's workflows have no publishing step; it is done by hand, and the procedure is not written down.
+Publishing to crates.io (each crate), npm (compress-wasm, node, wasm) and PyPI (python), plus the version requirements between crates and the CHANGELOG. Only `justpdf-compress-wasm` has a publishing workflow (`.github/workflows/publish-compress-wasm.yml`, npm trusted publishing on a `compress-wasm-v*` tag); every other crate and binding is published by hand, and that procedure is not written down.
 
 ## Governing decisions
 - [ADR-0006](../../adr/0006-breaking-changes-are-allowed-before-1-0.md) — before 1.0 a public-API break is allowed when it gets the design right; it is recorded under **Changed** in `CHANGELOG.md` and the release bumps the minor version (0.x semver).
@@ -14,10 +14,12 @@ Status: ADR-0006 sets the bump rule; the rest is read from the manifests and the
 - `justpdf-compress-wasm` depends on core by `path` only, with no `version` and no `publish = false`; `cargo publish --dry-run -p justpdf-compress-wasm` fails: "all dependencies must have a version requirement specified when publishing" (measured 2026-10-30).
 - `justpdf-core` has no `include`/`exclude`, so its `tests/fixtures` (a 431 KB font among them) ship in the crate (#66, measured 2026-09-23). No workspace manifest has `include`/`exclude` (read 2026-10-30).
 - Binding package metadata is kept apart from the crate version: `justpdf-node/package.json` says `0.1.0` against `Cargo.toml` `0.1.2`; `justpdf-python/pyproject.toml` has no version at all, which stops maturin (#201).
+- `publish-compress-wasm.yml` (added for #465, read 2026-12-01): a `compress-wasm-v<version>` tag push fails unless the tag matches `justpdf-compress-wasm/Cargo.toml`'s version, builds with `wasm-pack build --target web --release --scope kihyun1998` (the README's target; npm 0.1.3 is the same shape, `"type": "module"`) and runs `npm publish` through npm trusted publishing: OIDC with `id-token: write` and no token, provenance attached because the repository is public. npm's side, the trusted publisher entry naming this repository and workflow file, is set on npmjs.com and is not in the repository. npm requires CLI 11.5.1+ and Node 22.14+, a GitHub-hosted runner, and a first successful publish within 2 days of creating the entry (docs.npmjs.com/trusted-publishers, read 2026-12-01).
 - The CHANGELOG's `[Unreleased]` collects what has merged since core 0.1.4. Which crate a heading belongs to lives only in the parenthetical on the heading (`## [0.1.4] - 2026-05-08 (justpdf-core)`); the 0.1.2 releases of the other crates have no heading of their own (read 2026-10-30).
 
 ## Code
 - `CHANGELOG.md` — `[Unreleased]`, `[0.1.4]`, `[0.1.3]`, `[0.1.0]`
+- `.github/workflows/publish-compress-wasm.yml` — job `publish`
 - `justpdf-compress-wasm/Cargo.toml` — `justpdf-core` (path only)
 - `justpdf-core/Cargo.toml` — `version`
 - `justpdf-node/package.json` — `version`
@@ -38,7 +40,7 @@ Status: ADR-0006 sets the bump rule; the rest is read from the manifests and the
 - [Facade](facade.md) — ADR-0006's minor bump on a break applies to the facade's re-exports of core and render too.
 
 ## Known holes / open
-- The publishing procedure is not written down anywhere, and no workflow publishes.
+- For every crate and binding other than compress-wasm, the publishing procedure is not written down and no workflow publishes.
 - `justpdf-compress-wasm` cannot be published to crates.io as it stands (above); whether it should be (or should carry `publish = false`) is an open question for the maintainer.
 - The PyPI name `justpdf` is taken; the npm names the READMEs use are unpublished (above). Open question for the maintainer: under which names the bindings will be published.
 - Test fixtures ship in the core crate. Tracked: #66
