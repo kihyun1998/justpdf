@@ -12,7 +12,7 @@ Two stages behind the `compress_streams` knob. `compress_raw_streams` Flate-enco
 - The raw stage runs first, so every stream it just encoded at the default level is decoded and re-encoded at the best level by the second stage (inferred, `compress_pdf` order).
 - "Equal size is not replaced" is pinned by the second pass of `test_recompress_flate_already_best_no_growth` (input already at best → 0).
 - **Test input trap** (measured 2026-09-23, one stream): content streams `PageBuilder` produces are already at the zlib default level (6), and below a few tens of thousands of bytes a stream is the same size at level 9, so "strictly smaller" replaces 0 streams — 1,000 chars 347 ↔ 347, 5,000 chars 1,227 ↔ 1,227, 50,000 chars 10,180 ↔ 10,007. Even saved at level 1 (`fast`), short streams ("Test page N", 100 chars) give 0, and it takes about 1,000 chars to get 5 of 5. So the tests that check recompression use `create_fast_flate_text_pdf` (about 1,000 chars at level 1) as input and first assert that recompression happened (the stream count matches).
-- **Input bounds**: every stream in the file is a candidate, and a Flate stream is decoded in full before re-encoding; nothing bounds its decoded size (Tracked: #161).
+- **Input bounds**: every stream in the file is a candidate, and a Flate stream is decoded in full before re-encoding, bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161).
 
 ## Code
 - `justpdf-core/src/writer/compress.rs` — `compress_raw_streams`, `recompress_flate_streams`, `is_single_flate`, `create_fast_flate_text_pdf`, `test_recompress_flate_output_not_larger`, `test_recompress_flate_roundtrip_identical`, `test_recompress_flate_already_best_no_growth`, `test_recompress_flate_text_pdf_improvement`

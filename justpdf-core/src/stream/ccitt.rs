@@ -3,8 +3,11 @@
 //! Implements ITU-T T.4 (Group 3) and T.6 (Group 4) decompression
 //! as specified in the PDF Reference for the CCITTFaxDecode filter.
 
+use super::DecodeLimit;
 use crate::error::{JustPdfError, Result};
 use crate::object::PdfDict;
+
+const FILTER: &str = "CCITTFaxDecode";
 
 /// Parameters extracted from the CCITTFaxDecode DecodeParms dictionary.
 #[derive(Debug, Clone)]
@@ -77,62 +80,77 @@ impl CcittParams {
 /// pixels for each line the data codes, at most `/Rows` lines when `/Rows` is
 /// set: black is 0x00 and white is 0xFF, or the reverse when `/BlackIs1` is
 /// true ([`CcittParams::white`]). Data that ends before `/Rows` gives fewer
-/// lines; nothing is padded.
+/// lines; nothing is padded. Output past `max(200 × data.len(), 100 MiB)`
+/// is `DecodeLimitExceeded`, the limit of `decode_stream`.
 pub fn decode(data: &[u8], params: Option<&PdfDict>) -> Result<Vec<u8>> {
+    decode_within(data, params, DecodeLimit::of_stream(data.len()))
+}
+
+pub(crate) fn decode_within(
+    data: &[u8],
+    params: Option<&PdfDict>,
+    limit: DecodeLimit,
+) -> Result<Vec<u8>> {
     let p = CcittParams::from_dict(params);
     let columns = p.columns as usize;
     if columns == 0 {
         return Ok(Vec::new());
     }
+    limit.check(FILTER, columns)?;
 
     let mut reader = BitReader::new(data);
-    let rows = if p.k < 0 {
-        decode_group4(&mut reader, &p, columns)
+    let mut out = if p.k < 0 {
+        decode_group4(&mut reader, &p, columns, limit)
     } else if p.k == 0 {
-        decode_group3_1d(&mut reader, &p, columns)
+        decode_group3_1d(&mut reader, &p, columns, limit)
     } else {
-        decode_group3_mixed(&mut reader, &p, columns)
-    };
+        decode_group3_mixed(&mut reader, &p, columns, limit)
+    }?;
 
     let white = p.white();
     let black = !white;
-    let mut result = Vec::with_capacity(columns * rows.len());
-    for row in &rows {
-        result.extend(
-            row.iter()
-                .map(|&is_black| if is_black != 0 { black } else { white }),
-        );
+    for pixel in &mut out {
+        *pixel = if *pixel != 0 { black } else { white };
     }
-    Ok(result)
+    Ok(out)
 }
 
 fn decode_lines(
     reader: &mut BitReader,
     params: &CcittParams,
+    columns: usize,
+    limit: DecodeLimit,
     mut line: impl FnMut(&mut BitReader, Option<&[u8]>) -> Option<Vec<u8>>,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let max_rows = if params.rows > 0 {
         params.rows as usize
     } else {
         100_000
     };
 
-    let mut rows: Vec<Vec<u8>> = Vec::new();
+    let mut out: Vec<u8> = Vec::new();
     for _ in 0..max_rows {
         let start = reader.position();
-        let Some(row) = line(reader, rows.last().map(Vec::as_slice)) else {
+        let previous = out.len().checked_sub(columns).map(|at| &out[at..]);
+        let Some(row) = line(reader, previous) else {
             break;
         };
-        rows.push(row);
+        limit.reserve(FILTER, &mut out, row.len())?;
+        out.extend_from_slice(&row);
         if reader.position() == start {
             break;
         }
     }
-    rows
+    Ok(out)
 }
 
-fn decode_group3_1d(reader: &mut BitReader, params: &CcittParams, columns: usize) -> Vec<Vec<u8>> {
-    decode_lines(reader, params, |reader, _| {
+fn decode_group3_1d(
+    reader: &mut BitReader,
+    params: &CcittParams,
+    columns: usize,
+    limit: DecodeLimit,
+) -> Result<Vec<u8>> {
+    decode_lines(reader, params, columns, limit, |reader, _| {
         if params.end_of_line {
             skip_eol(reader);
         }
@@ -154,9 +172,10 @@ fn decode_group3_mixed(
     reader: &mut BitReader,
     params: &CcittParams,
     columns: usize,
-) -> Vec<Vec<u8>> {
+    limit: DecodeLimit,
+) -> Result<Vec<u8>> {
     let white_ref = vec![0u8; columns];
-    decode_lines(reader, params, |reader, previous| {
+    decode_lines(reader, params, columns, limit, |reader, previous| {
         if params.end_of_line {
             skip_eol(reader);
         }
@@ -178,9 +197,14 @@ fn decode_group3_mixed(
 // Group 4 (2D)
 // ---------------------------------------------------------------------------
 
-fn decode_group4(reader: &mut BitReader, params: &CcittParams, columns: usize) -> Vec<Vec<u8>> {
+fn decode_group4(
+    reader: &mut BitReader,
+    params: &CcittParams,
+    columns: usize,
+    limit: DecodeLimit,
+) -> Result<Vec<u8>> {
     let white_ref = vec![0u8; columns];
-    decode_lines(reader, params, |reader, previous| {
+    decode_lines(reader, params, columns, limit, |reader, previous| {
         if params.encoded_byte_align {
             reader.align_byte();
         }

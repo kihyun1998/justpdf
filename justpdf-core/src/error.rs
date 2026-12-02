@@ -22,6 +22,9 @@ pub enum JustPdfError {
     #[error("stream decode error ({filter}): {detail}")]
     StreamDecode { filter: String, detail: String },
 
+    #[error("decoded size limit exceeded ({filter}): more than {limit} bytes")]
+    DecodeLimitExceeded { filter: String, limit: usize },
+
     #[error("circular reference detected at object {obj_num} {gen_num}")]
     CircularReference { obj_num: u32, gen_num: u16 },
 
@@ -106,6 +109,10 @@ impl JustPdfError {
             StreamDecode { filter, detail } => StreamDecode {
                 filter: filter.clone(),
                 detail: detail.clone(),
+            },
+            DecodeLimitExceeded { filter, limit } => DecodeLimitExceeded {
+                filter: filter.clone(),
+                limit: *limit,
             },
             LimitExceeded { obj_num, gen_num } => LimitExceeded {
                 obj_num: *obj_num,

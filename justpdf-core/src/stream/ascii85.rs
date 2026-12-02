@@ -1,10 +1,13 @@
+use super::DecodeLimit;
 use crate::error::{JustPdfError, Result};
+
+const FILTER: &str = "ASCII85Decode";
 
 /// Decode ASCII85Decode (a.k.a. btoa) data.
 /// Groups of 5 ASCII chars (33..117) decode to 4 bytes.
 /// `z` is shorthand for 4 zero bytes.
 /// Terminated by `~>`.
-pub fn decode(data: &[u8]) -> Result<Vec<u8>> {
+pub fn decode(data: &[u8], limit: DecodeLimit) -> Result<Vec<u8>> {
     let mut result = Vec::new();
     let mut group = Vec::with_capacity(5);
     let mut i = 0;
@@ -32,6 +35,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<u8>> {
                         detail: "'z' inside a group".into(),
                     });
                 }
+                limit.reserve(FILTER, &mut result, 4)?;
                 result.extend_from_slice(&[0, 0, 0, 0]);
             }
             // Valid ASCII85 chars: ! (33) to u (117)
@@ -39,6 +43,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<u8>> {
                 group.push(b - b'!');
                 if group.len() == 5 {
                     let val = decode_group(&group, 5)?;
+                    limit.reserve(FILTER, &mut result, 4)?;
                     result.push((val >> 24) as u8);
                     result.push((val >> 16) as u8);
                     result.push((val >> 8) as u8);
@@ -76,6 +81,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<u8>> {
             val as u8,
         ];
         // Output only n-1 bytes
+        limit.reserve(FILTER, &mut result, n - 1)?;
         result.extend_from_slice(&bytes[..n - 1]);
     }
 
@@ -104,41 +110,43 @@ fn decode_group(group: &[u8], _count: usize) -> Result<u32> {
 mod tests {
     use super::*;
 
+    const LIMIT: DecodeLimit = DecodeLimit(1 << 20);
+
     #[test]
     fn test_basic() {
         // "Man " in ASCII85 is "9jqo^"
-        let decoded = decode(b"9jqo^~>").unwrap();
+        let decoded = decode(b"9jqo^~>", LIMIT).unwrap();
         assert_eq!(decoded, b"Man ");
     }
 
     #[test]
     fn test_zero_shorthand() {
-        let decoded = decode(b"z~>").unwrap();
+        let decoded = decode(b"z~>", LIMIT).unwrap();
         assert_eq!(decoded, vec![0, 0, 0, 0]);
     }
 
     #[test]
     fn test_empty() {
-        let decoded = decode(b"~>").unwrap();
+        let decoded = decode(b"~>", LIMIT).unwrap();
         assert_eq!(decoded, Vec::<u8>::new());
     }
 
     #[test]
     fn test_partial_group() {
         // 2-char group: "9j" decodes to 1 byte
-        let decoded = decode(b"9j~>").unwrap();
+        let decoded = decode(b"9j~>", LIMIT).unwrap();
         assert_eq!(decoded.len(), 1);
     }
 
     #[test]
     fn test_whitespace_ignored() {
-        let decoded = decode(b"9j qo ^~>").unwrap();
+        let decoded = decode(b"9j qo ^~>", LIMIT).unwrap();
         assert_eq!(decoded, b"Man ");
     }
 
     #[test]
     fn test_invalid_char() {
-        let result = decode(b"\xFF~>");
+        let result = decode(b"\xFF~>", LIMIT);
         assert!(result.is_err());
     }
 
@@ -147,7 +155,7 @@ mod tests {
         // "Hello" → BOu!rD]
         // Actually let's test the reverse
         let encoded = b"87cURD]j7BEbo80~>";
-        let decoded = decode(encoded).unwrap();
+        let decoded = decode(encoded, LIMIT).unwrap();
         // This should decode to some known text
         assert!(!decoded.is_empty());
     }

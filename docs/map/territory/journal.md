@@ -14,7 +14,7 @@ An undo/redo stack for object add, modify, delete and batch operations (`Journal
 
 ## Code
 - `justpdf-core/src/journal.rs` — `Operation`, `Journal`, `record`, `undo`, `redo`, `inverse`, `begin_batch`, `to_bytes`, `from_bytes`, `BatchBuilder`, `commit`, `cancel`, `serialize_operation`, `serialize_pdf_object`, `serialize_pdf_dict`, `MAX_DEPTH`, `Cursor`, `deserialize_operation`, `deserialize_pdf_object`, `deserialize_pdf_dict`
-- `justpdf-core/tests/journal_alloc.rs` — allocation while reading stated counts (a counting global allocator, so one test)
+- `justpdf-core/tests/journal_alloc.rs` — allocation while reading stated counts (the counting global allocator of `tests/common/alloc.rs`, so one test)
 
 ## Reference behaviour
 **None.** The module comment cites "Phase 7, §7.10", which names no document in the repo; nothing was compared with another implementation.

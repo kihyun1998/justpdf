@@ -2,31 +2,13 @@
 //! counts its input states. This binary counts every allocation, so it holds
 //! a single test.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[path = "common/alloc.rs"]
+mod alloc;
 
 use justpdf_core::journal::Journal;
 
-struct Counting;
-
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let live = LIVE.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
-        PEAK.fetch_max(live, Ordering::SeqCst);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Ordering::SeqCst);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: alloc::Counting = alloc::Counting;
 
 const TAG_ADD: u8 = 1;
 const TAG_MODIFY: u8 = 2;
@@ -45,11 +27,9 @@ fn header(undo: u32) -> Vec<u8> {
 /// The most bytes live at once while `from_bytes` reads `input`, above
 /// what was live before.
 fn peak_while_reading(input: &[u8]) -> usize {
-    let before = LIVE.load(Ordering::SeqCst);
-    PEAK.store(before, Ordering::SeqCst);
-    let journal = Journal::from_bytes(input);
+    let (peak, journal) = alloc::peak_during(|| Journal::from_bytes(input));
     assert!(journal.is_none());
-    PEAK.load(Ordering::SeqCst) - before
+    peak
 }
 
 #[test]

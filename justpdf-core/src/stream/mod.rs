@@ -20,10 +20,17 @@ use crate::object::{PdfDict, PdfObject};
 /// 2. For single-filter streams: filter-specific partial decode (e.g. FlateDecode
 ///    partial decompression).
 /// 3. For filter chains: try each filter individually, skipping any that fail.
+///
+/// The decoded-size limit of [`decode_stream`] holds here too and is not
+/// recovered from: a filter whose output would pass it fails the whole call
+/// with [`JustPdfError::DecodeLimitExceeded`].
 pub fn decode_stream_tolerant(data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
+    let limit = DecodeLimit::of_stream(data.len());
     // Strategy 1: try normal decode
-    if let Ok(result) = decode_stream(data, dict) {
-        return Ok(result);
+    match decode_chain(data, dict, ChainLimit::uniform(limit)) {
+        Ok(result) => return Ok(result),
+        Err(e @ JustPdfError::DecodeLimitExceeded { .. }) => return Err(e),
+        Err(_) => {}
     }
 
     let filters = get_filters(dict);
@@ -38,8 +45,9 @@ pub fn decode_stream_tolerant(data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
 
     for (i, filter) in filters.iter().enumerate() {
         let params = params_list.get(i).and_then(|p| p.as_ref());
-        match decode_single_tolerant(&result, filter, params) {
+        match decode_single_tolerant(&result, filter, params, limit) {
             Ok(decoded) => result = decoded,
+            Err(e @ JustPdfError::DecodeLimitExceeded { .. }) => return Err(e),
             Err(_) => {
                 // Skip this filter entirely — keep the data as-is and continue
                 // with the next filter in the chain.
@@ -51,16 +59,23 @@ pub fn decode_stream_tolerant(data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
 }
 
 /// Tolerant single-filter decode: tries normal decode, then partial strategies.
-fn decode_single_tolerant(data: &[u8], filter: &[u8], params: Option<&PdfDict>) -> Result<Vec<u8>> {
+fn decode_single_tolerant(
+    data: &[u8],
+    filter: &[u8],
+    params: Option<&PdfDict>,
+    limit: DecodeLimit,
+) -> Result<Vec<u8>> {
     // Try normal first
-    if let Ok(result) = decode_single(data, filter, params) {
-        return Ok(result);
+    match decode_single(data, filter, params, limit) {
+        Ok(result) => return Ok(result),
+        Err(e @ JustPdfError::DecodeLimitExceeded { .. }) => return Err(e),
+        Err(_) => {}
     }
 
     // Filter-specific partial recovery
     match filter {
         b"FlateDecode" | b"Fl" => {
-            let decoded = flate::decode_partial(data)?;
+            let decoded = flate::decode_partial(data, limit)?;
             if let Some(p) = params {
                 // Try predictor; if it fails, return raw partial data
                 predictor::apply(decoded.clone(), p).or(Ok(decoded))
@@ -77,7 +92,21 @@ fn decode_single_tolerant(data: &[u8], filter: &[u8], params: Option<&PdfDict>) 
 }
 
 /// Decode a stream's raw data using the filters specified in its dictionary.
+///
+/// No filter may output more than `max(200 × data.len(), 100 MiB)` bytes,
+/// whatever the dictionary says; `image::decode_image` gives an image a
+/// limit from its size instead. A filter stops as soon as its output would
+/// pass the limit, and the call fails with
+/// [`JustPdfError::DecodeLimitExceeded`].
 pub fn decode_stream(data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
+    decode_chain(
+        data,
+        dict,
+        ChainLimit::uniform(DecodeLimit::of_stream(data.len())),
+    )
+}
+
+fn decode_chain(data: &[u8], dict: &PdfDict, limit: ChainLimit) -> Result<Vec<u8>> {
     let filters = get_filters(dict);
     let params_list = get_decode_params(dict);
 
@@ -89,10 +118,87 @@ pub fn decode_stream(data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
 
     for (i, filter) in filters.iter().enumerate() {
         let params = params_list.get(i).and_then(|p| p.as_ref());
-        result = decode_single(&result, filter, params)?;
+        let decoder_after = filters[i + 1..].iter().any(|f| !is_passthrough_filter(f));
+        let stage = if decoder_after || predicts(filter, params) {
+            limit.before_last
+        } else {
+            limit.last
+        };
+        result = decode_single(&result, filter, params, stage)?;
+        if !decoder_after {
+            limit
+                .last
+                .check(&String::from_utf8_lossy(filter), result.len())?;
+        }
     }
 
     Ok(result)
+}
+
+fn predicts(filter: &[u8], params: Option<&PdfDict>) -> bool {
+    matches!(filter, b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW")
+        && params
+            .and_then(|p| p.get_i64(b"Predictor"))
+            .is_some_and(|v| v > 1)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChainLimit {
+    last: DecodeLimit,
+    before_last: DecodeLimit,
+}
+
+impl ChainLimit {
+    pub(crate) fn uniform(limit: DecodeLimit) -> Self {
+        Self {
+            last: limit,
+            before_last: limit,
+        }
+    }
+
+    pub(crate) fn tripled_before_last(last: DecodeLimit) -> Self {
+        Self {
+            last,
+            before_last: DecodeLimit(last.0.saturating_mul(3)),
+        }
+    }
+}
+
+const RATIO: usize = 200;
+const MIN_LIMIT: usize = 100 << 20;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DecodeLimit(usize);
+
+impl DecodeLimit {
+    pub(crate) fn of_stream(encoded_len: usize) -> Self {
+        Self::at_least(encoded_len.saturating_mul(RATIO))
+    }
+
+    pub(crate) fn at_least(bytes: usize) -> Self {
+        Self(bytes.max(MIN_LIMIT))
+    }
+
+    pub(crate) fn reserve(self, filter: &str, out: &mut Vec<u8>, additional: usize) -> Result<()> {
+        let needed = out.len().saturating_add(additional);
+        self.check(filter, needed)?;
+        if needed > out.capacity() {
+            let target = needed.max(out.capacity().saturating_mul(2)).min(self.0);
+            out.reserve_exact(target - out.len());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check(self, filter: &str, len: usize) -> Result<()> {
+        if len > self.0 {
+            Err(JustPdfError::DecodeLimitExceeded {
+                filter: filter.into(),
+                limit: self.0,
+            })
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Returns `true` if the given filter name is a pass-through filter that
@@ -112,8 +218,20 @@ fn is_passthrough_filter(filter: &[u8]) -> bool {
 ///
 /// When actual decompression is needed (FlateDecode, LZWDecode, etc.) or when
 /// a filter chain mixes pass-through and non-pass-through filters, the decoded
-/// data is returned as an owned `Vec`.
+/// data is returned as an owned `Vec`, under the limit of [`decode_stream`].
 pub fn decode_stream_cow<'a>(data: &'a [u8], dict: &PdfDict) -> Result<Cow<'a, [u8]>> {
+    decode_within(
+        data,
+        dict,
+        ChainLimit::uniform(DecodeLimit::of_stream(data.len())),
+    )
+}
+
+pub(crate) fn decode_within<'a>(
+    data: &'a [u8],
+    dict: &PdfDict,
+    limit: ChainLimit,
+) -> Result<Cow<'a, [u8]>> {
     let filters = get_filters(dict);
 
     // No filters at all — return borrowed.
@@ -132,14 +250,19 @@ pub fn decode_stream_cow<'a>(data: &'a [u8], dict: &PdfDict) -> Result<Cow<'a, [
     }
 
     // Otherwise, fall back to the allocating decode path.
-    decode_stream(data, dict).map(Cow::Owned)
+    decode_chain(data, dict, limit).map(Cow::Owned)
 }
 
 /// Decode a single filter.
-fn decode_single(data: &[u8], filter: &[u8], params: Option<&PdfDict>) -> Result<Vec<u8>> {
+fn decode_single(
+    data: &[u8],
+    filter: &[u8],
+    params: Option<&PdfDict>,
+    limit: DecodeLimit,
+) -> Result<Vec<u8>> {
     match filter {
         b"FlateDecode" | b"Fl" => {
-            let decoded = flate::decode(data)?;
+            let decoded = flate::decode(data, limit)?;
             if let Some(p) = params {
                 predictor::apply(decoded, p)
             } else {
@@ -147,16 +270,16 @@ fn decode_single(data: &[u8], filter: &[u8], params: Option<&PdfDict>) -> Result
             }
         }
         b"ASCIIHexDecode" | b"AHx" => ascii_hex::decode(data),
-        b"ASCII85Decode" | b"A85" => ascii85::decode(data),
+        b"ASCII85Decode" | b"A85" => ascii85::decode(data, limit),
         b"LZWDecode" | b"LZW" => {
-            let decoded = lzw::decode(data, params)?;
+            let decoded = lzw::decode(data, params, limit)?;
             if let Some(p) = params {
                 predictor::apply(decoded, p)
             } else {
                 Ok(decoded)
             }
         }
-        b"RunLengthDecode" | b"RL" => run_length::decode(data),
+        b"RunLengthDecode" | b"RL" => run_length::decode(data, limit),
         b"DCTDecode" | b"DCT" => {
             // JPEG decode → raw pixels; but for stream decoding we just
             // return the raw JPEG bytes (the image module handles actual decoding)
@@ -170,7 +293,7 @@ fn decode_single(data: &[u8], filter: &[u8], params: Option<&PdfDict>) -> Result
             // JBIG2: passed through raw; pixels are decoded at the image layer (image::decode_image)
             Ok(data.to_vec())
         }
-        b"CCITTFaxDecode" | b"CCF" => ccitt::decode(data, params),
+        b"CCITTFaxDecode" | b"CCF" => ccitt::decode_within(data, params, limit),
         b"Crypt" => {
             // Crypt filter is handled at the document level (transparent decryption).
             // By the time we reach here, the data has already been decrypted.

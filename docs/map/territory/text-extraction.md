@@ -17,7 +17,7 @@ From reading the source, the maintainer decision cited, and the tests named.
 - **Lines**: words are sorted top to bottom, then left to right, and a new line starts where a word's baseline differs from the line's by more than 0.5 × its font size (`group_into_lines`). The grouping spans the whole page width, so words of two columns on one baseline become one line before column detection sees them ([Reading order](reading-order.md)).
 - **Content assembly**: `get_page_content_data` concatenates the page's streams with a space between them, its own private function — [Page content assembly](../invariant/page-content-assembly.md).
 - **Joins**: `PageText::plain_text` joins blocks with a blank line, and `extract_all_text_string` joins pages with a blank line.
-- **Bounds on input**: one page's decoded content is held whole (decoded size is [Stream filters](stream-filters.md)' question, #161); the number of characters, words and lines is not bounded; grouping is a sort plus linear passes.
+- **Bounds on input**: one page's decoded content is held whole (bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161)); the number of characters, words and lines is not bounded; grouping is a sort plus linear passes.
 
 ## Code
 - `justpdf-core/src/text/mod.rs` — `TextChar`, `TextWord`, `TextLine`, `TextBlock`, `PageText`, `PageText::plain_text`, `TextInterpreter`, `CharCollector`, `group_into_words`, `group_into_lines`, `build_line`, `get_page_content_data`, `decode_content_obj`, `TextExtractOptions`, `extract_page_text`, `extract_page_text_with_options`, `extract_all_text`, `extract_all_text_with_options`, `extract_page_text_string`, `extract_all_text_string`

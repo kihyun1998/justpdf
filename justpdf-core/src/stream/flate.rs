@@ -1,114 +1,74 @@
-use flate2::read::ZlibDecoder;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 use std::io::Read;
 
+use super::DecodeLimit;
 use crate::error::{JustPdfError, Result};
 
+const FILTER: &str = "FlateDecode";
+
 /// Decode FlateDecode (zlib/deflate) compressed data.
-pub fn decode(data: &[u8]) -> Result<Vec<u8>> {
+pub fn decode(data: &[u8], limit: DecodeLimit) -> Result<Vec<u8>> {
     // Try zlib first (with header)
-    if let Ok(result) = decode_zlib(data) {
-        return Ok(result);
+    match whole(ZlibDecoder::new(data), limit, "zlib") {
+        Err(JustPdfError::StreamDecode { .. }) => {}
+        done => return done,
     }
 
     // Fallback: try raw deflate (no zlib header)
-    decode_raw_deflate(data)
+    whole(DeflateDecoder::new(data), limit, "deflate")
 }
 
-fn decode_zlib(data: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
-    let mut result = Vec::new();
-    decoder
-        .read_to_end(&mut result)
-        .map_err(|e| JustPdfError::StreamDecode {
-            filter: "FlateDecode".into(),
-            detail: format!("zlib decode error: {e}"),
-        })?;
-    Ok(result)
+fn inflate(mut decoder: impl Read, limit: DecodeLimit) -> Result<(Vec<u8>, std::io::Result<()>)> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        match decoder.read(&mut chunk) {
+            Ok(0) => return Ok((out, Ok(()))),
+            Ok(n) => {
+                limit.reserve(FILTER, &mut out, n)?;
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) => return Ok((out, Err(e))),
+        }
+    }
 }
 
-fn decode_raw_deflate(data: &[u8]) -> Result<Vec<u8>> {
-    use flate2::read::DeflateDecoder;
-    let mut decoder = DeflateDecoder::new(data);
-    let mut result = Vec::new();
-    decoder
-        .read_to_end(&mut result)
-        .map_err(|e| JustPdfError::StreamDecode {
-            filter: "FlateDecode".into(),
-            detail: format!("deflate decode error: {e}"),
-        })?;
-    Ok(result)
+fn whole(decoder: impl Read, limit: DecodeLimit, kind: &str) -> Result<Vec<u8>> {
+    let (out, read) = inflate(decoder, limit)?;
+    read.map_err(|e| JustPdfError::StreamDecode {
+        filter: FILTER.into(),
+        detail: format!("{kind} decode error: {e}"),
+    })?;
+    Ok(out)
 }
 
 /// Attempt to decode FlateDecode data, returning whatever was successfully
 /// decompressed even if the stream is truncated or corrupted partway through.
 /// Returns `Ok(data)` with partial data on soft failures, `Err` only if
 /// absolutely nothing could be decoded.
-pub fn decode_partial(data: &[u8]) -> Result<Vec<u8>> {
+pub fn decode_partial(data: &[u8], limit: DecodeLimit) -> Result<Vec<u8>> {
     // Try normal decode first
-    if let Ok(result) = decode(data) {
-        return Ok(result);
+    match decode(data, limit) {
+        Err(JustPdfError::StreamDecode { .. }) => {}
+        done => return done,
     }
 
     // Try zlib partial first (most PDF streams use zlib headers).
     // Only fall back to raw deflate if zlib produced nothing, since raw
     // deflate can misinterpret the zlib header bytes and produce garbage.
-    if let Ok(result) = decode_partial_zlib(data) {
-        return Ok(result);
+    let (out, _) = inflate(ZlibDecoder::new(data), limit)?;
+    if !out.is_empty() {
+        return Ok(out);
     }
-
-    if let Ok(result) = decode_partial_raw(data) {
-        return Ok(result);
+    let (out, _) = inflate(DeflateDecoder::new(data), limit)?;
+    if !out.is_empty() {
+        return Ok(out);
     }
 
     Err(JustPdfError::StreamDecode {
-        filter: "FlateDecode".into(),
+        filter: FILTER.into(),
         detail: "could not recover any data from broken stream".into(),
     })
-}
-
-/// Read as much as possible from a zlib stream, ignoring trailing errors.
-fn decode_partial_zlib(data: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
-    let mut result = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match decoder.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => result.extend_from_slice(&buf[..n]),
-            Err(_) => break, // stop on error, keep what we have
-        }
-    }
-    if result.is_empty() {
-        Err(JustPdfError::StreamDecode {
-            filter: "FlateDecode".into(),
-            detail: "zlib partial decode produced no data".into(),
-        })
-    } else {
-        Ok(result)
-    }
-}
-
-/// Read as much as possible from a raw deflate stream, ignoring trailing errors.
-fn decode_partial_raw(data: &[u8]) -> Result<Vec<u8>> {
-    use flate2::read::DeflateDecoder;
-    let mut decoder = DeflateDecoder::new(data);
-    let mut result = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match decoder.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => result.extend_from_slice(&buf[..n]),
-            Err(_) => break,
-        }
-    }
-    if result.is_empty() {
-        Err(JustPdfError::StreamDecode {
-            filter: "FlateDecode".into(),
-            detail: "raw deflate partial decode produced no data".into(),
-        })
-    } else {
-        Ok(result)
-    }
 }
 
 #[cfg(test)]
@@ -117,6 +77,8 @@ mod tests {
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
     use std::io::Write;
+
+    const LIMIT: DecodeLimit = DecodeLimit(1 << 20);
 
     #[test]
     fn test_flate_roundtrip() {
@@ -128,7 +90,7 @@ mod tests {
         let compressed = encoder.finish().unwrap();
 
         // Decompress
-        let decoded = decode(&compressed).unwrap();
+        let decoded = decode(&compressed, LIMIT).unwrap();
         assert_eq!(decoded, original);
     }
 
@@ -139,13 +101,13 @@ mod tests {
         encoder.write_all(original).unwrap();
         let compressed = encoder.finish().unwrap();
 
-        let decoded = decode(&compressed).unwrap();
+        let decoded = decode(&compressed, LIMIT).unwrap();
         assert_eq!(decoded, original);
     }
 
     #[test]
     fn test_flate_corrupted() {
-        let result = decode(b"\x00\x01\x02\x03\x04");
+        let result = decode(b"\x00\x01\x02\x03\x04", LIMIT);
         assert!(result.is_err());
     }
 }

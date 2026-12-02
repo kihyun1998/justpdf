@@ -18,7 +18,7 @@ Read side, `justpdf-core/src/parser.rs` (*inferred* from the code unless marked)
   - Maintainer call (2026-09-30, #132 read-it): include the offset check in #132, rather than carry it as a follow-up. Shown: the release misread (reproduced), the debug panic, and that it is the same code that builds the table.
 - The pair's object number is read and discarded; only the index is used. The container is loaded at generation 0 through `load_object_raw`, so it skips the `defines` check of [Document access](document-access.md). An object is parsed with `parse_object` from its offset; nothing bounds it by the next pair's offset.
 - **Encryption:** the container is decrypted as a whole with its own number and generation 0, and objects taken out of it skip [Object decryption](object-decryption.md) (`load_object` returns early for a `Compressed` entry), per ISO 32000-1 §7.5.7. Write-side packing does no encryption.
-- **Input bound:** the table is bounded by the decoded data and by 65,536 entries. The decoded data itself has no bound ([Stream filters](stream-filters.md), #161). Every decoded container stays in `decoded_obj_streams` for the document's lifetime, with no eviction; only `authenticate` clears it.
+- **Input bound:** the table is bounded by the decoded data and by 65,536 entries. The decoded data is bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161). Every decoded container stays in `decoded_obj_streams` for the document's lifetime, with no eviction; only `authenticate` clears it.
 
 Write side, `justpdf-core/src/writer/` (*inferred* unless marked):
 - **Eligibility** (`is_eligible`): streams, the catalog, the pages root, the encryption dictionary, a `/Type /XRef` dictionary and `null` are not packed.
@@ -53,7 +53,7 @@ Write side, `justpdf-core/src/writer/` (*inferred* unless marked):
 - [Compress pipeline](compress-pipeline.md) — where packing would be turned back on. Doing so means re-checking the viewer compatibility problem given in the comment.
 - [File serialization](file-serialization.md) — `serialize_pdf_with_xref_stream` and `serialize_writer_with_xref_stream` take the packing result. The generation guard lives there.
 - [Document access](document-access.md) — owns the container cache, its clearing on `authenticate`, and the `load_object_raw` path that skips `defines`.
-- [Stream filters](stream-filters.md) — containers are decoded with `decode_stream`; a decoded-size limit there (#161) is what bounds this table's input.
+- [Stream filters](stream-filters.md) — containers are decoded with `decode_stream`; its decoded-size limit (#161) is what bounds this table's input. A container's dictionary cannot raise that limit (the image formula is only `decode_image`'s).
 
 ## Known holes / open
 - The pair's object number is not compared with the requested one, so a wrong xref index returns another object. Decided in #109: compare them, and on a mismatch use the slot whose pair names the requested number (as pdf.js does), then the file-wide header index, then `Null`. Tracked: #109

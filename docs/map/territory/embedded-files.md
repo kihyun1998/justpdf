@@ -14,7 +14,7 @@ From reading the source; no record governs it.
 - **Name tree** (`collect_name_tree_values`): a kid that points at an ancestor, and a kid past the visit budget, are skipped; an indirect root is put among the ancestors first — [Tree traversal cycles](../invariant/tree-traversal-cycles.md).
 - **`extract_file`** decodes the stream through its filters (`stream::decode_stream`) and, when `/CheckSum` is present, fails with `StreamDecode` on an MD5 mismatch.
 - **Adding** compresses the data with Flate, writes `/Size` and `/CheckSum`, a `/Filespec` with `/F` and `/UF` as the Rust string's UTF-8 bytes, and appends the name and reference to the name tree **root's** `/Names` without sorting, even when the root has `/Kids` (inferred, `wire_into_name_tree`). A missing `/Names` or `/EmbeddedFiles` is created as an indirect object.
-- **Bounds on input**: kids are counted by the visit budget; depth is not bounded (below). A name-tree value that is a reference is resolved and cloned per entry outside the budget (measured on #135: 840 ms at K = M = 4,000). `extract_file` decodes the whole stream into memory with no size bound (Tracked: #161).
+- **Bounds on input**: kids are counted by the visit budget; depth is not bounded (below). A name-tree value that is a reference is resolved and cloned per entry outside the budget (measured on #135: 840 ms at K = M = 4,000). `extract_file` decodes the whole stream into memory, bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161); past it, `DecodeLimitExceeded`.
 
 ## Code
 - `justpdf-core/src/embedded_file.rs` — `FileSpec`, `obj_to_string`, `parse_file_spec_dict`, `resolve_dict`, `read_embedded_files`, `collect_name_tree_values`, `extract_file`, `add_embedded_file`, `wire_into_name_tree`
@@ -30,7 +30,7 @@ From reading the source; no record governs it.
 ## Blast radius
 - [ZUGFeRD](zugferd.md) — `justpdf-special`'s invoice reader finds the XML by `FileSpec::filename` from `read_embedded_files` and reads it with `extract_file`; a change to the filename decoding or the MD5 refusal changes which invoices it finds.
 - [Compress stripping](compress-stripping.md) — `strip_extras` deletes the whole `EmbeddedFiles` tree, which takes a Factur-X/ZUGFeRD invoice with it (#58).
-- [Stream filters](stream-filters.md) — `extract_file` returns what `decode_stream` gives, unbounded in size (#161).
+- [Stream filters](stream-filters.md) — `extract_file` returns what `decode_stream` gives, within its decoded-size limit (#161).
 - [Sanitize](sanitize.md) — ADR 0005's attachments category removes this tree whole, plus `/AF` and FileAttachment annotations this module does not read (not built: #310).
 - [Facade](facade.md) — `Document::embedded_files` returns `FileSpec`, so a field change is a public API change.
 
@@ -39,6 +39,5 @@ From reading the source; no record governs it.
 - Adding to a tree whose root has `/Kids` puts the entry in the root's `/Names` (inferred).
 - There is no depth limit: extreme depth without a cycle can overflow the stack (inferred). Tracked: #122
 - Name-tree values are resolved outside the visit budget. Tracked: #135
-- `extract_file` has no decoded-size bound. Tracked: #161
 - File names are written as BOM-less UTF-8, and non-BOM strings read as lossy UTF-8. Tracked: #33
 - `extreme` removes attachments, and `high` removes the PDF/A and Factur-X XMP (decided on #58: detect and preserve). Tracked: #58

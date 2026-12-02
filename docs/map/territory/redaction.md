@@ -40,7 +40,7 @@ Measured 2026-10-30 at 88b2a08 with a scratch probe (`add_annotation` of a Redac
 - **Page content** is read by its own `get_page_content_data`, joining an array's streams with `\n` — [Page content assembly](../invariant/page-content-assembly.md).
 
 ### Inputs and bounds
-- The whole page content is decoded and parsed into memory (`stream::decode_stream`, `parse_content_stream`); nothing bounds its decoded size (Tracked: #161). The filter is one pass over the operators, testing each against every area: operators × areas (inferred).
+- The whole page content is decoded and parsed into memory (`stream::decode_stream`, `parse_content_stream`); its decoded size is bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161). The filter is one pass over the operators, testing each against every area: operators × areas (inferred).
 - The page is found with `collect_pages`; an index past the last page is `AnnotationError`, not `PageOutOfRange` (decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule).
 
 ## Code

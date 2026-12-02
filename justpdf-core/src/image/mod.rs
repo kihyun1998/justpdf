@@ -3,7 +3,7 @@ use crate::error::{JustPdfError, Result};
 use crate::object::{PdfDict, PdfObject};
 use crate::parser::PdfDocument;
 use crate::stream;
-use crate::stream::dct;
+use crate::stream::{ChainLimit, DecodeLimit, dct};
 
 /// Information about a PDF image XObject.
 #[derive(Debug, Clone)]
@@ -53,12 +53,7 @@ pub fn image_info(dict: &PdfDict) -> Option<ImageInfo> {
         .unwrap_or(if is_mask { b"DeviceGray" } else { b"DeviceRGB" })
         .to_vec();
 
-    let num_components = match color_space.as_slice() {
-        b"DeviceGray" | b"CalGray" | b"G" => 1,
-        b"DeviceRGB" | b"CalRGB" | b"RGB" => 3,
-        b"DeviceCMYK" | b"CMYK" => 4,
-        _ => 3, // default assumption
-    };
+    let num_components = named_components(&color_space).unwrap_or(3);
 
     let filter = match dict.get(b"Filter") {
         Some(PdfObject::Name(n)) => Some(n.clone()),
@@ -315,6 +310,16 @@ fn check_size(width: u32, height: u32) -> Result<()> {
 /// checked before decoding, or for DCT the JPEG header's and for JPX and
 /// JBIG2 the codec's. So is an image other than JPX whose
 /// `/BitsPerComponent` is outside 1..=16.
+///
+/// The chain's output may not pass the image's limit,
+/// `max(((W × nc × bpc + 7) / 8) × H, raw_data.len(), 100 MiB)` bytes, at
+/// least `W × H` when the chain holds `CCITTFaxDecode` (one byte a pixel):
+/// `nc` is 1 for a gray, 3 for an RGB and 4 for any other `/ColorSpace`, and
+/// a `/BitsPerComponent` outside 1..=16 counts as 8. A filter with another
+/// decoding filter or a predictor still after it may output three times that. An
+/// image whose size `rgba_len` refuses gets the limit of
+/// `stream::decode_stream` instead. Past the limit the call fails with
+/// `DecodeLimitExceeded`.
 pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Result<DecodedImage> {
     let info = image_info(dict).ok_or_else(|| JustPdfError::StreamDecode {
         filter: "image".into(),
@@ -344,9 +349,11 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
         n => n as u32,
     };
 
+    let limit = decode_limit(raw_data, dict, &info);
+
     let decoded: Result<DecodedImage> = match filter {
         Some(b"DCTDecode") | Some(b"DCT") => {
-            let codec_input = stream::decode_stream_cow(raw_data, dict)?;
+            let codec_input = stream::decode_within(raw_data, dict, limit)?;
             let (w, h) = dct::jpeg_dimensions(&codec_input)?;
             check_size(w, h)?;
             let decoded = dct::decode(&codec_input)?;
@@ -362,7 +369,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
             })
         }
         Some(b"JPXDecode") => {
-            let codec_input = stream::decode_stream_cow(raw_data, dict)?;
+            let codec_input = stream::decode_within(raw_data, dict, limit)?;
             let jp2_image =
                 justjp2::decode(&codec_input).map_err(|e| JustPdfError::StreamDecode {
                     filter: "JPXDecode".into(),
@@ -399,7 +406,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
             })
         }
         Some(b"JBIG2Decode") => {
-            let codec_input = stream::decode_stream_cow(raw_data, dict)?;
+            let codec_input = stream::decode_within(raw_data, dict, limit)?;
             let pages = match jbig2_globals(dict, doc)? {
                 Some(globals) => justbig2::decode_embedded_with_globals(&codec_input, &globals),
                 None => justbig2::decode_embedded(&codec_input),
@@ -451,7 +458,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
             // (black 0x00 / white 0xFF, reversed when /BlackIs1 is true). We pass it
             // through as 8bpc grayscale.
             check_size(info.width, info.height)?;
-            let mut decoded = stream::decode_stream(raw_data, dict)?;
+            let mut decoded = stream::decode_within(raw_data, dict, limit)?.into_owned();
             let pixel_count = info.width as usize * info.height as usize;
             if decoded.len() < pixel_count {
                 decoded.resize(pixel_count, ccitt_white(dict));
@@ -469,7 +476,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
         }
         _ => {
             check_size(info.width, info.height)?;
-            let decoded = stream::decode_stream(raw_data, dict)?;
+            let decoded = stream::decode_within(raw_data, dict, limit)?.into_owned();
             Ok(DecodedImage {
                 width: info.width,
                 height: info.height,
@@ -486,6 +493,39 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
     image.color_space = color_space;
     image.decode = decode;
     Ok(image)
+}
+
+fn decode_limit(raw_data: &[u8], dict: &PdfDict, info: &ImageInfo) -> ChainLimit {
+    if rgba_len(info.width, info.height).is_none() {
+        return ChainLimit::uniform(DecodeLimit::of_stream(raw_data.len()));
+    }
+    let (width, height) = (info.width as u64, info.height as u64);
+    let components = dict
+        .get_name(b"ColorSpace")
+        .and_then(named_components)
+        .map_or(4, u64::from);
+    let bpc = match info.bits_per_component {
+        bits @ 1..=16 => u64::from(bits),
+        _ => 8,
+    };
+    let mut bytes = (width * components * bpc).div_ceil(8) * height;
+    let ccitt = stream::get_filters(dict)
+        .iter()
+        .any(|f| matches!(f.as_slice(), b"CCITTFaxDecode" | b"CCF"));
+    if ccitt {
+        bytes = bytes.max(width * height);
+    }
+    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+    ChainLimit::tripled_before_last(DecodeLimit::at_least(bytes.max(raw_data.len())))
+}
+
+fn named_components(name: &[u8]) -> Option<u32> {
+    match name {
+        b"DeviceGray" | b"CalGray" | b"G" => Some(1),
+        b"DeviceRGB" | b"CalRGB" | b"RGB" => Some(3),
+        b"DeviceCMYK" | b"CMYK" => Some(4),
+        _ => None,
+    }
 }
 
 fn filter_parms(dict: &PdfDict, names: &[&[u8]]) -> Option<PdfDict> {
