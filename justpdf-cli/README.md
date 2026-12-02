@@ -40,7 +40,7 @@ justpdf split document.pdf --pages 1-5 -o part.pdf
 justpdf encrypt doc.pdf --owner-password secret -o secured.pdf
 ```
 
-Page numbers are 1-based. Prebuilt binaries are attached to each GitHub release.
+Page numbers are 1-based. `compress`, `clean`, `split`, `encrypt` and `decrypt` refuse a signed input whose `/SigFlags` has AppendOnly set, since rewriting it invalidates its signatures; `--allow-invalidating-signatures` writes it anyway. Prebuilt binaries are attached to each GitHub release.
 
 ## Repository
 

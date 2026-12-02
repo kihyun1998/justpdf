@@ -18,26 +18,8 @@ use super::types::SignatureInfo;
 /// `LimitExceeded` when shared fields make the walk read more than a few times
 /// the size of the tree.
 pub fn detect_signatures(doc: &PdfDocument) -> Result<Vec<SignatureInfo>> {
-    let catalog_ref = doc
-        .catalog_ref()
-        .ok_or(JustPdfError::TrailerNotFound)?
-        .clone();
-    let catalog = doc.resolve(&catalog_ref)?;
-    let catalog_dict = match catalog.as_dict() {
-        Some(d) => d.clone(),
-        None => return Ok(Vec::new()),
-    };
-
-    let acroform_dict = match catalog_dict.get(b"AcroForm") {
-        Some(PdfObject::Dict(d)) => d.clone(),
-        Some(PdfObject::Reference(r)) => {
-            let resolved = doc.resolve(r)?;
-            match resolved.as_dict() {
-                Some(d) => d.clone(),
-                None => return Ok(Vec::new()),
-            }
-        }
-        _ => return Ok(Vec::new()),
+    let Some(acroform_dict) = crate::form::parse::acroform_dict(doc)? else {
+        return Ok(Vec::new());
     };
 
     let fields_arr = match acroform_dict.get(b"Fields") {

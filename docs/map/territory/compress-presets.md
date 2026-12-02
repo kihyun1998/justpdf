@@ -20,6 +20,7 @@ The table in `dev/pdf-compress-wasm-design.md` §4 records what each preset turn
   - The CLI takes `--preset` plus one override per knob (`resolve_options`, `resolve_bool`). Only `remove_unused_resources` has no flag.
 - The default preset differs by surface: the CLI uses `medium` (`CompressArgs`, `default_value = "medium"`), `examples/compress_pdf.rs` uses `high`, and just-pdf-web defaults to Strong, which it maps to `high` (`DEFAULT_PRESET_STRENGTH`, `src/features/compress/lib/preset-mapping.ts`, just-pdf-web d4410b8, 2026-10-06).
 - With `jpeg_quality` `None` and `max_image_dpi` set, images are still re-encoded, at quality 75 (`recompress_images`, `unwrap_or(75)`; [Compress images](compress-images.md)). The WASM README says so.
+- `CompressOptions` also has `allow_invalidating_signatures`, which no preset sets and which gates no stage: it lets `compress_pdf` write a signed input ([Compress pipeline](compress-pipeline.md), ADR 0007). The CLI sets it from `--allow-invalidating-signatures`, the WASM functions from their trailing optional argument (inferred, `resolve_options`, `compress_with`; *measured* by `tests/signed.rs` and the wasm crate's tests, #463).
 - `CompressOptions` is a plain struct of public fields. Nothing range-checks `jpeg_quality` (0 and 101–255 reach the encoder) or `max_image_dpi` (≤ 0 means off in `compute_target_dimensions_with_ctm`) (inferred, read at 88b2a08).
 
 ## Code

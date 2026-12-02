@@ -60,7 +60,7 @@ Measured 2026-10-30 at 88b2a08 with a scratch probe (`add_annotation` of a Redac
 - [Content interpreter](content-interpreter.md) — ADR 0004 requires redaction to take glyph boxes from it (#209); a change to its glyph box (`Glyph::quad`) or form entry changes what redaction will erase once it does.
 - [Text extraction](text-extraction.md) — ADR 0004's test property is that a glyph extraction reports inside an area is one redaction erases; the two must use the same positions. No test checks it today.
 - [Document modifier](document-modifier.md) — the promise depends on `build` not writing the replaced content stream; it does write it today (#39).
-- [Incremental save](incremental-save.md) — appends to the original revision, which holds the erased content; ADR 0004 requires it to refuse a redacted modifier (#213).
+- [Incremental save](incremental-save.md) — appends to the original revision, which holds the erased content; ADR 0004 requires it to refuse a redacted modifier (#213). A full rewrite of a signed document (AppendOnly set) is refused unless the caller opts in ([ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md)), so once #213 is built the opt-in is the only way to save a redacted signed document.
 - [Annotations](annotations.md) — the Redact keys (`/Rect`, `/IC`, `/OverlayText`) that `AnnotationBuilder::redact` writes are the ones read here; ADR 0004 also makes every other annotation type an input (#212).
 - [Sanitize](sanitize.md) — ADR 0005 divides the work: what has a position is redaction's, the rest sanitize's; sanitize's unseen-content categories filter page content through the same interpreter, and both share the incremental-save refusal (#213). Not built: #310, #321.
 

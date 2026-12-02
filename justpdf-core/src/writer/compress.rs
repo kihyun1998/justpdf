@@ -39,6 +39,9 @@ pub struct CompressOptions {
     pub strip_extras: bool,
     /// Convert color images to grayscale (extreme preset option).
     pub grayscale: bool,
+    /// Compress a document whose `/AcroForm /SigFlags` has AppendOnly set,
+    /// which invalidates its signatures. `false` in every preset.
+    pub allow_invalidating_signatures: bool,
 }
 
 impl CompressOptions {
@@ -55,6 +58,7 @@ impl CompressOptions {
             strip_metadata: false,
             strip_extras: false,
             grayscale: false,
+            allow_invalidating_signatures: false,
         }
     }
 
@@ -71,6 +75,7 @@ impl CompressOptions {
             strip_metadata: false,
             strip_extras: false,
             grayscale: false,
+            allow_invalidating_signatures: false,
         }
     }
 
@@ -87,6 +92,7 @@ impl CompressOptions {
             strip_metadata: true,
             strip_extras: false,
             grayscale: false,
+            allow_invalidating_signatures: false,
         }
     }
 
@@ -103,6 +109,7 @@ impl CompressOptions {
             strip_metadata: true,
             strip_extras: true,
             grayscale: false,
+            allow_invalidating_signatures: false,
         }
     }
 
@@ -143,6 +150,11 @@ pub struct AnalyzeResult {
     pub images: usize,
     pub total_image_bytes: usize,
     pub is_encrypted: bool,
+    /// Whether `/AcroForm /SigFlags` has AppendOnly set: `compress_pdf`
+    /// refuses the document unless `allow_invalidating_signatures` is set.
+    /// `false` for an encrypted file that does not open without a password,
+    /// whose `/AcroForm` cannot be read.
+    pub signatures_append_only: bool,
 }
 
 /// Analyze a PDF without compressing it.
@@ -171,6 +183,7 @@ pub fn analyze_pdf(data: &[u8]) -> Result<AnalyzeResult> {
         images,
         total_image_bytes,
         is_encrypted,
+        signatures_append_only: crate::sign::signatures_append_only(&doc),
     })
 }
 
@@ -187,6 +200,9 @@ pub fn compress_pdf(data: &[u8], options: &CompressOptions) -> Result<(Vec<u8>, 
     }
 
     let mut modifier = DocumentModifier::from_document(&doc)?;
+    if options.allow_invalidating_signatures {
+        modifier.allow_invalidating_signatures();
+    }
     let mut stats = CompressStats {
         original_size,
         ..Default::default()

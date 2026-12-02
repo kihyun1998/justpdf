@@ -4,7 +4,7 @@
 `sign_pdf` leaves the original bytes untouched and appends an incremental section holding a signature dictionary with a `/Contents` placeholder, a signature field merged with its widget, for a visible signature its appearance stream, and new revisions of the objects that link the field into the document. It then fills in `/ByteRange`, takes the digest of the bytes outside the `/Contents` string, builds a CMS SignedData (`/SubFilter /adbe.pkcs7.detached`, RSA PKCS#1 v1.5) over it by hand-written DER, and writes it into the placeholder as hex. Nothing in the product calls it: CLI `sign` is a stub and the facade has no signing call.
 
 ## Governing decisions
-**None.** Refusing encrypted input is a maintainer decision (#26): `sign_pdf` takes no password, so there is no key to encrypt the appended objects with.
+**None** for signing itself. Refusing encrypted input is a maintainer decision (#26): `sign_pdf` takes no password, so there is no key to encrypt the appended objects with. What a writer does with the AppendOnly bit this code sets is [ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md).
 
 ## Design model
 From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10-30 (OpenSSL 3.6.4) and on 2026-11-01 (OpenSSL 4.1.0, poppler `pdfsig` 26.06.0), each with a throwaway RSA-2048 key and a self-signed certificate. Unlabelled facts below are read from the code (inferred).
@@ -19,6 +19,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - **Values in the appended objects** are written with shared functions: `/Name`, `/M`, `/Reason`, `/Location`, `/ContactInfo` and `/T` with `string_syntax` (the UTF-8 bytes of a `&str`, hex when not printable ASCII), `/Rect` with `real_syntax` (NaN → `0.0`, ±∞ → ±`f32::MAX`), the appearance dictionary with `serialize_dict` (`test_placeholder_values_read_back_unchanged`, #29), the revised objects with `serialize_object` — [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md), [Text string encoding](../invariant/text-string-encoding.md).
 - **Xref and trailer**: one subsection per new object with 20-byte entries (`test_placeholder_xref_entries_are_20_bytes`) — [Xref entry format](../invariant/xref-entry-format.md); the trailer from `incremental_trailer`, keeping the original trailer's keys (`test_placeholder_keeps_trailer_keys`) — [Incremental trailer](../invariant/incremental-trailer.md).
 - **CMS**: signed attributes contentType, signingTime (UTCTime from the system clock, the same instant as `/M`) and messageDigest; the signer identified by issuer and serial; the whole certificate list in `certificates`; a caller's `SigningOptions::timestamp_token` added as an unsigned attribute ([Timestamps](timestamps.md)). DER lengths are written up to 3 bytes (`encode_der_length`).
+- **What the AppendOnly bit sets off** (#463, [ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md)): the bit `link_field` sets makes every full rewrite refuse the file unless the caller opts in with `allow_invalidating_signatures`; the sites are listed in [Append-only signatures](../invariant/append-only-signatures.md), and the bit is read by `sign::signatures_append_only`. `sign_pdf` appends, so it signs a signed file without an opt-in (`signing_twice_keeps_the_first_signature_valid`), and a file it signed is refused by `build` and `compress_pdf` (`a_file_signed_by_sign_pdf_is_refused_by_build`, *measured*). `link_field` reads `/SigFlags` only as a direct integer and writes `old | 3`; an indirect `/SigFlags` reads as 0 there, so its other bits are dropped (inferred).
 - **Bounds on input**: the whole input file is parsed and copied, with a newline appended when it does not end in one; each top-level field in `/Fields` is resolved once to read its `/T`, and nothing recurses; the CMS size is bounded by the placeholder; signer name and reason lengths are not bounded. A source using object number `u32::MAX` is a `SignatureError` rather than an overflow (inferred, no test).
 
 ## Code
@@ -27,6 +28,8 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - `justpdf-core/tests/sign_wiring.rs` — the field, widget and revisions that link a signature in; sign → detect → verify (#37)
 - `justpdf-core/src/sign/byterange.rs` — `compute_byterange_digest`
 - `justpdf-core/src/sign/types.rs` — `SigningOptions`, `DigestAlgorithm`
+- `justpdf-core/src/sign/mod.rs` — `signatures_append_only` (the AppendOnly read every full rewrite asks, through `form::parse::acroform_dict`)
+- `justpdf-core/tests/signed_rewrite.rs` — `a_file_signed_by_sign_pdf_is_refused_by_build`
 
 ## Reference behaviour
 - OpenSSL `cms -verify -binary -noverify` over the `/ByteRange` bytes: 3.6.4 verified only with the placeholder text put back (2026-10-30); 4.1.0 verifies over the file as written (2026-11-01, above).
@@ -38,6 +41,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - [Incremental trailer](../invariant/incremental-trailer.md) — a write-side site.
 - [Xref entry format](../invariant/xref-entry-format.md) — the appended section's xref table.
 - [Signature contents](../invariant/signature-contents.md)
+- [Append-only signatures](../invariant/append-only-signatures.md) — the bit set here is what every full rewrite reads.
 
 ## Blast radius
 - [Incremental save](incremental-save.md) — appends a revision by its own code; the two pick object numbers and build trailers separately, so a defect found on one side is looked for on the other.
@@ -52,6 +56,5 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - Encrypted documents cannot be signed (above).
 - A page object listed twice in the page tree gets one widget that shows on both pages (*measured* in review, 2026-11-01).
 - The highest object number, when it is a free entry, is used again for the first new object, which ISO 32000-1 §7.5.4 forbids; `DocumentModifier` numbers the same way (*measured* in review: justpdf and `pdfsig` accept the result).
-- Nothing in justpdf reads `/SigFlags`: a full rewrite (`DocumentModifier::build`, compression, redaction) of a signed file invalidates its signatures without a warning (inferred). Tracked: #463
 - The CMS signingTime is a UTCTime for every year; RFC 5652 asks for GeneralizedTime from 2050 (inferred).
 - Text strings are written as BOM-less UTF-8. Tracked: #33.

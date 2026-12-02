@@ -18,7 +18,22 @@ pub use types::*;
 pub use verify::verify_signature;
 
 use crate::error::Result;
+use crate::object::PdfObject;
 use crate::parser::PdfDocument;
+
+// ISO 32000-1 Table 219: AppendOnly is bit 2 of /SigFlags.
+pub(crate) fn signatures_append_only(doc: &PdfDocument) -> bool {
+    let Some(acroform) = crate::form::parse::acroform_dict(doc).ok().flatten() else {
+        return false;
+    };
+    let flags = match acroform.get(b"SigFlags") {
+        Some(PdfObject::Reference(r)) => doc.resolve(r).ok(),
+        other => other.cloned(),
+    };
+    flags
+        .and_then(|flags| flags.as_i64())
+        .is_some_and(|flags| flags & 2 != 0)
+}
 
 /// High-level: detect and verify all signatures in a PDF.
 pub fn verify_all_signatures(doc: &PdfDocument) -> Result<Vec<VerificationResult>> {

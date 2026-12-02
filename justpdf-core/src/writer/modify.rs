@@ -30,6 +30,29 @@ pub struct DocumentModifier {
     encryption: Encryption,
     /// Fonts registered as `Font` handles, written before every output.
     fonts: FontRegistry,
+    signed_rewrite: SignedRewrite,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SignedRewrite {
+    append_only: bool,
+    allowed: bool,
+}
+
+impl SignedRewrite {
+    pub(crate) fn of(doc: &PdfDocument, allowed: bool) -> Self {
+        Self {
+            append_only: crate::sign::signatures_append_only(doc),
+            allowed,
+        }
+    }
+
+    pub(crate) fn check(self) -> Result<()> {
+        if self.append_only && !self.allowed {
+            return Err(crate::error::JustPdfError::SignedDocument);
+        }
+        Ok(())
+    }
 }
 
 /// Encryption applied by [`DocumentModifier::build`].
@@ -49,6 +72,8 @@ impl DocumentModifier {
     /// `build`, `build_with_xref_stream` and `incremental_save` write it at.
     /// Objects added later are generation 0. An encrypted document must be
     /// authenticated first (`JustPdfError::EncryptedDocument` otherwise).
+    /// Whether the source's `/AcroForm /SigFlags` has AppendOnly set is read
+    /// here, once, for `build`, `build_with_xref_stream` and `save`.
     pub fn from_document(doc: &PdfDocument) -> Result<Self> {
         if doc.is_encrypted() && !doc.is_authenticated() {
             return Err(crate::error::JustPdfError::EncryptedDocument);
@@ -79,6 +104,7 @@ impl DocumentModifier {
                 .map(|state| (state.clone(), source_encrypt_dict(doc))),
             encryption: Encryption::None,
             fonts: FontRegistry::new(),
+            signed_rewrite: SignedRewrite::of(doc, false),
         })
     }
 
@@ -308,9 +334,19 @@ impl DocumentModifier {
         self.encryption = Encryption::Source;
     }
 
+    /// Let `build`, `build_with_xref_stream` and `save` rewrite a document
+    /// whose `/AcroForm /SigFlags` has AppendOnly set, which invalidates its
+    /// signatures.
+    pub fn allow_invalidating_signatures(&mut self) {
+        self.signed_rewrite.allowed = true;
+    }
+
     /// Serialize to PDF bytes, encrypted when `set_encryption` or
-    /// `preserve_encryption` was called.
+    /// `preserve_encryption` was called. Returns `SignedDocument` when the
+    /// source's `/AcroForm /SigFlags` has AppendOnly set and
+    /// `allow_invalidating_signatures` was not called.
     pub fn build(mut self) -> Result<Vec<u8>> {
+        self.signed_rewrite.check()?;
         self.write_fonts();
         let config = match std::mem::replace(&mut self.encryption, Encryption::None) {
             Encryption::New(config) => config,
@@ -408,11 +444,13 @@ impl DocumentModifier {
     /// Serialize to PDF bytes using xref streams (PDF 1.5+).
     /// `compressed` contains info about objects packed into object streams.
     /// Returns an error when `set_encryption` was called, or
-    /// `preserve_encryption` on an encrypted source.
+    /// `preserve_encryption` on an encrypted source, and `SignedDocument` as
+    /// `build` does.
     pub fn build_with_xref_stream(
         mut self,
         compressed: &[crate::writer::object_stream::CompressedObjInfo],
     ) -> Result<Vec<u8>> {
+        self.signed_rewrite.check()?;
         self.write_fonts();
         let encrypted = match self.encryption {
             Encryption::None => false,
@@ -432,7 +470,7 @@ impl DocumentModifier {
         )
     }
 
-    /// Save to file.
+    /// Save to file; writes nothing when `build` returns an error.
     pub fn save(self, path: &Path) -> Result<()> {
         let bytes = self.build()?;
         std::fs::write(path, bytes)?;

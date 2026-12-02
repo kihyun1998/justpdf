@@ -16,7 +16,7 @@ From reading the source (`sign/detect.rs`, `sign/cert.rs`) and the tests named.
 - **Bounds on input**: the number of fields visited is bounded by the visit budget; depth is not bounded (#122). `/V` of each signature field is cloned whole and `/Contents` copied, outside the budget, so fields sharing one large `/V` cost its size each (#135).
 
 ## Code
-- `justpdf-core/src/sign/detect.rs` — `detect_signatures`, `collect_sig_fields`
+- `justpdf-core/src/sign/detect.rs` — `detect_signatures` (finds `/AcroForm` through `form::parse::acroform_dict`), `collect_sig_fields`
 - `justpdf-core/src/sign/cert.rs` — `extract_certificates`, `parse_x509_cert`, `format_rdn_sequence`
 - `justpdf-core/src/sign/types.rs` — `SignatureInfo`, `CertificateInfo`
 - `justpdf/src/lib.rs` — `Document::signatures`

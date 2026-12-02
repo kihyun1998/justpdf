@@ -8,32 +8,27 @@ use crate::tree_walk::VisitBudget;
 
 use super::types::*;
 
+pub(crate) fn acroform_dict(doc: &PdfDocument) -> Result<Option<PdfDict>> {
+    let catalog_ref = doc.catalog_ref().ok_or(JustPdfError::TrailerNotFound)?;
+    let catalog = doc.resolve(catalog_ref)?;
+    let Some(catalog_dict) = catalog.as_dict() else {
+        return Ok(None);
+    };
+    Ok(match catalog_dict.get(b"AcroForm") {
+        Some(PdfObject::Dict(d)) => Some(d.clone()),
+        Some(PdfObject::Reference(r)) => doc.resolve(r)?.as_dict().cloned(),
+        _ => None,
+    })
+}
+
 /// Parse the AcroForm from a PDF document.
 /// Returns None if the document has no AcroForm.
 /// Fails with `CircularReference` when a field lists one of its own ancestors
 /// as a kid, and with `LimitExceeded` when shared fields make the walk read
 /// more than a few times the size of the tree.
 pub fn parse_acroform(doc: &PdfDocument) -> Result<Option<AcroForm>> {
-    let catalog_ref = doc
-        .catalog_ref()
-        .ok_or(JustPdfError::TrailerNotFound)?
-        .clone();
-    let catalog = doc.resolve(&catalog_ref)?;
-    let catalog_dict = match catalog.as_dict() {
-        Some(d) => d.clone(),
-        None => return Ok(None),
-    };
-
-    let acroform_dict = match catalog_dict.get(b"AcroForm") {
-        Some(PdfObject::Dict(d)) => d.clone(),
-        Some(PdfObject::Reference(r)) => {
-            let resolved = doc.resolve(r)?;
-            match resolved.as_dict() {
-                Some(d) => d.clone(),
-                None => return Ok(None),
-            }
-        }
-        _ => return Ok(None),
+    let Some(acroform_dict) = acroform_dict(doc)? else {
+        return Ok(None);
     };
 
     let need_appearances = acroform_dict

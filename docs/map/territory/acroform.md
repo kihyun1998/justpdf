@@ -29,7 +29,7 @@ From reading the source, and from the maintainer decisions cited.
 
 ## Code
 - `justpdf-core/src/form/types.rs` — `FieldType`, `FieldFlags`, `ChoiceOption`, `FormField`, `FormField::value_as_string`, `FormField::selected_values`, `FormField::is_checked`, `AcroForm`
-- `justpdf-core/src/form/parse.rs` — `parse_acroform`, `InheritedField`, `quadding`, `walk_field_tree`
+- `justpdf-core/src/form/parse.rs` — `acroform_dict` (catalog → `/AcroForm`, direct or indirect; shared with `detect_signatures` and `sign::signatures_append_only`, #463), `parse_acroform`, `InheritedField`, `quadding`, `walk_field_tree`
 
 ## Reference behaviour
 - pdf.js `ChoiceWidgetAnnotation` for choice selection (#346, raw source read 2026-10-23).

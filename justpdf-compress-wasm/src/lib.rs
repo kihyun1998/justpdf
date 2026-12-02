@@ -110,6 +110,23 @@ impl CompressResult {
     }
 }
 
+fn js_error(e: String) -> JsValue {
+    JsValue::from_str(&e)
+}
+
+fn compress_with(
+    data: &[u8],
+    options: compress::CompressOptions,
+    allow_invalidating_signatures: Option<bool>,
+) -> Result<CompressResult, String> {
+    let options = compress::CompressOptions {
+        allow_invalidating_signatures: allow_invalidating_signatures.unwrap_or(false),
+        ..options
+    };
+    let (output, stats) = compress::compress_pdf(data, &options).map_err(|e| format!("{e}"))?;
+    Ok(stats_to_result(output, stats))
+}
+
 fn stats_to_result(output: Vec<u8>, stats: compress::CompressStats) -> CompressResult {
     CompressResult {
         data: output,
@@ -136,6 +153,7 @@ pub struct AnalyzeResult {
     images: u32,
     total_image_bytes: u32,
     is_encrypted: bool,
+    signatures_append_only: bool,
 }
 
 #[wasm_bindgen]
@@ -159,30 +177,63 @@ impl AnalyzeResult {
     pub fn is_encrypted(&self) -> bool {
         self.is_encrypted
     }
+
+    /// Whether the PDF's `/AcroForm /SigFlags` has AppendOnly set: it holds
+    /// signatures that compressing invalidates, so `compress`,
+    /// `compress_custom` and `compress_advanced` refuse it unless their
+    /// `allow_invalidating_signatures` argument is `true`. `false` for an
+    /// encrypted PDF that does not open without a password, whose
+    /// `/AcroForm` cannot be read.
+    #[wasm_bindgen(getter)]
+    pub fn signatures_append_only(&self) -> bool {
+        self.signatures_append_only
+    }
 }
 
 /// Compress a PDF using a preset.
 ///
-/// Presets: `"low"`, `"medium"`, `"high"`, `"extreme"`.
+/// Presets: `"low"`, `"medium"`, `"high"`, `"extreme"`. A PDF whose
+/// `/AcroForm /SigFlags` has AppendOnly set is refused with an error unless
+/// `allow_invalidating_signatures` is `true`, since compressing it
+/// invalidates its signatures.
 #[wasm_bindgen]
-pub fn compress(data: &[u8], preset: &str) -> Result<CompressResult, JsValue> {
-    let options = compress::CompressOptions::from_preset(preset)
-        .ok_or_else(|| JsValue::from_str(&format!("unknown preset: {preset}")))?;
-
-    let (output, stats) =
-        compress::compress_pdf(data, &options).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-
-    Ok(stats_to_result(output, stats))
+pub fn compress(
+    data: &[u8],
+    preset: &str,
+    allow_invalidating_signatures: Option<bool>,
+) -> Result<CompressResult, JsValue> {
+    compress_preset(data, preset, allow_invalidating_signatures).map_err(js_error)
 }
 
-/// Compress a PDF with custom quality and DPI settings.
+fn compress_preset(
+    data: &[u8],
+    preset: &str,
+    allow_invalidating_signatures: Option<bool>,
+) -> Result<CompressResult, String> {
+    let options = compress::CompressOptions::from_preset(preset)
+        .ok_or_else(|| format!("unknown preset: {preset}"))?;
+    compress_with(data, options, allow_invalidating_signatures)
+}
+
+/// Compress a PDF with custom quality and DPI settings. A signed PDF is
+/// refused as `compress` says.
 #[wasm_bindgen]
 pub fn compress_custom(
     data: &[u8],
     jpeg_quality: u8,
     max_dpi: f64,
+    allow_invalidating_signatures: Option<bool>,
 ) -> Result<CompressResult, JsValue> {
-    let options = compress::CompressOptions {
+    compress_with(
+        data,
+        custom_options(jpeg_quality, max_dpi),
+        allow_invalidating_signatures,
+    )
+    .map_err(js_error)
+}
+
+fn custom_options(jpeg_quality: u8, max_dpi: f64) -> compress::CompressOptions {
+    compress::CompressOptions {
         jpeg_quality: Some(jpeg_quality),
         max_image_dpi: if max_dpi > 0.0 { Some(max_dpi) } else { None },
         skip_below_bytes: 5_000,
@@ -193,15 +244,12 @@ pub fn compress_custom(
         strip_metadata: false,
         strip_extras: false,
         grayscale: false,
-    };
-
-    let (output, stats) =
-        compress::compress_pdf(data, &options).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-
-    Ok(stats_to_result(output, stats))
+        allow_invalidating_signatures: false,
+    }
 }
 
-/// Compress a PDF with full control over all options.
+/// Compress a PDF with full control over all options. A signed PDF is
+/// refused as `compress` says.
 #[allow(clippy::too_many_arguments)]
 #[wasm_bindgen]
 pub fn compress_advanced(
@@ -213,6 +261,7 @@ pub fn compress_advanced(
     strip_metadata: bool,
     strip_extras: bool,
     grayscale: bool,
+    allow_invalidating_signatures: Option<bool>,
 ) -> Result<CompressResult, JsValue> {
     let options = compress::CompressOptions {
         jpeg_quality: if jpeg_quality > 0 {
@@ -229,25 +278,105 @@ pub fn compress_advanced(
         strip_metadata,
         strip_extras,
         grayscale,
+        allow_invalidating_signatures: false,
     };
-
-    let (output, stats) =
-        compress::compress_pdf(data, &options).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-
-    Ok(stats_to_result(output, stats))
+    compress_with(data, options, allow_invalidating_signatures).map_err(js_error)
 }
 
 /// Analyze a PDF without compressing it.
 ///
-/// Returns page count, image count, total image bytes, and encryption status.
+/// Returns page count, image count, total image bytes, encryption status,
+/// and whether `/SigFlags` has AppendOnly set.
 #[wasm_bindgen]
 pub fn analyze(data: &[u8]) -> Result<AnalyzeResult, JsValue> {
-    let result = compress::analyze_pdf(data).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    analyze_bytes(data).map_err(js_error)
+}
 
+fn analyze_bytes(data: &[u8]) -> Result<AnalyzeResult, String> {
+    let result = compress::analyze_pdf(data).map_err(|e| format!("{e}"))?;
     Ok(AnalyzeResult {
         pages: result.pages as u32,
         images: result.images as u32,
         total_image_bytes: result.total_image_bytes as u32,
         is_encrypted: result.is_encrypted,
+        signatures_append_only: result.signatures_append_only,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdf(sig_flags: &str) -> Vec<u8> {
+        let objects = [
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] {sig_flags} >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        out
+    }
+
+    fn assert_refused(result: Result<CompressResult, String>) {
+        let err = result.err().expect("a signed PDF was compressed");
+        assert!(err.contains("AppendOnly"), "{err}");
+    }
+
+    #[test]
+    fn compress_refuses_append_only_unless_allowed() {
+        let signed = pdf("/SigFlags 3");
+        assert_refused(compress_preset(&signed, "low", None));
+        assert_refused(compress_preset(&signed, "low", Some(false)));
+        assert!(compress_preset(&signed, "low", Some(true)).is_ok());
+        assert!(compress_preset(&pdf("/SigFlags 1"), "low", None).is_ok());
+    }
+
+    #[test]
+    fn compress_custom_and_advanced_refuse_append_only_unless_allowed() {
+        let signed = pdf("/SigFlags 3");
+        assert_refused(compress_with(&signed, custom_options(75, 0.0), None));
+        assert!(compress(&signed, "low", Some(true)).is_ok());
+        assert!(compress_custom(&signed, 75, 0.0, Some(true)).is_ok());
+        assert!(
+            compress_advanced(
+                &signed,
+                75,
+                0.0,
+                true,
+                true,
+                false,
+                false,
+                false,
+                Some(true)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn analyze_reports_append_only() {
+        assert!(
+            analyze_bytes(&pdf("/SigFlags 3"))
+                .unwrap()
+                .signatures_append_only()
+        );
+        assert!(
+            !analyze_bytes(&pdf("/SigFlags 1"))
+                .unwrap()
+                .signatures_append_only()
+        );
+    }
 }

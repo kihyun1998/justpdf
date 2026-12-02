@@ -24,6 +24,7 @@ use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::{PageInfo, collect_pages};
 use crate::parser::PdfDocument;
 use crate::writer::generation_of;
+use crate::writer::modify::SignedRewrite;
 use crate::writer::serialize::{serialize_dict, serialize_object};
 
 /// Generate a linearized PDF from an existing document.
@@ -35,7 +36,12 @@ use crate::writer::serialize::{serialize_dict, serialize_object};
 /// 4. Hint streams are included for page boundaries
 ///
 /// This enables progressive display (web optimization).
-pub fn linearize(doc: &PdfDocument) -> Result<Vec<u8>> {
+///
+/// Returns `SignedDocument` when the document's `/AcroForm /SigFlags` has
+/// AppendOnly set and `allow_invalidating_signatures` is `false`: the
+/// rewrite invalidates its signatures.
+pub fn linearize(doc: &PdfDocument, allow_invalidating_signatures: bool) -> Result<Vec<u8>> {
+    SignedRewrite::of(doc, allow_invalidating_signatures).check()?;
     // Collect page information.
     let pages = collect_pages(doc)?;
     if pages.is_empty() {
@@ -741,7 +747,7 @@ mod tests {
     fn linearize_two_page_pdf() {
         let original = create_test_pdf(2);
         let doc = PdfDocument::from_bytes(original).unwrap();
-        let result = linearize(&doc).unwrap();
+        let result = linearize(&doc, false).unwrap();
 
         // The result should start with %PDF header.
         assert!(result.starts_with(b"%PDF-"));
@@ -757,7 +763,7 @@ mod tests {
     fn linearized_params_are_correct() {
         let original = create_test_pdf(3);
         let doc = PdfDocument::from_bytes(original).unwrap();
-        let result = linearize(&doc).unwrap();
+        let result = linearize(&doc, false).unwrap();
 
         let params = detect_linearization(&result).expect("should detect linearization");
 
@@ -789,7 +795,7 @@ mod tests {
         for num_pages in [1, 2, 3, 5] {
             let original = create_test_pdf(num_pages);
             let doc = PdfDocument::from_bytes(original).unwrap();
-            let result = linearize(&doc).unwrap();
+            let result = linearize(&doc, false).unwrap();
 
             // Re-parse and count pages.
             let reparsed = PdfDocument::from_bytes(result).unwrap();
@@ -806,7 +812,7 @@ mod tests {
     fn linearization_dict_is_first_object() {
         let original = create_test_pdf(2);
         let doc = PdfDocument::from_bytes(original).unwrap();
-        let result = linearize(&doc).unwrap();
+        let result = linearize(&doc, false).unwrap();
 
         // After header + binary comment, the first object should contain /Linearized.
         let text = String::from_utf8_lossy(&result);
@@ -831,7 +837,7 @@ mod tests {
         let _first_page_obj = pages_orig[0].page_ref.obj_num;
 
         let doc = PdfDocument::from_bytes(original).unwrap();
-        let result = linearize(&doc).unwrap();
+        let result = linearize(&doc, false).unwrap();
 
         // Verify the output is a valid PDF.
         let reparsed = PdfDocument::from_bytes(result.clone()).unwrap();
@@ -852,7 +858,7 @@ mod tests {
     fn linearize_single_page() {
         let original = create_test_pdf(1);
         let doc = PdfDocument::from_bytes(original).unwrap();
-        let result = linearize(&doc).unwrap();
+        let result = linearize(&doc, false).unwrap();
 
         assert!(is_linearized(&result));
         let params = detect_linearization(&result).unwrap();
@@ -864,7 +870,7 @@ mod tests {
     fn hint_stream_is_parseable() {
         let original = create_test_pdf(3);
         let doc = PdfDocument::from_bytes(original).unwrap();
-        let result = linearize(&doc).unwrap();
+        let result = linearize(&doc, false).unwrap();
 
         let params = detect_linearization(&result).unwrap();
 
@@ -979,7 +985,7 @@ mod tests {
     #[test]
     fn linearize_keeps_source_generations() {
         let source = PdfDocument::from_bytes(create_pdf_at_generations()).unwrap();
-        let result = linearize(&source).unwrap();
+        let result = linearize(&source, false).unwrap();
         let text = String::from_utf8_lossy(&result);
         for header in ["1 1 obj", "4 2 obj", "5 1 obj", "7 1 obj", "8 1 obj"] {
             assert!(text.contains(header), "missing header {header}");

@@ -3,34 +3,14 @@
 //! `/M` and `/ContactInfo` in the signature dictionary, so `detect_signatures`
 //! finds it and `verify_signature` accepts it (#37).
 
+#[path = "common/pdf.rs"]
+mod pdf;
+
 use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::object::{IndirectRef, PdfObject};
 use justpdf_core::sign::{SigningOptions, detect_signatures, sign_pdf, verify_signature};
-
-const KEY: &[u8] = include_bytes!("fixtures/sign_test_key.der");
-const CERT: &[u8] = include_bytes!("fixtures/sign_test_cert.der");
-
-/// A PDF whose objects are `objects`, each `(number, body)`, with one xref
-/// subsection per object and `/Root 1 0 R`.
-fn pdf(objects: &[(u32, &str)]) -> Vec<u8> {
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (num, body) in objects {
-        offsets.push((*num, out.len()));
-        out.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
-    }
-    let xref = out.len();
-    out.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \n");
-    for (num, offset) in &offsets {
-        out.extend_from_slice(format!("{num} 1\n{offset:010} 00000 n \n").as_bytes());
-    }
-    let size = objects.iter().map(|(n, _)| n).max().unwrap() + 1;
-    out.extend_from_slice(
-        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
-    );
-    out
-}
+use pdf::{CERT, KEY, pdf};
 
 const ONE_PAGE: &[(u32, &str)] = &[
     (1, "<< /Type /Catalog /Pages 2 0 R >>"),

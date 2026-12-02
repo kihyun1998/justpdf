@@ -53,5 +53,5 @@ A way of saving that leaves the original bytes untouched and appends the changed
 
 ## Known holes / open
 - There are no callers in product code: no CLI command or binding calls `incremental_save` (inferred, `grep -rl incremental_save justpdf justpdf-cli justpdf-ffi justpdf-python justpdf-node justpdf-wasm justpdf-compress-wasm` finds nothing outside `target/`).
-- `incremental_save` does not refuse a modifier that applied redactions, against ADR 0004 (inferred). Tracked: #213
+- `incremental_save` does not refuse a modifier that applied redactions, against ADR 0004 (inferred). Tracked: #213. Once it does, a redacted document whose `/SigFlags` has AppendOnly set can be saved only by a full rewrite with `allow_invalidating_signatures` ([ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md), Out of scope).
 - `/ID` is carried over unchanged. The maintainer decided on 2026-10-10 that an incremental save keeps the first element and replaces the second, and adds an `/ID` when the previous trailer has none (#77). Tracked: #77

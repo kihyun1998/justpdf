@@ -600,6 +600,13 @@ impl Modifier {
         self.modifier.preserve_encryption();
     }
 
+    /// Let `build` and `save` rewrite a document whose `/AcroForm /SigFlags`
+    /// has AppendOnly set, which invalidates its signatures; without it they
+    /// return `JustPdfError::SignedDocument`.
+    pub fn allow_invalidating_signatures(&mut self) {
+        self.modifier.allow_invalidating_signatures();
+    }
+
     /// Run garbage collection to remove unreachable objects.
     pub fn garbage_collect(&mut self) {
         self.modifier.garbage_collect();
@@ -1083,6 +1090,43 @@ mod tests {
         );
         let reopened = Document::from_bytes_with_password(out, b"ownerpw").unwrap();
         assert_eq!(first_page_text(&reopened), "R5 secret text");
+    }
+
+    fn append_only_pdf() -> Vec<u8> {
+        let doc = PdfDocument::from_bytes(build_test_pdf()).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        let catalog_num = modifier.catalog_ref().obj_num;
+        let mut catalog = modifier
+            .find_object_pub(catalog_num)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .clone();
+        let mut acroform = justpdf_core::object::PdfDict::new();
+        acroform.insert(b"Fields".to_vec(), justpdf_core::PdfObject::Array(vec![]));
+        acroform.insert(b"SigFlags".to_vec(), justpdf_core::PdfObject::Integer(3));
+        catalog.insert(
+            b"AcroForm".to_vec(),
+            justpdf_core::PdfObject::Dict(acroform),
+        );
+        modifier.set_object(catalog_num, justpdf_core::PdfObject::Dict(catalog));
+        modifier.build().unwrap()
+    }
+
+    #[test]
+    fn test_modify_refuses_append_only_unless_opted_in() {
+        let doc = Document::from_bytes(append_only_pdf()).unwrap();
+        let err = doc.modify().unwrap().build().err().unwrap();
+        assert!(
+            matches!(err, Error::Core(JustPdfError::SignedDocument)),
+            "got {err:?}"
+        );
+
+        let mut modifier = doc.modify().unwrap();
+        modifier.allow_invalidating_signatures();
+        let out = modifier.build().unwrap();
+        let form = Document::from_bytes(out).unwrap().form_fields().unwrap();
+        assert_eq!(form.unwrap().sig_flags, 3);
     }
 
     #[test]

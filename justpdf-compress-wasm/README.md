@@ -37,8 +37,16 @@ const bytes = new Uint8Array(await response.arrayBuffer());
 const info = analyze(bytes);
 console.log(`Pages: ${info.pages}, Images: ${info.images}`);
 
+// A signed PDF is refused unless the user agrees to invalidate its signatures
+const allow = info.signatures_append_only
+  ? confirm('Compressing invalidates the signatures in this PDF. Continue?')
+  : false;
+if (info.signatures_append_only && !allow) {
+  throw new Error('kept the signed PDF as it is');
+}
+
 // Compress with preset
-const result = compress(bytes, 'high');
+const result = compress(bytes, 'high', allow);
 console.log(`${result.original_size} → ${result.compressed_size} (${(result.ratio * 100).toFixed(1)}%)`);
 
 // Download compressed PDF
@@ -55,26 +63,29 @@ const advanced = compress_advanced(
   true,   // strip_metadata
   false,  // strip_extras
   false,  // grayscale
+  allow,  // allow_invalidating_signatures
 );
 ```
 
 ## API
 
-### `compress(data, preset)`
+### `compress(data, preset, allow_invalidating_signatures?)`
 
 Compress with a preset (`"low"`, `"medium"`, `"high"`, `"extreme"`). `extreme` also removes embedded files, which breaks ZUGFeRD/Factur-X invoices (#58).
 
-### `compress_custom(data, jpeg_quality, max_dpi)`
+Compressing rewrites the whole file, which invalidates its signatures. A PDF whose `/SigFlags` has AppendOnly set (`analyze(data).signatures_append_only`) is refused with an error string unless `allow_invalidating_signatures` is `true`; omitted, it is `false`. The same holds for `compress_custom` and `compress_advanced`.
+
+### `compress_custom(data, jpeg_quality, max_dpi, allow_invalidating_signatures?)`
 
 Compress with custom JPEG quality and DPI settings (`max_dpi` 0 = no downscaling). Other options are fixed: font subsetting and unused-resource removal on, metadata/extras stripping off, images under 5,000 bytes skipped.
 
-### `compress_advanced(data, jpeg_quality, max_dpi, font_subsetting, remove_unused_resources, strip_metadata, strip_extras, grayscale)`
+### `compress_advanced(data, jpeg_quality, max_dpi, font_subsetting, remove_unused_resources, strip_metadata, strip_extras, grayscale, allow_invalidating_signatures?)`
 
 Control over most compression options. Fixed: structural cleanup and stream recompression on, images under 5,000 bytes skipped.
 
 ### `analyze(data)`
 
-Analyze a PDF without compressing. Returns page count, image count, total image bytes, and encryption status.
+Analyze a PDF without compressing. Returns `pages`, `images`, `total_image_bytes`, `is_encrypted`, and `signatures_append_only` (whether compressing is refused unless allowed; `false` for an encrypted PDF that does not open without a password, since its `/AcroForm` cannot be read).
 
 ### CompressResult
 

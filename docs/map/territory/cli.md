@@ -4,6 +4,7 @@
 The one official PDF CLI (crate `justpdf-cli`, binary `justpdf`). The `info`, `text`, `render`, `merge`, `split`, `encrypt`, `decrypt`, `clean`, `compress`, `convert` and `sign` subcommands (`Commands`) call core, render and formats directly, not the [Facade](facade.md). It is the only product the release workflow builds as per-OS binaries ([Release](release.md)); the crate is also on crates.io (0.1.2, measured 2026-10-30).
 
 ## Governing decisions
+- [ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md) — `compress`, `clean`, `split`, `encrypt` and `decrypt` refuse a signed input (AppendOnly set) unless given `--allow-invalidating-signatures`.
 - [ADR-0003](../../adr/0003-cli-is-end-product-not-a-dependency-layer.md) — the CLI is a finished product. New features are added as subcommands, not separate tools; it depends on core+render+formats wholesale and does not aim to minimize binary size. `justpdf-cli/Cargo.toml` takes `justpdf-formats` with `features = ["all"]` (inferred, read 2026-10-30).
 
 ## Design model
@@ -12,6 +13,7 @@ Status: from reading the source and the tests; ADR-0003 decides only the CLI's s
 - Page options are 1-based. `text --page` and `render --page` are `NonZeroUsize`, so clap rejects `0` while parsing (exit 2). `split --pages` (`parse_page_range`) rejects page `0` or a range starting at `0` (`Page 0 out of range (1-N)`), rejects a single page past the end, and clamps a range's end to the last page without a message (`1-99` on a one-page file extracts one page, exit 0; measured 2026-10-30). `text --page` past the end reports `Page N out of range (total: M)`, mapping core's `PageOutOfRange`; `render` reports the same text from its own check. Until #149 all three subtracted 1 from `0` and panicked (measured in #149; now `tests/page_numbers.rs`).
 - `encrypt` is always AES-128 (`EncryptionMethod::AES128`) and exposes only `--no-print` and `--no-copy` besides the passwords. It calls `DocumentModifier::set_encryption` and then only `build` — `/Info`, `/ID` and `/Encrypt` are written by [Document modifier](document-modifier.md) ([Object encryption](object-encryption.md)).
 - `clean` runs `DocumentModifier::garbage_collect` and `build`; it does not call the [Clean](clean.md) module.
+- **Signed input** (#463): `split`, `encrypt`, `decrypt` and `clean` build through `build_rewrite`, which opts in when `--allow-invalidating-signatures` is given and turns `SignedDocument` into an error that names the flag (`signed_input_hint`); `compress` sets `CompressOptions::allow_invalidating_signatures` from it in `resolve_options`, and its encrypted branch passes the same value to `build_rewrite` for the decrypting step, so one flag covers both rewrites. Without the flag a signed input exits 1 and writes nothing (*measured*, `tests/signed.rs`, each command both ways). `compress --analyze` does not print the bit `analyze_pdf` now reports (inferred, `cmd_compress_analyze`).
 - Every `DocumentModifier::from_document` caller (`split`, `encrypt`, `decrypt`, `clean`, the encrypted branch of `compress`) inherits its silent drop of unreadable source objects: the output is written and the exit code is 0. Decided in #97 (maintainer, 2026-10-07): print one stderr warning per unreadable object and exit 3; not implemented (`main` exits only 0 or 1). Tracked: #97
 - Exit codes: 0 success, 1 any error (`main`), 2 clap usage.
 - `sign` is not implemented: `run` returns an error for `Commands::Sign` without reading its arguments, so it writes nothing and exits 1 (`sign_fails_without_writing_output`). How it should take keys and certificates is open (#181).
@@ -22,11 +24,12 @@ Status: from reading the source and the tests; ADR-0003 decides only the CLI's s
 - Outside input: files named on the command line. The CLI adds no size or count bound; `merge` opens every input before merging and holds all of them in memory, and `render --all` writes one file per page (inferred). Core's limits apply ([Document access](document-access.md)).
 
 ## Code
-- `justpdf-cli/src/main.rs` — `Cli`, `Commands`, `CompressArgs`, `main`, `run`, `open_doc`, `print_info_field`, `cmd_info`, `cmd_text`, `cmd_render`, `cmd_merge`, `cmd_split`, `parse_page_range`, `cmd_encrypt`, `cmd_decrypt`, `cmd_clean`, `resolve_bool`, `resolve_options`, `cmd_compress`, `print_compress_breakdown`, `cmd_compress_analyze`, `write_format_document`, `cmd_convert`; unit tests `unset_knobs_preserve_the_preset`, `on_off_knobs_override_in_both_directions`, `unknown_preset_is_rejected`
+- `justpdf-cli/src/main.rs` — `Cli`, `Commands`, `CompressArgs`, `main`, `run`, `open_doc`, `print_info_field`, `cmd_info`, `cmd_text`, `cmd_render`, `cmd_merge`, `build_rewrite`, `signed_input_hint`, `cmd_split`, `parse_page_range`, `cmd_encrypt`, `cmd_decrypt`, `cmd_clean`, `resolve_bool`, `resolve_options`, `cmd_compress`, `print_compress_breakdown`, `cmd_compress_analyze`, `write_format_document`, `cmd_convert`; unit tests `unset_knobs_preserve_the_preset`, `on_off_knobs_override_in_both_directions`, `unknown_preset_is_rejected`
 - `justpdf-cli/tests/compress.rs` — `every_preset_produces_a_valid_smaller_pdf`, `conflicting_on_off_pair_is_rejected`, `jpeg_quality_out_of_range_is_rejected`, `overrides_layer_onto_preset_and_still_compress`, `analyze_needs_no_output_flag_and_writes_nothing`, `verbose_prints_breakdown_on_stderr`
 - `justpdf-cli/tests/compress_encrypted.rs` — `compresses_encrypted_pdf_with_password_and_drops_encryption`, `encrypted_pdf_without_password_is_an_error`, `wrong_password_is_rejected`
 - `justpdf-cli/tests/encrypt.rs` — `encrypt_keeps_the_source_permanent_id`, `encrypt_without_source_id_gets_a_fresh_one`, `encrypt_with_empty_source_id_gets_a_fresh_one`, `encrypt_refuses_an_encrypted_input`
 - `justpdf-cli/tests/sign.rs` — `sign_fails_without_writing_output`
+- `justpdf-cli/tests/signed.rs` — a signed input to `compress` (plain and encrypted), `clean`, `split`, `encrypt` and `decrypt`, refused without `--allow-invalidating-signatures` and written with it (#463)
 - `justpdf-cli/tests/page_numbers.rs` — `text_page_zero_is_rejected`, `render_page_zero_is_rejected`, `text_page_past_the_end_reports_one_based_page`, `text_first_page_still_works`, `split_range_starting_at_zero_is_rejected`
 - `justpdf-cli/tests/convert.rs` — `fb2_converts_to_pdf`, `mobi_converts_to_pdf`, `fb2_and_mobi_convert_to_png`, `unsupported_output_fails_without_writing`
 
@@ -35,6 +38,7 @@ Status: from reading the source and the tests; ADR-0003 decides only the CLI's s
 
 ## Cross-cutting invariants
 - [Text string encoding](../invariant/text-string-encoding.md) — `print_info_field` reads `/Info` values as lossy UTF-8.
+- [Append-only signatures](../invariant/append-only-signatures.md) — `split`, `encrypt`, `decrypt`, `clean` and both rewrites of `compress` take `--allow-invalidating-signatures` to the rule.
 
 ## Blast radius
 - [Compress presets](compress-presets.md), [Compress pipeline](compress-pipeline.md) — `resolve_options` mirrors the knobs of `CompressOptions` by hand and `--preset` names come from `from_preset`; a new or renamed knob needs a flag here, or it stays unreachable from the CLI.

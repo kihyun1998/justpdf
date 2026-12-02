@@ -1,10 +1,10 @@
 # Compress pipeline
 
 ## What it is
-`compress_pdf` parses the input, refuses an encrypted file, copies the document into a `DocumentModifier`, runs the enabled techniques in a fixed order, runs GC and writes the result. `analyze_pdf` reports the page count, image count, image bytes and whether the file is encrypted, without compressing. This note owns the stage order and which knob gates each stage. Each technique is owned by a member note of the [Compress](compress.md) aggregate.
+`compress_pdf` parses the input, refuses an encrypted file, copies the document into a `DocumentModifier`, runs the enabled techniques in a fixed order, runs GC and writes the result. `analyze_pdf` reports the page count, image count, image bytes, whether the file is encrypted and whether its `/SigFlags` has AppendOnly set, without compressing. This note owns the stage order and which knob gates each stage. Each technique is owned by a member note of the [Compress](compress.md) aggregate.
 
 ## Governing decisions
-**None.** `dev/pdf-compress-wasm-design.md` §7 records two choices this note relies on: an encrypted PDF returns an error, and `clean_objects` renumbering invalidates `catalog_ref`, so only GC runs. It is a design doc, not a decision record; the code follows both (re-verified by reading `compress_pdf`, 2026-10-30).
+[ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md) — a signed input (AppendOnly set) is refused unless `CompressOptions::allow_invalidating_signatures` is set. Otherwise **none**. `dev/pdf-compress-wasm-design.md` §7 records two choices this note relies on: an encrypted PDF returns an error, and `clean_objects` renumbering invalidates `catalog_ref`, so only GC runs. It is a design doc, not a decision record; the code follows both (re-verified by reading `compress_pdf`, 2026-10-30).
 
 ## Design model
 - **Stage order** (`compress_pdf`, read at 88b2a08), each gated by its knob:
@@ -20,6 +20,7 @@
   10. `DocumentModifier::build`.
 - Each stage's output is the next stage's input ([Compress](compress.md#why-they-sit-together)). When adding or moving a stage, check the stages after it.
 - **Encrypted input is refused** ("cannot compress encrypted PDF — decrypt first"), even when the document authenticated with an empty user password. The error is `JustPdfError::StreamDecode` with filter `"compress"`, although `JustPdfError::EncryptedDocument` exists (`DocumentModifier::from_document` uses it). So a caller cannot tell this refusal from a decode failure by variant (inferred, read at 88b2a08).
+- **Signed input is refused** (#463). `compress_pdf` passes `allow_invalidating_signatures` to the modifier (`DocumentModifier::allow_invalidating_signatures`), and stage 10's `build` returns `SignedDocument` when the input's `/SigFlags` has AppendOnly set and the option is `false`, its default in every preset. The refusal comes after stages 1–9 have run, so the image and font work on a refused file is spent; a caller that wants to ask first reads `AnalyzeResult::signatures_append_only` (`sign::signatures_append_only`). For an encrypted file with a non-empty user password that field is `false`, since `analyze_pdf` takes no password and the `/AcroForm` does not resolve; with an empty user password the file opens and it is `true` (*measured* by check-it's proving agent, 2026-12-03, `/SigFlags 3` under AES-128). `compress_pdf` refuses such a file as encrypted anyway. With the option the output keeps `/SigFlags` and the signature fields (*measured*, `compress_refuses_append_only_unless_opted_in`).
 - **Only GC runs, not `clean_objects`**: renumbering would invalidate the modifier's catalog reference (comment in `compress_pdf`, step 4). GC keeps every object number.
 - **The object-stream stage is disabled**: "xref stream implementation has compatibility issues with some PDF viewers" (comment in `compress_pdf`, step 5). `pack_into_object_streams` is `#[allow(dead_code)]`, and only the `test_pack_object_streams_*` tests reach the packing. The writing side of [Object streams](object-streams.md) stops here.
 - **No whole-file size check.** Each technique replaces an object only when its new bytes are smaller, but `compress_pdf` returns the rebuilt file even when it is larger than the input. Measured 2026-10-30: a hand-built two-page file of 0.94 KB came out at 0.95 KB with `--preset low` (`justpdf compress`).
@@ -28,6 +29,7 @@
 
 ## Code
 - `justpdf-core/src/writer/compress.rs` — `compress_pdf`, `analyze_pdf`, `AnalyzeResult`, `CompressStats`, `is_image_xobject`, `pack_into_object_streams`, `find_object_dict`, `get_stream_raw_data`, `get_stream_decoded_data`, `test_analyze_text_pdf`, `test_analyze_pdf_with_image`, `test_compress_roundtrip_valid`, `test_pack_object_streams_basic`, `test_pack_object_streams_metadata`, `test_pack_object_streams_skips_streams`
+- `justpdf-core/tests/signed_rewrite.rs` — `compress_refuses_append_only_unless_opted_in`, `every_compress_preset_refuses_by_default`, `analyze_reports_append_only`
 - `justpdf-core/tests/image_decode.rs` — `compression_recompresses_a_flate_wrapped_jpeg` (the one compress_pdf test in core outside compress.rs)
 - `justpdf-render/tests/render_image_colour.rs` — `compress`, `compressing_a_sixteen_bit_image_does_not_panic`, `a_compressed_indexed_image_keeps_its_colours`
 
@@ -35,7 +37,9 @@
 **None.**
 
 ## Cross-cutting invariants
-**None.** The page-enumeration fact every content-reading stage shares is stated in the [Compress](compress.md#why-they-sit-together) aggregate.
+- [Append-only signatures](../invariant/append-only-signatures.md) — compression is a full rewrite.
+
+The page-enumeration fact every content-reading stage shares is stated in the [Compress](compress.md#why-they-sit-together) aggregate.
 
 ## Blast radius
 - Every member technique — [Compress images](compress-images.md), [Compress grayscale](compress-grayscale.md), [Font subsetting](font-subsetting.md), [Compress stream recompression](compress-stream-recompression.md), [Compress dedup](compress-dedup.md), [Compress unused resources](compress-unused-resources.md), [Compress stripping](compress-stripping.md) — each assumes what the stages before it left in the modifier.

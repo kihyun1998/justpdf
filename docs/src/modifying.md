@@ -17,6 +17,18 @@ m.save("output.pdf")?;
 
 Other operations: `insert_page`, `reorder_pages`, `set_author`, `set_subject`, `set_keywords`, and `build()` to get the bytes instead of saving.
 
+## Signed Documents
+
+`build()` and `save()` write the whole file again, which invalidates every signature in it. A document whose `/AcroForm /SigFlags` has AppendOnly set (a signer asked for its file to be changed only by appending) is refused with `JustPdfError::SignedDocument`, and nothing is written. Call `allow_invalidating_signatures()` to write it anyway: the signature fields are kept, and viewers show the signatures as invalid.
+
+```rust
+let mut m = doc.modify()?;
+m.allow_invalidating_signatures();
+m.save("rewritten-signatures-invalid.pdf")?;
+```
+
+The same rule applies to `compress_pdf` (`CompressOptions::allow_invalidating_signatures`) and `linearize` (its second argument). `incremental_save` appends to the file and keeps its signatures valid, so it needs no opt-in.
+
 ## Merging Documents
 
 ```rust

@@ -64,6 +64,11 @@ pub enum JustPdfError {
     #[error("document is encrypted, call authenticate() first")]
     EncryptedDocument,
 
+    #[error(
+        "document is signed and its /SigFlags has AppendOnly set: a full rewrite invalidates its signatures (opt in with allow_invalidating_signatures)"
+    )]
+    SignedDocument,
+
     #[error("signature error: {detail}")]
     SignatureError { detail: String },
 
@@ -145,6 +150,7 @@ impl JustPdfError {
                 detail: detail.clone(),
             },
             EncryptedDocument => EncryptedDocument,
+            SignedDocument => SignedDocument,
             SignatureError { detail } => SignatureError {
                 detail: detail.clone(),
             },

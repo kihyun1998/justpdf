@@ -2227,7 +2227,7 @@ fn test_written_xref_entries_are_20_bytes() {
         "gaps in DocumentModifier::build"
     );
     let gapped_doc = PdfDocument::from_bytes(with_gaps).unwrap();
-    let linearized = justpdf_core::writer::linearize_pdf(&gapped_doc).unwrap();
+    let linearized = justpdf_core::writer::linearize_pdf(&gapped_doc, false).unwrap();
     assert!(check_xref_entries(&linearized).1 > 0, "gaps in linearize");
 
     let mut modifier = DocumentModifier::from_document(&doc).unwrap();
@@ -2260,7 +2260,7 @@ fn test_written_xref_entries_are_20_bytes() {
         "incremental_save appends a second table"
     );
 
-    let linearized = justpdf_core::writer::linearize_pdf(&doc).unwrap();
+    let linearized = justpdf_core::writer::linearize_pdf(&doc, false).unwrap();
     assert!(check_xref_entries(&linearized).0 > 1, "linearize");
 }
 

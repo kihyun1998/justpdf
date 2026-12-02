@@ -77,6 +77,9 @@ enum Commands {
         /// Output file
         #[arg(short, long)]
         output: PathBuf,
+        /// Rewrite an input whose /SigFlags has AppendOnly set, invalidating its signatures
+        #[arg(long)]
+        allow_invalidating_signatures: bool,
     },
     /// Encrypt a PDF file
     Encrypt {
@@ -97,6 +100,9 @@ enum Commands {
         /// Output file
         #[arg(short, long)]
         output: PathBuf,
+        /// Rewrite an input whose /SigFlags has AppendOnly set, invalidating its signatures
+        #[arg(long)]
+        allow_invalidating_signatures: bool,
     },
     /// Decrypt a PDF file
     Decrypt {
@@ -108,6 +114,9 @@ enum Commands {
         /// Output file
         #[arg(short, long)]
         output: PathBuf,
+        /// Rewrite an input whose /SigFlags has AppendOnly set, invalidating its signatures
+        #[arg(long)]
+        allow_invalidating_signatures: bool,
     },
     /// Optimize and clean a PDF
     Clean {
@@ -116,6 +125,9 @@ enum Commands {
         /// Output file
         #[arg(short, long)]
         output: PathBuf,
+        /// Rewrite an input whose /SigFlags has AppendOnly set, invalidating its signatures
+        #[arg(long)]
+        allow_invalidating_signatures: bool,
     },
     /// Compress a PDF (re-encode images, optimize structure)
     Compress(CompressArgs),
@@ -170,6 +182,9 @@ struct CompressArgs {
     /// Password for encrypted PDFs (output is written WITHOUT encryption)
     #[arg(long)]
     password: Option<String>,
+    /// Compress an input whose /SigFlags has AppendOnly set, invalidating its signatures
+    #[arg(long)]
+    allow_invalidating_signatures: bool,
 
     // --- on/off knobs (each overrides the preset in either direction) ---
     /// Run structural optimization (GC + dedup + object streams)
@@ -268,7 +283,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             file,
             pages,
             output,
-        } => cmd_split(&file, &pages, &output),
+            allow_invalidating_signatures,
+        } => cmd_split(&file, &pages, &output, allow_invalidating_signatures),
         Commands::Encrypt {
             file,
             user_password,
@@ -276,6 +292,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             no_print,
             no_copy,
             output,
+            allow_invalidating_signatures,
         } => cmd_encrypt(
             &file,
             user_password.as_deref(),
@@ -283,13 +300,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             no_print,
             no_copy,
             &output,
+            allow_invalidating_signatures,
         ),
         Commands::Decrypt {
             file,
             password,
             output,
-        } => cmd_decrypt(&file, &password, &output),
-        Commands::Clean { file, output } => cmd_clean(&file, &output),
+            allow_invalidating_signatures,
+        } => cmd_decrypt(&file, &password, &output, allow_invalidating_signatures),
+        Commands::Clean {
+            file,
+            output,
+            allow_invalidating_signatures,
+        } => cmd_clean(&file, &output, allow_invalidating_signatures),
         Commands::Compress(args) => cmd_compress(&args),
         Commands::Convert {
             file,
@@ -502,6 +525,27 @@ fn cmd_merge(files: &[PathBuf], output: &Path) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+fn build_rewrite(
+    mut modifier: justpdf_core::writer::DocumentModifier,
+    allow_invalidating_signatures: bool,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if allow_invalidating_signatures {
+        modifier.allow_invalidating_signatures();
+    }
+    modifier.build().map_err(signed_input_hint)
+}
+
+fn signed_input_hint(e: justpdf_core::JustPdfError) -> Box<dyn std::error::Error> {
+    match e {
+        justpdf_core::JustPdfError::SignedDocument => {
+            "the input is signed and its /SigFlags has AppendOnly set: rewriting it invalidates \
+             its signatures (pass --allow-invalidating-signatures to write it anyway)"
+                .into()
+        }
+        e => e.into(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // split
 // ---------------------------------------------------------------------------
@@ -510,6 +554,7 @@ fn cmd_split(
     file: &Path,
     pages_str: &str,
     output: &Path,
+    allow_invalidating_signatures: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let doc = justpdf_core::PdfDocument::open(file)?;
     let total = justpdf_core::page::page_count(&doc)?;
@@ -521,7 +566,7 @@ fn cmd_split(
 
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
     modifier.reorder_pages(&indices)?;
-    let result = modifier.build()?;
+    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, result)?;
     eprintln!("Extracted {} pages -> {}", indices.len(), output.display());
     Ok(())
@@ -572,6 +617,7 @@ fn cmd_encrypt(
     no_print: bool,
     no_copy: bool,
     output: &Path,
+    allow_invalidating_signatures: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let doc = justpdf_core::PdfDocument::open(file)?;
 
@@ -594,7 +640,7 @@ fn cmd_encrypt(
 
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
     modifier.set_encryption(config);
-    let result = modifier.build()?;
+    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
 
     std::fs::write(output, result)?;
     eprintln!("Encrypted -> {}", output.display());
@@ -609,6 +655,7 @@ fn cmd_decrypt(
     file: &Path,
     password: &str,
     output: &Path,
+    allow_invalidating_signatures: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = justpdf_core::PdfDocument::open(file)?;
 
@@ -621,7 +668,7 @@ fn cmd_decrypt(
 
     // Re-serialize without encryption
     let modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
-    let result = modifier.build()?;
+    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, result)?;
     eprintln!("Decrypted -> {}", output.display());
     Ok(())
@@ -631,11 +678,15 @@ fn cmd_decrypt(
 // clean
 // ---------------------------------------------------------------------------
 
-fn cmd_clean(file: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn cmd_clean(
+    file: &Path,
+    output: &Path,
+    allow_invalidating_signatures: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let doc = justpdf_core::PdfDocument::open(file)?;
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
     modifier.garbage_collect();
-    let result = modifier.build()?;
+    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, &result)?;
 
     let orig_size = std::fs::metadata(file)?.len();
@@ -718,6 +769,7 @@ fn resolve_options(args: &CompressArgs) -> Result<justpdf_core::writer::Compress
     if let Some(bytes) = args.skip_below {
         options.skip_below_bytes = bytes;
     }
+    options.allow_invalidating_signatures = args.allow_invalidating_signatures;
 
     Ok(options)
 }
@@ -740,12 +792,16 @@ fn cmd_compress(args: &CompressArgs) -> Result<(), Box<dyn std::error::Error>> {
     let doc = open_doc(&args.file, args.password.as_deref())?;
     let was_encrypted = doc.is_encrypted();
     let data = if was_encrypted {
-        justpdf_core::writer::DocumentModifier::from_document(&doc)?.build()?
+        build_rewrite(
+            justpdf_core::writer::DocumentModifier::from_document(&doc)?,
+            options.allow_invalidating_signatures,
+        )?
     } else {
         std::fs::read(&args.file)?
     };
 
-    let (compressed, stats) = justpdf_core::writer::compress_pdf(&data, &options)?;
+    let (compressed, stats) =
+        justpdf_core::writer::compress_pdf(&data, &options).map_err(signed_input_hint)?;
     std::fs::write(output, &compressed)?;
 
     let reduction = if stats.original_size > 0 {
@@ -925,6 +981,7 @@ mod tests {
             analyze: false,
             verbose: false,
             password: None,
+            allow_invalidating_signatures: false,
             structural: false,
             no_structural: false,
             compress_streams: false,

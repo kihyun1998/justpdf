@@ -74,6 +74,14 @@ justpdf decrypt locked.pdf --password user -o unlocked.pdf
 justpdf clean input.pdf -o cleaned.pdf
 ```
 
+### Signed input
+
+`compress`, `clean`, `split`, `encrypt` and `decrypt` write the whole file again, which invalidates its signatures. An input whose `/SigFlags` has AppendOnly set is refused (exit code 1) unless `--allow-invalidating-signatures` is given:
+
+```bash
+justpdf compress signed.pdf -o smaller.pdf --allow-invalidating-signatures
+```
+
 ### Convert
 ```bash
 justpdf convert document.epub -o output.pdf
