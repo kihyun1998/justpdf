@@ -34,6 +34,7 @@ Rules read from the code (*inferred* unless marked).
 
 ## Cross-cutting invariants
 - [Image pixel layout](../invariant/image-pixel-layout.md) — this function's output is where the invariant starts.
+- [Decoder allocation](../invariant/decoder-allocation.md) — `check_size` and the image limit bound a declared size before allocating; the JPX and JBIG2 codecs do not yet (#466, #447).
 - [Bit widths](../invariant/bit-widths.md) — `/BitsPerComponent` is bounded before `read_sample` uses it (#459).
 
 ## Blast radius

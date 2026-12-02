@@ -42,6 +42,7 @@ Rules read from the code (*inferred* unless marked).
 - The code cites ITU-T T.4/T.6 tables for CCITT; not compared. ISO 32000-2 §7.4 not compared.
 
 ## Cross-cutting invariants
+- [Decoder allocation](../invariant/decoder-allocation.md) — the predictor's row buffer, CCITT's lines and the decoded-size limit allocate for the data present; CCITT's per-line `/Columns` buffer and each stage holding its whole output do not yet (#468, #467).
 - [Bit widths](../invariant/bit-widths.md) — the predictor's `/BitsPerComponent` below 1 reads as 8, and another value outside 1, 2, 4, 8, 16 is `StreamDecode` (#413).
 
 ## Blast radius
@@ -61,4 +62,6 @@ Rules read from the code (*inferred* unless marked).
 - The decoded-size limit is per stream: the object-stream and font-program caches keep every decoded stream for the document's lifetime, so their total is bounded only by the number of streams (#161 left the total out of scope).
 - An inline image has no `/Subtype /Image` and abbreviated keys; whichever path decodes its data gets the plain limit (inferred; not measured).
 - DCT, JPX and JBIG2 pass through here; their codecs in `decode_image` take no limit. Tracked: #447, #466
-- Group 3 white codes (`tests/decode_limit.rs` builds its lines from makeup 640 and terminating 0 for that reason): `match_white_code` differs from MuPDF's `cf_white_decode` (`filter-fax.c` @ `bee1d09`) in 53 of its entries of 8 bits or fewer, e.g. `101011` reads 1664 where MuPDF reads 17 and `11000` reads 128 where MuPDF reads 5; makeup 320–640 and the terminating 0 agree (*measured* 2026-12-02 by table lookup, not by decoding a real file). Not tracked yet.
+- Group 3 white codes (`tests/decode_limit.rs` builds its lines from makeup 640 and terminating 0 for that reason): `match_white_code` differs from MuPDF's `cf_white_decode` (`filter-fax.c` @ `bee1d09`) in 53 of its entries of 8 bits or fewer, e.g. `101011` reads 1664 where MuPDF reads 17 and `11000` reads 128 where MuPDF reads 5; makeup 320–640 and the terminating 0 agree (*measured* 2026-12-02 by table lookup, not by decoding a real file). Tracked: #469
+- CCITT allocates `/Columns` bytes per line up front (`white_ref` and each line's buffer), so `/Columns` just under the limit peaks at about twice the limit on one byte of input in release, three times in debug (*measured* 2026-12-02 by #161's proving agent; the same before #161). Tracked: #468
+- Each filter of a chain holds its whole output, so a stage with a decoding filter after it needs its own bound, three times the image limit in `decode_image`; MuPDF streams the chain and checks only the final output. Tracked: #467
