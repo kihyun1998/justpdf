@@ -4,10 +4,12 @@
 //! change 1); `lzw_early0.bin` is the same text encoded with early change 0.
 //! Both decode to `lzw_plain.txt` in MuPDF, the second with `/EarlyChange 0`.
 
+#[path = "common/timeout.rs"]
+mod timeout;
+
+use timeout::within_10s;
+
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
 
 use justpdf_core::object::{PdfDict, PdfObject};
 use justpdf_core::stream::decode_stream;
@@ -34,13 +36,10 @@ fn lzw_dict(early_change: Option<i64>) -> PdfDict {
 /// or at once if the decoder panics.
 fn decode_lzw(data: &[u8], early_change: Option<i64>) -> Vec<u8> {
     let data = data.to_vec();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(decode_stream(&data, &lzw_dict(early_change)));
-    });
-    rx.recv_timeout(Duration::from_secs(10))
-        .expect("LZW decode panicked or did not finish within 10 s")
-        .expect("LZW decode failed")
+    within_10s("LZW decode", move || {
+        decode_stream(&data, &lzw_dict(early_change))
+    })
+    .expect("LZW decode failed")
 }
 
 /// Packs `(code, width)` pairs MSB first.

@@ -1,5 +1,12 @@
+#[path = "common/ccitt.rs"]
+mod ccitt;
+#[path = "common/timeout.rs"]
+mod timeout;
+
+use ccitt::TWO_G3_LINES;
 use justpdf_core::object::{PdfDict, PdfObject};
 use justpdf_core::stream::decode_stream;
+use timeout::within_10s;
 
 fn ccitt_dict(parms: &[(&[u8], PdfObject)]) -> PdfDict {
     let mut p = PdfDict::new();
@@ -21,17 +28,8 @@ fn int(n: i64) -> PdfObject {
 
 fn decode_within_10s(data: &[u8], dict: PdfDict) -> justpdf_core::Result<Vec<u8>> {
     let data = data.to_vec();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(decode_stream(&data, &dict));
-    });
-    rx.recv_timeout(std::time::Duration::from_secs(10))
-        .expect("decode_stream panicked or did not finish within 10 s")
+    within_10s("decode_stream", move || decode_stream(&data, &dict))
 }
-
-/// Two Group 3 1D lines of 8 pixels, each 4 white (`1011`) then 4 black
-/// (`011`), ITU-T T.4 Table 2: `1011011 1011011 00`.
-const TWO_G3_LINES: [u8; 2] = [0b1011_0111, 0b0110_1100];
 
 #[test]
 fn no_data_decodes_to_no_lines_whatever_rows_says() {

@@ -1,5 +1,13 @@
 //! `image::decode_image` applies a stream's whole filter chain and reads `/JBIG2Globals`.
 
+#[path = "common/ccitt.rs"]
+mod ccitt;
+#[path = "common/timeout.rs"]
+mod timeout;
+
+use ccitt::TWO_G3_LINES;
+use timeout::within_10s;
+
 use std::io::Write;
 
 use justpdf_core::PdfDocument;
@@ -263,12 +271,9 @@ fn decode_within_10s(
     dict: PdfDict,
 ) -> justpdf_core::Result<justpdf_core::image::DecodedImage> {
     let data = data.to_vec();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(decode_image(&data, &dict, &doc_with(None)));
-    });
-    rx.recv_timeout(std::time::Duration::from_secs(10))
-        .expect("decode_image panicked or did not finish within 10 s")
+    within_10s("decode_image", move || {
+        decode_image(&data, &dict, &doc_with(None))
+    })
 }
 
 #[test]
@@ -331,10 +336,6 @@ fn a_jpeg_whose_header_is_too_large_is_refused_before_decoding() {
         started.elapsed()
     );
 }
-
-/// Two Group 3 1D lines of 8 pixels, each 4 white (`1011`) then 4 black
-/// (`011`), ITU-T T.4 Table 2: `1011011 1011011 00`.
-const TWO_G3_LINES: [u8; 2] = [0b1011_0111, 0b0110_1100];
 
 fn ccitt_parms(black_is_1: bool) -> PdfDict {
     let mut parms = PdfDict::new();

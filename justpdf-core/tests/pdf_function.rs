@@ -3,6 +3,11 @@
 //! never panics (#47), and the bound on resolving shared and cyclic
 //! sub-functions (#437).
 
+#[path = "common/timeout.rs"]
+mod timeout;
+
+use timeout::within_10s;
+
 use std::io::Write;
 
 use justpdf_core::PdfDocument;
@@ -228,12 +233,7 @@ fn an_array_of_functions_concatenates_their_outputs() {
 /// Object 4 of a document holding `objs`, resolved on another thread: fails
 /// after 10 s, or at once if resolving panics, instead of hanging the run.
 fn function_within_10s(objs: Vec<Vec<u8>>) -> Option<PdfFunction> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(function(&objs));
-    });
-    rx.recv_timeout(std::time::Duration::from_secs(10))
-        .expect("resolve panicked or did not finish within 10 s")
+    within_10s("resolve", move || function(&objs))
 }
 
 /// A stitching function over [0 1] whose `/Functions` are `subs`.
