@@ -345,16 +345,16 @@ fn ccitt_parms(black_is_1: bool) -> PdfDict {
 }
 
 #[test]
-fn a_ccitt_image_whose_data_ends_early_is_completed_with_white_lines() {
+fn a_ccitt_image_whose_data_ends_early_is_completed_with_sample_0() {
     let mut dict = image_dict(8, 4, b"DeviceGray", name(b"CCITTFaxDecode"));
     dict.insert(b"DecodeParms".to_vec(), PdfObject::Dict(ccitt_parms(false)));
     let decoded = decode_within_10s(&TWO_G3_LINES, dict).unwrap();
     let line = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(decoded.data, [&line[..], &line, &[0xFF; 16]].concat());
+    assert_eq!(decoded.data, [&line[..], &line, &[0x00; 16]].concat());
 }
 
 #[test]
-fn under_black_is_1_the_completed_lines_are_0x00_read_from_the_ccitt_filters_parms() {
+fn under_black_is_1_after_flate_the_decoded_lines_swap_and_the_completion_stays_sample_0() {
     let filters = PdfObject::Array(vec![name(b"FlateDecode"), name(b"CCITTFaxDecode")]);
     let mut dict = image_dict(8, 4, b"DeviceGray", filters);
     dict.insert(

@@ -461,7 +461,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
             let mut decoded = stream::decode_within(raw_data, dict, limit)?.into_owned();
             let pixel_count = info.width as usize * info.height as usize;
             if decoded.len() < pixel_count {
-                decoded.resize(pixel_count, ccitt_white(dict));
+                decoded.resize(pixel_count, 0);
             }
             Ok(DecodedImage {
                 width: info.width,
@@ -536,11 +536,6 @@ fn filter_parms(dict: &PdfDict, names: &[&[u8]]) -> Option<PdfDict> {
         .into_iter()
         .nth(index)
         .flatten()
-}
-
-fn ccitt_white(dict: &PdfDict) -> u8 {
-    let parms = filter_parms(dict, &[b"CCITTFaxDecode", b"CCF"]);
-    stream::ccitt::CcittParams::from_dict(parms.as_ref()).white()
 }
 
 /// The decoded `/JBIG2Globals` stream named by the `JBIG2Decode` filter's

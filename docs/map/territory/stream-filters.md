@@ -45,7 +45,7 @@ Rules read from the code (*inferred* unless marked).
 - [Bit widths](../invariant/bit-widths.md) — the predictor's `/BitsPerComponent` below 1 reads as 8, and another value outside 1, 2, 4, 8, 16 is `StreamDecode` (#413).
 
 ## Blast radius
-- [Image decoding](image-decoding.md) — the other half of the pass-through rule: it expects DCT/JPX/JBIG2 bytes untouched and every earlier filter applied. It also completes a CCITT image whose data codes fewer lines than `/Height`, with `CcittParams::white`; a change to the CCITT output rule or its colours changes what it fills. Making a codec decode here would make the image side decode twice (the renderer's mask path already decodes twice — [Render images](render-images.md)).
+- [Image decoding](image-decoding.md) — the other half of the pass-through rule: it expects DCT/JPX/JBIG2 bytes untouched and every earlier filter applied. It also completes a CCITT image whose data codes fewer lines than `/Height`, with sample `0`; a change to the CCITT output rule changes how much it fills. Making a codec decode here would make the image side decode twice (the renderer's mask path already decodes twice — [Render images](render-images.md)).
 - [Object streams](object-streams.md), [Xref](xref.md) — ObjStm and xref-stream data is decoded here; their tables are bounded only by what this layer returns, so a size limit here (#161) is their bound.
 - [Document access](document-access.md) — the font-program and object-stream caches keep decoded output for the document's lifetime; the decoded-size limit here bounds each entry there, not their total.
 - [PDF functions](pdf-functions.md), [Color spaces](color-spaces.md) — decode function and Indexed lookup streams through `PdfDocument::decode_stream`.
