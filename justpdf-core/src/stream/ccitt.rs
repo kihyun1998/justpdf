@@ -26,6 +26,12 @@ pub struct CcittParams {
 }
 
 impl CcittParams {
+    /// The byte [`decode`] writes for a white pixel: 0xFF, or 0x00 when
+    /// `/BlackIs1` is true.
+    pub fn white(&self) -> u8 {
+        if self.black_is1 { 0x00 } else { 0xFF }
+    }
+
     /// Parse CCITT parameters from a DecodeParms dictionary.
     pub fn from_dict(params: Option<&PdfDict>) -> Self {
         let params = match params {
@@ -67,9 +73,11 @@ impl CcittParams {
     }
 }
 
-/// Decode CCITT-encoded data. Returns 1-byte-per-pixel data with dimensions
-/// `columns x rows`: black is 0x00 and white is 0xFF, or the reverse when
-/// `/BlackIs1` is true.
+/// Decode CCITT-encoded data. Returns 1-byte-per-pixel data, `columns`
+/// pixels for each line the data codes, at most `/Rows` lines when `/Rows` is
+/// set: black is 0x00 and white is 0xFF, or the reverse when `/BlackIs1` is
+/// true ([`CcittParams::white`]). Data that ends before `/Rows` gives fewer
+/// lines; nothing is padded.
 pub fn decode(data: &[u8], params: Option<&PdfDict>) -> Result<Vec<u8>> {
     let p = CcittParams::from_dict(params);
     let columns = p.columns as usize;
@@ -78,90 +86,64 @@ pub fn decode(data: &[u8], params: Option<&PdfDict>) -> Result<Vec<u8>> {
     }
 
     let mut reader = BitReader::new(data);
-    let mut output_rows: Vec<Vec<u8>> = Vec::new();
-
-    if p.k < 0 {
-        // Pure Group 4 (2D)
-        decode_group4(&mut reader, &p, columns, &mut output_rows)?;
+    let rows = if p.k < 0 {
+        decode_group4(&mut reader, &p, columns)
     } else if p.k == 0 {
-        // Pure Group 3 (1D only)
-        decode_group3_1d(&mut reader, &p, columns, &mut output_rows)?;
+        decode_group3_1d(&mut reader, &p, columns)
     } else {
-        // Mixed Group 3 (1D/2D)
-        decode_group3_mixed(&mut reader, &p, columns, &mut output_rows)?;
-    }
-
-    // Convert rows to output: 1 byte per pixel
-    let height = if p.rows > 0 {
-        p.rows as usize
-    } else {
-        output_rows.len()
+        decode_group3_mixed(&mut reader, &p, columns)
     };
 
-    let mut result = Vec::with_capacity(columns * height);
-    for i in 0..height {
-        if i < output_rows.len() {
-            let row = &output_rows[i];
-            for j in 0..columns {
-                let pixel = if j < row.len() { row[j] } else { 0 };
-                // Convert: in the row, 1=black, 0=white
-                // Output: BlackIs1 controls interpretation
-                if p.black_is1 {
-                    result.push(if pixel != 0 { 0xFF } else { 0x00 });
-                } else {
-                    result.push(if pixel != 0 { 0x00 } else { 0xFF });
-                }
-            }
-        } else {
-            // Pad with white
-            result.resize(result.len() + columns, 0xFF);
-        }
+    let white = p.white();
+    let black = !white;
+    let mut result = Vec::with_capacity(columns * rows.len());
+    for row in &rows {
+        result.extend(
+            row.iter()
+                .map(|&is_black| if is_black != 0 { black } else { white }),
+        );
     }
-
     Ok(result)
 }
 
-// ---------------------------------------------------------------------------
-// Group 3 1D (Modified Huffman)
-// ---------------------------------------------------------------------------
-
-fn decode_group3_1d(
+fn decode_lines(
     reader: &mut BitReader,
     params: &CcittParams,
-    columns: usize,
-    output: &mut Vec<Vec<u8>>,
-) -> Result<()> {
+    mut line: impl FnMut(&mut BitReader, Option<&[u8]>) -> Option<Vec<u8>>,
+) -> Vec<Vec<u8>> {
     let max_rows = if params.rows > 0 {
         params.rows as usize
     } else {
         100_000
     };
 
+    let mut rows: Vec<Vec<u8>> = Vec::new();
     for _ in 0..max_rows {
-        // Skip EOL if present
+        let start = reader.position();
+        let Some(row) = line(reader, rows.last().map(Vec::as_slice)) else {
+            break;
+        };
+        rows.push(row);
+        if reader.position() == start {
+            break;
+        }
+    }
+    rows
+}
+
+fn decode_group3_1d(reader: &mut BitReader, params: &CcittParams, columns: usize) -> Vec<Vec<u8>> {
+    decode_lines(reader, params, |reader, _| {
         if params.end_of_line {
             skip_eol(reader);
         }
         if params.encoded_byte_align {
             reader.align_byte();
         }
-
-        // Check for end-of-data
         if reader.is_eof() {
-            break;
+            return None;
         }
-
-        match decode_1d_line(reader, columns) {
-            Ok(row) => output.push(row),
-            Err(_) => break,
-        }
-
-        if params.rows == 0 && reader.is_eof() {
-            break;
-        }
-    }
-
-    Ok(())
+        decode_1d_line(reader, columns).ok()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -172,101 +154,45 @@ fn decode_group3_mixed(
     reader: &mut BitReader,
     params: &CcittParams,
     columns: usize,
-    output: &mut Vec<Vec<u8>>,
-) -> Result<()> {
-    let max_rows = if params.rows > 0 {
-        params.rows as usize
-    } else {
-        100_000
-    };
-
-    // First line is always 1D
-    // In mixed mode, after EOL, a tag bit indicates 1D (1) or 2D (0)
+) -> Vec<Vec<u8>> {
     let white_ref = vec![0u8; columns];
-
-    for _ in 0..max_rows {
+    decode_lines(reader, params, |reader, previous| {
         if params.end_of_line {
             skip_eol(reader);
         }
         if params.encoded_byte_align {
             reader.align_byte();
         }
-
         if reader.is_eof() {
-            break;
+            return None;
         }
-
-        // Read tag bit for mixed mode
-        let tag = reader.read_bit();
-        if tag.is_none() {
-            break;
-        }
-
-        let row = if tag == Some(1) {
-            // 1D line
-            match decode_1d_line(reader, columns) {
-                Ok(r) => r,
-                Err(_) => break,
-            }
+        if reader.read_bit()? == 1 {
+            decode_1d_line(reader, columns).ok()
         } else {
-            // 2D line
-            let ref_line = output.last().unwrap_or(&white_ref);
-            match decode_2d_line(reader, ref_line, columns) {
-                Ok(r) => r,
-                Err(_) => break,
-            }
-        };
-
-        output.push(row);
-
-        if params.rows == 0 && reader.is_eof() {
-            break;
+            decode_2d_line(reader, previous.unwrap_or(&white_ref), columns).ok()
         }
-    }
-
-    Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Group 4 (2D)
 // ---------------------------------------------------------------------------
 
-fn decode_group4(
-    reader: &mut BitReader,
-    params: &CcittParams,
-    columns: usize,
-    output: &mut Vec<Vec<u8>>,
-) -> Result<()> {
-    let max_rows = if params.rows > 0 {
-        params.rows as usize
-    } else {
-        100_000
-    };
-
+fn decode_group4(reader: &mut BitReader, params: &CcittParams, columns: usize) -> Vec<Vec<u8>> {
     let white_ref = vec![0u8; columns];
-
-    for _ in 0..max_rows {
+    decode_lines(reader, params, |reader, previous| {
         if params.encoded_byte_align {
             reader.align_byte();
         }
-
         if reader.is_eof() {
-            break;
+            return None;
         }
-
         // Check for EOFB (two consecutive EOL codes = 000000000001 000000000001)
         if params.end_of_block && reader.peek_bits(24) == Some(0x001001) {
-            break;
+            return None;
         }
-
-        let ref_line = output.last().unwrap_or(&white_ref);
-        match decode_2d_line(reader, ref_line, columns) {
-            Ok(row) => output.push(row),
-            Err(_) => break,
-        }
-    }
-
-    Ok(())
+        decode_2d_line(reader, previous.unwrap_or(&white_ref), columns).ok()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -834,6 +760,10 @@ impl<'a> BitReader<'a> {
             byte_pos: 0,
             bit_pos: 0,
         }
+    }
+
+    fn position(&self) -> usize {
+        self.byte_pos * 8 + self.bit_pos as usize
     }
 
     fn is_eof(&self) -> bool {

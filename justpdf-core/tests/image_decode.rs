@@ -331,3 +331,37 @@ fn a_jpeg_whose_header_is_too_large_is_refused_before_decoding() {
         started.elapsed()
     );
 }
+
+/// Two Group 3 1D lines of 8 pixels, each 4 white (`1011`) then 4 black
+/// (`011`), ITU-T T.4 Table 2: `1011011 1011011 00`.
+const TWO_G3_LINES: [u8; 2] = [0b1011_0111, 0b0110_1100];
+
+fn ccitt_parms(black_is_1: bool) -> PdfDict {
+    let mut parms = PdfDict::new();
+    parms.insert(b"K".to_vec(), PdfObject::Integer(0));
+    parms.insert(b"Columns".to_vec(), PdfObject::Integer(8));
+    parms.insert(b"BlackIs1".to_vec(), PdfObject::Bool(black_is_1));
+    parms
+}
+
+#[test]
+fn a_ccitt_image_whose_data_ends_early_is_completed_with_white_lines() {
+    let mut dict = image_dict(8, 4, b"DeviceGray", name(b"CCITTFaxDecode"));
+    dict.insert(b"DecodeParms".to_vec(), PdfObject::Dict(ccitt_parms(false)));
+    let decoded = decode_within_10s(&TWO_G3_LINES, dict).unwrap();
+    let line = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(decoded.data, [&line[..], &line, &[0xFF; 16]].concat());
+}
+
+#[test]
+fn under_black_is_1_the_completed_lines_are_0x00_read_from_the_ccitt_filters_parms() {
+    let filters = PdfObject::Array(vec![name(b"FlateDecode"), name(b"CCITTFaxDecode")]);
+    let mut dict = image_dict(8, 4, b"DeviceGray", filters);
+    dict.insert(
+        b"DecodeParms".to_vec(),
+        PdfObject::Array(vec![PdfObject::Null, PdfObject::Dict(ccitt_parms(true))]),
+    );
+    let decoded = decode_within_10s(&flate(&TWO_G3_LINES), dict).unwrap();
+    let line = [0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF];
+    assert_eq!(decoded.data, [&line[..], &line, &[0x00; 16]].concat());
+}

@@ -451,7 +451,11 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
             // (black 0x00 / white 0xFF, reversed when /BlackIs1 is true). We pass it
             // through as 8bpc grayscale.
             check_size(info.width, info.height)?;
-            let decoded = stream::decode_stream(raw_data, dict)?;
+            let mut decoded = stream::decode_stream(raw_data, dict)?;
+            let pixel_count = info.width as usize * info.height as usize;
+            if decoded.len() < pixel_count {
+                decoded.resize(pixel_count, ccitt_white(dict));
+            }
             Ok(DecodedImage {
                 width: info.width,
                 height: info.height,
@@ -484,13 +488,25 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
     Ok(image)
 }
 
+fn filter_parms(dict: &PdfDict, names: &[&[u8]]) -> Option<PdfDict> {
+    let index = stream::get_filters(dict)
+        .iter()
+        .rposition(|f| names.contains(&f.as_slice()))?;
+    stream::get_decode_params(dict)
+        .into_iter()
+        .nth(index)
+        .flatten()
+}
+
+fn ccitt_white(dict: &PdfDict) -> u8 {
+    let parms = filter_parms(dict, &[b"CCITTFaxDecode", b"CCF"]);
+    stream::ccitt::CcittParams::from_dict(parms.as_ref()).white()
+}
+
 /// The decoded `/JBIG2Globals` stream named by the `JBIG2Decode` filter's
 /// `/DecodeParms`, or `None` when it names none.
 fn jbig2_globals(dict: &PdfDict, doc: &PdfDocument) -> Result<Option<Vec<u8>>> {
-    let index = stream::get_filters(dict)
-        .iter()
-        .rposition(|f| f.as_slice() == b"JBIG2Decode");
-    let parms = index.and_then(|i| stream::get_decode_params(dict).into_iter().nth(i).flatten());
+    let parms = filter_parms(dict, &[b"JBIG2Decode"]);
     let Some(globals) = parms.as_ref().and_then(|p| p.get(b"JBIG2Globals")) else {
         return Ok(None);
     };
