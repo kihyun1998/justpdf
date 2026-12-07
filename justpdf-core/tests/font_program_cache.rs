@@ -1,17 +1,16 @@
 //! `PdfDocument::font_program` decodes a font-file stream once per document
 //! and shares it; failures are kept too, and `authenticate` clears them all.
 
+#[path = "common/fixture.rs"]
+mod fixture;
+
 use std::sync::Arc;
 
 use justpdf_core::PdfDocument;
 use justpdf_core::font::font_hash;
 use justpdf_core::object::IndirectRef;
 
-fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
+use fixture::fixture;
 
 /// A PDF whose object `n` (1-based) is `objects[n - 1]`.
 fn pdf(objects: &[&str]) -> PdfDocument {
@@ -79,10 +78,7 @@ fn a_failure_is_kept_and_not_retried() {
 
 #[test]
 fn authenticate_clears_the_cache_and_refills_it_decrypted() {
-    let open = || {
-        PdfDocument::from_bytes(std::fs::read(fixture("aes256_r5_user_owner.pdf")).unwrap())
-            .unwrap()
-    };
+    let open = || PdfDocument::from_bytes(fixture("aes256_r5_user_owner.pdf")).unwrap();
     // The page's content stream, found through an authenticated copy.
     let mut unlocked_copy = open();
     unlocked_copy.authenticate(b"userpw").unwrap();
