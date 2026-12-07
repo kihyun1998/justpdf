@@ -22,7 +22,7 @@ flate2 = "1"
 jpeg-decoder = "0.3"
 ttf-parser = "0.25"
 png = "0.17"
-justjp2 = "0.1"
+justjp2 = "0.2"
 justbig2 = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 

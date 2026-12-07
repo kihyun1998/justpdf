@@ -43,5 +43,5 @@ Read from the source and the issues cited; no decision record states it.
 
 ## Known holes / open
 - Inline images are not rendered, 1-bit masks ignore row padding, and stencil masks misread CCITT and JBIG2 output (above). Tracked: #42 (the double decode it also lists was fixed in #229)
-- JPEG 2000 (`JPXDecode`) images never decode, so they are skipped. Tracked: #230
+- JPEG 2000 (`JPXDecode`) images draw since #466: `justpdf render --dpi 72` of a page holding `rgb_lossless.j2k` drew every sample as OpenJPEG 2.5.4 decodes it, and `rgb_lossy.j2k` within 1 (*measured* 2026-12-07). `/SMaskInData` is not applied, and the colour space does not come from the codestream. Tracked: #230
 - A colour-key `/Mask`, `/Matte`, `/Interpolate` and an SMask of other dimensions are not handled (above, inferred).

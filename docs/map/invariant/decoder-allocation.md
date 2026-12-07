@@ -14,11 +14,10 @@ The sites are separate decoders that share no allocation helper (*inferred*, rea
 
 ## Territories it holds in
 - [Stream filters](../territory/stream-filters.md) — the predictor, CCITT and the decoded-size limit.
-- [Image decoding](../territory/image-decoding.md) — `check_size` and the image limit.
+- [Image decoding](../territory/image-decoding.md) — `check_size`, the image limit, and `JPX_LIMIT` passed to `justjp2::decode_with_limit` (#466).
 
 ## Where it does not hold yet
 Each is tracked:
-- JPX: `justjp2` allocates from the codestream's size, in `u32`, before `decode_image` can refuse it. Tracked: #466
 - JBIG2: `justbig2` allocates page, region and pattern bitmaps from declared sizes, in `u32`. Tracked: #447
 - CCITT allocates `/Columns` bytes per line up front, so one byte of input can peak at twice the decoded-size limit. Tracked: #468
 - Each filter of a chain still holds its whole output, so an intermediate stage needs its own bound (three times the image limit). Tracked: #467

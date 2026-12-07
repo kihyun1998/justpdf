@@ -785,12 +785,11 @@ checksum = "df5c6c5e58c1f4865719a8f11143debe4f121a7c18f6a852ec532288b8f53657"
 
 [[package]]
 name = "justjp2"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bc3687ecb9ffb6266b3751047266a588cd78e4fe39b7219950bc8d8b8afd15d"
+checksum = "1eb9ca76e17bc015d71d46602b14c3d7b87df9063a4a395c0233be4dbe7ceedf"
 dependencies = [
  "bitflags 2.11.0",
- "rayon",
 ]
 
 [[package]]
