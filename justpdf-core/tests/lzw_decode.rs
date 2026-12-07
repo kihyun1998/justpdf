@@ -4,22 +4,16 @@
 //! change 1); `lzw_early0.bin` is the same text encoded with early change 0.
 //! Both decode to `lzw_plain.txt` in MuPDF, the second with `/EarlyChange 0`.
 
+#[path = "common/fixture.rs"]
+mod fixture;
 #[path = "common/timeout.rs"]
 mod timeout;
 
+use fixture::fixture;
 use timeout::within_10s;
-
-use std::path::PathBuf;
 
 use justpdf_core::object::{PdfDict, PdfObject};
 use justpdf_core::stream::decode_stream;
-
-fn fixture(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
 
 fn lzw_dict(early_change: Option<i64>) -> PdfDict {
     let mut dict = PdfDict::new();

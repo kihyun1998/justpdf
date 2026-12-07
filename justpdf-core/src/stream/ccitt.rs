@@ -252,198 +252,119 @@ fn decode_1d_line(reader: &mut BitReader, columns: usize) -> Result<Vec<u8>> {
 
 fn decode_2d_line(reader: &mut BitReader, ref_line: &[u8], columns: usize) -> Result<Vec<u8>> {
     let mut row = vec![0u8; columns];
-    let mut a0: i64 = -1; // current position (-1 = imaginary white pixel before line start)
-    let mut is_white = true; // color at a0 (starts white)
+    let mut a0: Option<usize> = None;
+    let mut colour = WHITE;
 
-    while (a0 as usize) < columns {
-        let mode = read_2d_mode(reader)?;
-        match mode {
+    while a0.is_none_or(|a0| a0 < columns) {
+        let start = a0.unwrap_or(0);
+        let next = match read_2d_mode(reader)? {
             Mode2D::Pass => {
-                // b2 = second changing element on reference line to the right of a0
-                let b1 = find_b1(ref_line, a0, is_white, columns);
-                let b2 = find_next_change(ref_line, b1, columns);
-                a0 = b2 as i64;
-                // Color doesn't change after pass
+                let b2 = find_next_change(ref_line, find_b1(ref_line, a0, colour));
+                paint(&mut row[start..b2], colour);
+                b2
             }
             Mode2D::Horizontal => {
-                // Read two run-lengths: a0a1 and a1a2
-                let run1 = if is_white {
-                    read_white_run(reader)?
+                let (first, second) = if colour == WHITE {
+                    (read_white_run(reader)?, read_black_run(reader)?)
                 } else {
-                    read_black_run(reader)?
+                    (read_black_run(reader)?, read_white_run(reader)?)
                 };
-                let run2 = if is_white {
-                    read_black_run(reader)?
-                } else {
-                    read_white_run(reader)?
-                };
-
-                let start = if a0 < 0 { 0 } else { a0 as usize };
-
-                // First run (a0a1)
-                let end1 = (start + run1).min(columns);
-                if !is_white {
-                    row[start..end1].fill(1);
-                }
-
-                // Second run (a1a2)
-                let end2 = (end1 + run2).min(columns);
-                if is_white {
-                    // a1a2 is opposite color = black
-                    row[end1..end2].fill(1);
-                }
-                // else: a1a2 is white, row already 0
-
-                a0 = end2 as i64;
-                // Color returns to original after horizontal
+                let a1 = start.saturating_add(first).min(columns);
+                let a2 = a1.saturating_add(second).min(columns);
+                paint(&mut row[start..a1], colour);
+                paint(&mut row[a1..a2], colour ^ BLACK);
+                a2
             }
             Mode2D::Vertical(offset) => {
-                let b1 = find_b1(ref_line, a0, is_white, columns) as i64;
-                let a1 = (b1 + offset).max(0).min(columns as i64);
-
-                let start = if a0 < 0 { 0 } else { a0 as usize };
-                let end = a1 as usize;
-
-                if !is_white {
-                    row[start..end.min(columns)].fill(1);
-                }
-
-                a0 = a1;
-                is_white = !is_white;
+                let a1 = find_b1(ref_line, a0, colour)
+                    .checked_add_signed(offset)
+                    .filter(|&a1| a1 >= start)
+                    .ok_or_else(|| invalid("vertical mode left of a0"))?
+                    .min(columns);
+                paint(&mut row[start..a1], colour);
+                colour ^= BLACK;
+                a1
             }
-        }
+        };
+        a0 = Some(next);
     }
 
     Ok(row)
 }
 
-/// Find b1: the first changing element on the reference line to the right of a0
-/// whose color is opposite to the current coding color.
-fn find_b1(ref_line: &[u8], a0: i64, is_white: bool, columns: usize) -> usize {
-    let start = if a0 < 0 { 0 } else { (a0 + 1) as usize };
-    let current_color: u8 = if is_white { 0 } else { 1 };
+const WHITE: u8 = 0;
+const BLACK: u8 = 1;
 
-    // b1 must be a changing element with the opposite color
-    // First, skip to where ref_line has the opposite color
-    let mut pos = start;
-
-    // We need to find a position where ref_line changes AND the new color is opposite to current
-    // b1 definition: first changing element on ref line right of a0 with opposite color to a0's color
-    while pos < columns {
-        let ref_color = ref_line.get(pos).copied().unwrap_or(0);
-        if ref_color != current_color {
-            // Found opposite color; check it's a changing element (different from previous)
-            let prev_color = if pos > 0 {
-                ref_line.get(pos - 1).copied().unwrap_or(0)
-            } else {
-                0 // imaginary white
-            };
-            if ref_color != prev_color || pos == start {
-                return pos;
-            }
-        }
-        pos += 1;
+fn paint(span: &mut [u8], colour: u8) {
+    if colour == BLACK {
+        span.fill(BLACK);
     }
-
-    columns
 }
 
-/// Find the next changing element after position `pos` on the reference line.
-fn find_next_change(ref_line: &[u8], pos: usize, columns: usize) -> usize {
-    if pos >= columns {
-        return columns;
+fn find_b1(ref_line: &[u8], a0: Option<usize>, colour: u8) -> usize {
+    let from = a0.map_or(0, |a0| a0 + 1);
+    let in_opposite_run = from.checked_sub(1).is_some_and(|p| ref_line[p] != colour);
+    let run_of_colour = if in_opposite_run {
+        first_not(ref_line, from, colour ^ BLACK)
+    } else {
+        from
+    };
+    first_not(ref_line, run_of_colour, colour)
+}
+
+fn find_next_change(ref_line: &[u8], b1: usize) -> usize {
+    match ref_line.get(b1) {
+        Some(&colour) => first_not(ref_line, b1, colour),
+        None => ref_line.len(),
     }
-    let current = ref_line.get(pos).copied().unwrap_or(0);
-    let mut p = pos + 1;
-    while p < columns {
-        if ref_line[p] != current {
-            return p;
-        }
-        p += 1;
-    }
-    columns
+}
+
+fn first_not(line: &[u8], from: usize, colour: u8) -> usize {
+    line[from..]
+        .iter()
+        .position(|&p| p != colour)
+        .map_or(line.len(), |at| from + at)
 }
 
 #[derive(Debug)]
 enum Mode2D {
     Pass,
     Horizontal,
-    Vertical(i64), // offset: -3..+3
+    Vertical(isize),
 }
 
 fn read_2d_mode(reader: &mut BitReader) -> Result<Mode2D> {
-    // 2D mode codes (ITU-T T.6 Table 7):
-    // 1        -> V(0)
-    // 011      -> VR(1)
-    // 010      -> VL(1)
-    // 0011     -> H
-    // 0001     -> P (pass)
-    // 000011   -> VR(2)
-    // 000010   -> VL(2)
-    // 0000011  -> VR(3)
-    // 0000010  -> VL(3)
-
-    let b = reader
-        .read_bit()
-        .ok_or_else(|| JustPdfError::StreamDecode {
-            filter: "CCITTFaxDecode".into(),
-            detail: "unexpected end of data in 2D mode".into(),
-        })?;
-
-    if b == 1 {
-        return Ok(Mode2D::Vertical(0));
+    let mut zeros = 0;
+    while reader.read_bit().ok_or_else(eof_err)? == 0 {
+        zeros += 1;
+        if zeros > 5 {
+            return Err(invalid("2D mode code"));
+        }
     }
-
-    let b = reader.read_bit().ok_or_else(eof_err)?;
-    if b == 1 {
-        let b = reader.read_bit().ok_or_else(eof_err)?;
-        return if b == 1 {
-            Ok(Mode2D::Vertical(1)) // VR(1)
-        } else {
-            Ok(Mode2D::Vertical(-1)) // VL(1)
-        };
+    let vertical = |reader: &mut BitReader, distance: isize| -> Result<Mode2D> {
+        let right = reader.read_bit().ok_or_else(eof_err)? == 1;
+        Ok(Mode2D::Vertical(if right { distance } else { -distance }))
+    };
+    match zeros {
+        0 => Ok(Mode2D::Vertical(0)),
+        1 => vertical(reader, 1),
+        2 => Ok(Mode2D::Horizontal),
+        3 => Ok(Mode2D::Pass),
+        4 => vertical(reader, 2),
+        _ => vertical(reader, 3),
     }
+}
 
-    let b = reader.read_bit().ok_or_else(eof_err)?;
-    if b == 1 {
-        let b = reader.read_bit().ok_or_else(eof_err)?;
-        return if b == 1 {
-            Ok(Mode2D::Horizontal)
-        } else {
-            Ok(Mode2D::Pass)
-        };
+fn invalid(what: &str) -> JustPdfError {
+    JustPdfError::StreamDecode {
+        filter: FILTER.into(),
+        detail: format!("invalid {what}"),
     }
-
-    let b = reader.read_bit().ok_or_else(eof_err)?;
-    if b == 1 {
-        let b = reader.read_bit().ok_or_else(eof_err)?;
-        return if b == 1 {
-            Ok(Mode2D::Vertical(2))
-        } else {
-            Ok(Mode2D::Vertical(-2))
-        };
-    }
-
-    let b = reader.read_bit().ok_or_else(eof_err)?;
-    if b == 1 {
-        let b = reader.read_bit().ok_or_else(eof_err)?;
-        return if b == 1 {
-            Ok(Mode2D::Vertical(3))
-        } else {
-            Ok(Mode2D::Vertical(-3))
-        };
-    }
-
-    // Unknown code — try to recover
-    Err(JustPdfError::StreamDecode {
-        filter: "CCITTFaxDecode".into(),
-        detail: "invalid 2D mode code".into(),
-    })
 }
 
 fn eof_err() -> JustPdfError {
     JustPdfError::StreamDecode {
-        filter: "CCITTFaxDecode".into(),
+        filter: FILTER.into(),
         detail: "unexpected end of data".into(),
     }
 }
@@ -756,33 +677,25 @@ mod tests {
 
     #[test]
     fn test_group4_all_white_line() {
-        // Group 4 encoding of a single all-white line (8 pixels):
-        // All white means V(0) codes for each changing element on ref (all-white ref)
-        // Since ref is all white and line is all white: no changing elements needed
-        // Just EOFB (two EOLs): 000000000001 000000000001
-
-        // For a truly blank page, Group 4 just needs EOFB
         let mut params = PdfDict::new();
         params.insert(b"K".to_vec(), crate::object::PdfObject::Integer(-1));
         params.insert(b"Columns".to_vec(), crate::object::PdfObject::Integer(8));
-        params.insert(b"Rows".to_vec(), crate::object::PdfObject::Integer(1));
-        params.insert(
-            b"EndOfBlock".to_vec(),
-            crate::object::PdfObject::Bool(false),
-        );
+        let result = decode(&[0b1100_0000], Some(&params)).unwrap();
+        assert_eq!(result, [0xFF; 16]);
+    }
 
-        // Encode: V(0) = 1 bit → the line is same as reference (all white)
-        // We need at least 1 V(0) to indicate "no changes" then the line ends at columns
-        // Actually for Group 4 all-white: a0 starts at -1, is_white=true
-        // b1 on ref (all white) = columns, so V(0) sets a1=columns → line done
-        // Encoding: single bit 1 (V(0))
-        let data = [0b10000000]; // V(0) = 1, then padding
-
-        let result = decode(&data, Some(&params)).unwrap();
-        assert_eq!(result.len(), 8);
-        // All white
-        for &b in &result {
-            assert_eq!(b, 0xFF);
-        }
+    #[test]
+    fn decode_lines_keeps_a_line_that_reads_no_bit_and_stops() {
+        let params = CcittParams::from_dict(None);
+        let mut reader = BitReader::new(&[0u8; 4]);
+        let out = decode_lines(
+            &mut reader,
+            &params,
+            8,
+            DecodeLimit::of_stream(4),
+            |_, _| Some(vec![1; 8]),
+        )
+        .unwrap();
+        assert_eq!(out, [1; 8]);
     }
 }
