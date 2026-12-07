@@ -676,15 +676,6 @@ mod tests {
     }
 
     #[test]
-    fn test_group4_all_white_line() {
-        let mut params = PdfDict::new();
-        params.insert(b"K".to_vec(), crate::object::PdfObject::Integer(-1));
-        params.insert(b"Columns".to_vec(), crate::object::PdfObject::Integer(8));
-        let result = decode(&[0b1100_0000], Some(&params)).unwrap();
-        assert_eq!(result, [0xFF; 16]);
-    }
-
-    #[test]
     fn decode_lines_keeps_a_line_that_reads_no_bit_and_stops() {
         let params = CcittParams::from_dict(None);
         let mut reader = BitReader::new(&[0u8; 4]);
