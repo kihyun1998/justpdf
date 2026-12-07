@@ -69,6 +69,11 @@ pub enum JustPdfError {
     )]
     SignedDocument,
 
+    #[error(
+        "redactions were applied: an incremental save keeps the erased content in the file's earlier revision (write it with a full save, build or save)"
+    )]
+    RedactionsApplied,
+
     #[error("signature error: {detail}")]
     SignatureError { detail: String },
 
@@ -151,6 +156,7 @@ impl JustPdfError {
             },
             EncryptedDocument => EncryptedDocument,
             SignedDocument => SignedDocument,
+            RedactionsApplied => RedactionsApplied,
             SignatureError { detail } => SignatureError {
                 detail: detail.clone(),
             },

@@ -31,6 +31,7 @@ pub struct DocumentModifier {
     /// Fonts registered as `Font` handles, written before every output.
     fonts: FontRegistry,
     signed_rewrite: SignedRewrite,
+    redactions_applied: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +106,7 @@ impl DocumentModifier {
             encryption: Encryption::None,
             fonts: FontRegistry::new(),
             signed_rewrite: SignedRewrite::of(doc, false),
+            redactions_applied: false,
         })
     }
 
@@ -332,6 +334,10 @@ impl DocumentModifier {
     /// Replaces an earlier `set_encryption`.
     pub fn preserve_encryption(&mut self) {
         self.encryption = Encryption::Source;
+    }
+
+    pub(crate) fn mark_redactions_applied(&mut self) {
+        self.redactions_applied = true;
     }
 
     /// Let `build`, `build_with_xref_stream` and `save` rewrite a document
@@ -567,8 +573,17 @@ fn collect_references_inner(obj: &PdfObject, refs: &mut Vec<u32>) {
 /// trailer carries the original trailer's keys ([`incremental_trailer`]). When
 /// `doc` is encrypted, the appended objects are encrypted with its file key, so
 /// `doc` must be authenticated.
+///
+/// Returns `RedactionsApplied`, and writes nothing, when `apply_redactions`
+/// applied a Redact annotation on `modifier`: the original bytes this save
+/// keeps still hold what the redaction erased. Write such a document with a
+/// full save, [`DocumentModifier::build`] or [`DocumentModifier::save`].
 pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Result<Vec<u8>> {
     use std::io::Write;
+
+    if modifier.redactions_applied {
+        return Err(crate::error::JustPdfError::RedactionsApplied);
+    }
 
     modifier.write_fonts();
 

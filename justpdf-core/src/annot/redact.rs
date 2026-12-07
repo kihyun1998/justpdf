@@ -18,6 +18,14 @@ use super::types::AnnotColor;
 /// 2. Removes text/image content that falls within redaction rects
 /// 3. Draws overlay rectangles (black by default, or IC color)
 /// 4. Removes the Redact annotations
+///
+/// Once this has found a Redact annotation with a usable `/Rect` and read
+/// the page content, [`incremental_save`](crate::writer::incremental_save)
+/// refuses `modifier` with [`JustPdfError::RedactionsApplied`]: the original
+/// revision it keeps still holds what was erased. That includes a page with
+/// no content, where nothing is erased. A full save ([`DocumentModifier::build`],
+/// [`DocumentModifier::save`]) is unaffected. A page without Redact
+/// annotations, and an `Err` from this, leave `modifier` as it was.
 pub fn apply_redactions(
     modifier: &mut DocumentModifier,
     doc: &PdfDocument,
@@ -105,12 +113,12 @@ pub fn apply_redactions(
 
     // Get and filter the content stream
     let content_data = get_page_content_data(doc, &page_dict)?;
-    if !content_data.is_empty() {
-        let ops =
-            parse_content_stream(&content_data).map_err(|e| JustPdfError::AnnotationError {
-                detail: format!("failed to parse content stream: {e}"),
-            })?;
+    let ops = parse_content_stream(&content_data).map_err(|e| JustPdfError::AnnotationError {
+        detail: format!("failed to parse content stream: {e}"),
+    })?;
+    modifier.mark_redactions_applied();
 
+    if !content_data.is_empty() {
         let filtered_ops = filter_content_ops(&ops, &redact_rects);
         let mut new_content = write_content(&filtered_ops);
 

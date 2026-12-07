@@ -20,20 +20,20 @@ All from ADR 0005 and the agent briefs on #310 (2026-10-10) and #321; none of it
   - *Invisible text*: glyphs in text rendering mode 3, off by default (an OCR layer is this text). Mode 7 stays.
   - *Hidden optional content*: marked-content sections, Form XObjects and images whose optional content is off in the default configuration `/D`, the one text extraction judges by. The groups themselves stay.
   - *Content outside the crop box* (intersected with the media box): glyphs, paths, images and Form XObjects wholly outside; anything partly inside stays.
-- **No incremental save** after sanitizing that removed something, as after applying redactions: the original revision still holds what was removed (ADR 0005; the #310 brief reuses #213's mechanism).
+- **No incremental save** after sanitizing that removed something, as after applying redactions: the original revision still holds what was removed (ADR 0005; the #310 brief reuses #213's mechanism). #213 built it for redaction as `DocumentModifier::mark_redactions_applied` and `JustPdfError::RedactionsApplied`, whose message names redaction; whether sanitize sets the same flag or the flag and the variant are generalized is #310's to decide.
 - **Removed objects must not be in a full save**: `DocumentModifier::build` does not garbage-collect (#39), so the #310 brief requires sanitize to garbage-collect or overwrite what it unlinks.
 - **Out of scope** (ADR 0005): form field values, field names and `/Opt` (redaction's, through appearances); the structure tree's `/Alt`, `/ActualText`, `/E`, `/T`; content in the background colour or covered by later content.
 - **Considered and rejected** (ADR 0005): redaction clearing the strings that contain erased text (a missed match leaves the text silently); redaction clearing every category whenever it applies; dropping a PDF/A or PDF/UA document's XMP whole; invisible text on by default; optional content hidden only when off in every configuration; clipping to the media box.
 - **Bounds on input** (designed, not built): every category walks document structures whose size comes from the file — name trees, annotation arrays, `/Next` chains, page content. The walkers it would reuse carry the visit budget for name trees ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)) and none for `/Next` chains ([Actions](actions.md)).
 
 ## Code
-**None.** `git grep -i sanitiz` over the workspace's Rust sources finds nothing at 88b2a08; no `sanitize`, `SanitizeOptions` or `SanitizeReport` exists, and `incremental_save` has no refusal for a redacted or sanitized modifier.
+**None.** `git grep -i sanitiz` over the workspace's Rust sources finds nothing at 88b2a08; no `sanitize`, `SanitizeOptions` or `SanitizeReport` exists, and `incremental_save` refuses a modifier with redactions applied (#213) but nothing marks a sanitized one.
 
 What does not exist:
 - the operation, its options and its report (the #310 brief: `sanitize(modifier, doc, &SanitizeOptions) -> Result<SanitizeReport>` in `justpdf-core`, shaped like `apply_redactions`);
 - a way to drop the trailer `/Info`: `DocumentModifier` holds `info_num` and only `set_info` changes it;
 - PDF/A and PDF/UA detection from XMP (`git grep pdfaid` finds nothing; #58 needs the same);
-- the modifier flag that makes `incremental_save` refuse (#213);
+- a call that marks a sanitized modifier for `incremental_save` to refuse (the redaction flag exists since #213: `mark_redactions_applied`; where the mark goes relative to reads and changes is in [Redaction](redaction.md)'s Blast radius);
 - a way for the interpreter to report path and image boxes and the crop box test (#321).
 
 Where a first slice would start, on existing symbols:
@@ -63,5 +63,5 @@ Where a first slice would start, on existing symbols:
 
 ## Known holes / open
 - The operation is not built. Tracked: #310 (unpainted text), #321 (unseen content in the page)
-- #310 is blocked by #213 (the no-incremental-save flag); #321 by #310 and #209 (per-glyph filtering through the shared interpreter).
+- #310 waited on #213 (the no-incremental-save flag), which is built; #321 by #310 and #209 (per-glyph filtering through the shared interpreter).
 - PDF/A and PDF/UA detection is wanted by both sanitize and compression. Tracked: #58
