@@ -453,23 +453,17 @@ fn eof_err() -> JustPdfError {
 // ---------------------------------------------------------------------------
 
 fn read_white_run(reader: &mut BitReader) -> Result<usize> {
-    let mut total = 0usize;
-    // Read makeup codes first, then terminating code
-    loop {
-        let code = read_white_code(reader)?;
-        total += code;
-        if code < 64 {
-            // Terminating code
-            break;
-        }
-    }
-    Ok(total)
+    read_run(reader, &WHITE_CODES)
 }
 
 fn read_black_run(reader: &mut BitReader) -> Result<usize> {
+    read_run(reader, &BLACK_CODES)
+}
+
+fn read_run(reader: &mut BitReader, codes: &CodeTable) -> Result<usize> {
     let mut total = 0usize;
     loop {
-        let code = read_black_code(reader)?;
+        let code = read_code(reader, codes)?;
         total += code;
         if code < 64 {
             break;
@@ -478,268 +472,139 @@ fn read_black_run(reader: &mut BitReader) -> Result<usize> {
     Ok(total)
 }
 
-/// Read a single white Huffman code (terminating or makeup).
-fn read_white_code(reader: &mut BitReader) -> Result<usize> {
-    // White codes from ITU-T T.4 Table 2 & 3
-    let mut bits: u32 = 0;
-    let mut len: u32 = 0;
-
-    for _ in 0..25 {
+fn read_code(reader: &mut BitReader, codes: &CodeTable) -> Result<usize> {
+    let mut key = 1usize;
+    for _ in 0..LONGEST_CODE {
         let b = reader.read_bit().ok_or_else(eof_err)?;
-        bits = (bits << 1) | b as u32;
-        len += 1;
-
-        if let Some(run) = match_white_code(bits, len) {
-            return Ok(run);
+        key = key << 1 | b as usize;
+        if let Some(run) = codes[key] {
+            return Ok(run as usize);
         }
     }
-
-    // Failed to match — return 0 to avoid infinite loop
     Ok(0)
 }
 
-fn read_black_code(reader: &mut BitReader) -> Result<usize> {
-    let mut bits: u32 = 0;
-    let mut len: u32 = 0;
+// ITU-T T.4 (07/2003): Table 2 (terminating codes, run lengths 0..=63),
+// Table 3a (make-up codes, 64..=1728 step 64) and Table 3b (make-up codes
+// shared by both colours, 1792..=2560 step 64).
+#[rustfmt::skip]
+const WHITE_TERMINATING: [&str; 64] = [
+    "00110101", "000111", "0111", "1000",
+    "1011", "1100", "1110", "1111",
+    "10011", "10100", "00111", "01000",
+    "001000", "000011", "110100", "110101",
+    "101010", "101011", "0100111", "0001100",
+    "0001000", "0010111", "0000011", "0000100",
+    "0101000", "0101011", "0010011", "0100100",
+    "0011000", "00000010", "00000011", "00011010",
+    "00011011", "00010010", "00010011", "00010100",
+    "00010101", "00010110", "00010111", "00101000",
+    "00101001", "00101010", "00101011", "00101100",
+    "00101101", "00000100", "00000101", "00001010",
+    "00001011", "01010010", "01010011", "01010100",
+    "01010101", "00100100", "00100101", "01011000",
+    "01011001", "01011010", "01011011", "01001010",
+    "01001011", "00110010", "00110011", "00110100",
+];
+#[rustfmt::skip]
+const WHITE_MAKEUP: [&str; 27] = [
+    "11011", "10010", "010111", "0110111",
+    "00110110", "00110111", "01100100", "01100101",
+    "01101000", "01100111", "011001100", "011001101",
+    "011010010", "011010011", "011010100", "011010101",
+    "011010110", "011010111", "011011000", "011011001",
+    "011011010", "011011011", "010011000", "010011001",
+    "010011010", "011000", "010011011",
+];
+#[rustfmt::skip]
+const BLACK_TERMINATING: [&str; 64] = [
+    "0000110111", "010", "11", "10",
+    "011", "0011", "0010", "00011",
+    "000101", "000100", "0000100", "0000101",
+    "0000111", "00000100", "00000111", "000011000",
+    "0000010111", "0000011000", "0000001000", "00001100111",
+    "00001101000", "00001101100", "00000110111", "00000101000",
+    "00000010111", "00000011000", "000011001010", "000011001011",
+    "000011001100", "000011001101", "000001101000", "000001101001",
+    "000001101010", "000001101011", "000011010010", "000011010011",
+    "000011010100", "000011010101", "000011010110", "000011010111",
+    "000001101100", "000001101101", "000011011010", "000011011011",
+    "000001010100", "000001010101", "000001010110", "000001010111",
+    "000001100100", "000001100101", "000001010010", "000001010011",
+    "000000100100", "000000110111", "000000111000", "000000100111",
+    "000000101000", "000001011000", "000001011001", "000000101011",
+    "000000101100", "000001011010", "000001100110", "000001100111",
+];
+#[rustfmt::skip]
+const BLACK_MAKEUP: [&str; 27] = [
+    "0000001111", "000011001000", "000011001001", "000001011011",
+    "000000110011", "000000110100", "000000110101", "0000001101100",
+    "0000001101101", "0000001001010", "0000001001011", "0000001001100",
+    "0000001001101", "0000001110010", "0000001110011", "0000001110100",
+    "0000001110101", "0000001110110", "0000001110111", "0000001010010",
+    "0000001010011", "0000001010100", "0000001010101", "0000001011010",
+    "0000001011011", "0000001100100", "0000001100101",
+];
+#[rustfmt::skip]
+const EXTENDED_MAKEUP: [&str; 13] = [
+    "00000001000", "00000001100", "00000001101", "000000010010",
+    "000000010011", "000000010100", "000000010101", "000000010110",
+    "000000010111", "000000011100", "000000011101", "000000011110",
+    "000000011111",
+];
+const EOL: &str = "000000000001";
+const EOL_RUN: u16 = 0xFFFF;
+const LONGEST_CODE: usize = 13;
 
-    for _ in 0..25 {
-        let b = reader.read_bit().ok_or_else(eof_err)?;
-        bits = (bits << 1) | b as u32;
-        len += 1;
+type CodeTable = [Option<u16>; 2 << LONGEST_CODE];
 
-        if let Some(run) = match_black_code(bits, len) {
-            return Ok(run);
+static WHITE_CODES: CodeTable = code_table(&WHITE_TERMINATING, &WHITE_MAKEUP);
+static BLACK_CODES: CodeTable = code_table(&BLACK_TERMINATING, &BLACK_MAKEUP);
+
+const fn code_table(terminating: &[&str; 64], makeup: &[&str; 27]) -> CodeTable {
+    let mut table = [None; 2 << LONGEST_CODE];
+    let mut i = 0;
+    while i < terminating.len() {
+        insert_code(&mut table, terminating[i], i as u16);
+        i += 1;
+    }
+    i = 0;
+    while i < makeup.len() {
+        insert_code(&mut table, makeup[i], 64 * (i as u16 + 1));
+        i += 1;
+    }
+    i = 0;
+    while i < EXTENDED_MAKEUP.len() {
+        insert_code(&mut table, EXTENDED_MAKEUP[i], 1792 + 64 * i as u16);
+        i += 1;
+    }
+    insert_code(&mut table, EOL, EOL_RUN);
+    let mut key = 2;
+    while key < table.len() {
+        if table[key].is_some() {
+            let mut prefix = key >> 1;
+            while prefix > 1 {
+                assert!(table[prefix].is_none(), "a code is a prefix of another");
+                prefix >>= 1;
+            }
         }
+        key += 1;
     }
-
-    Ok(0)
+    table
 }
 
-/// Match white Huffman code (ITU-T T.4 Tables 2 & 3).
-fn match_white_code(bits: u32, len: u32) -> Option<usize> {
-    // White terminating codes (run length 0-63)
-    match (len, bits) {
-        (4, 0b0111) => Some(2),
-        (4, 0b1000) => Some(3),
-        (4, 0b1011) => Some(4),
-        (4, 0b1100) => Some(5),
-        (4, 0b1110) => Some(6),
-        (4, 0b1111) => Some(7),
-        (5, 0b10011) => Some(8),
-        (5, 0b10100) => Some(9),
-        (5, 0b00111) => Some(10),
-        (5, 0b01000) => Some(11),
-        (5, 0b11000) => Some(128), // makeup
-        (6, 0b000111) => Some(1),
-        (6, 0b001000) => Some(12),
-        (6, 0b001011) => Some(14),
-        (6, 0b000011) => Some(15),
-        (6, 0b110100) => Some(16),
-        (6, 0b110101) => Some(17),
-        (6, 0b101010) => Some(192),  // makeup
-        (6, 0b101011) => Some(1664), // makeup
-        (7, 0b0100111) => Some(13),
-        (7, 0b0011000) => Some(18),
-        (7, 0b0001000) => Some(19),
-        (7, 0b0010111) => Some(20),
-        (7, 0b0000011) => Some(21),
-        (7, 0b0000100) => Some(22),
-        (7, 0b0101000) => Some(23),
-        (7, 0b0101011) => Some(24),
-        (7, 0b0010011) => Some(25),
-        (7, 0b0100100) => Some(26),
-        // (7, 0b0011000) already matched above for run=18
-        (7, 0b0000010) => Some(256), // makeup
-        (8, 0b00110101) => Some(0),
-        (8, 0b00000010) => Some(27),
-        (8, 0b00000011) => Some(28),
-        (8, 0b00011010) => Some(29),
-        (8, 0b00011011) => Some(30),
-        (8, 0b00010010) => Some(31),
-        (8, 0b00010011) => Some(32),
-        (8, 0b00010100) => Some(33),
-        (8, 0b00010101) => Some(34),
-        (8, 0b00010110) => Some(35),
-        (8, 0b00010111) => Some(36),
-        (8, 0b00101000) => Some(37),
-        (8, 0b00101001) => Some(38),
-        (8, 0b00101010) => Some(39),
-        (8, 0b00101011) => Some(40),
-        (8, 0b00101100) => Some(41),
-        (8, 0b00101101) => Some(42),
-        (8, 0b00000100) => Some(43),
-        (8, 0b00000101) => Some(44),
-        (8, 0b00001010) => Some(45),
-        (8, 0b00001011) => Some(46),
-        (8, 0b01010010) => Some(47),
-        (8, 0b01010011) => Some(48),
-        (8, 0b01010100) => Some(49),
-        (8, 0b01010101) => Some(50),
-        (8, 0b00100100) => Some(51),
-        (8, 0b00100101) => Some(52),
-        (8, 0b01011000) => Some(53),
-        (8, 0b01011001) => Some(54),
-        (8, 0b01011010) => Some(55),
-        (8, 0b01011011) => Some(56),
-        (8, 0b01001010) => Some(57),
-        (8, 0b01001011) => Some(58),
-        (8, 0b00110010) => Some(59),
-        (8, 0b00110011) => Some(60),
-        (8, 0b00110100) => Some(61),
-        (8, 0b00110110) => Some(320), // makeup
-        (8, 0b00110111) => Some(384), // makeup
-        (8, 0b01100100) => Some(448), // makeup
-        (8, 0b01100101) => Some(512), // makeup
-        (8, 0b01101000) => Some(576), // makeup (added to fix)
-        (8, 0b01100111) => Some(640), // makeup
-        (9, 0b011001100) => Some(62),
-        (9, 0b011001101) => Some(63),
-        (9, 0b011010010) => Some(704),      // makeup
-        (9, 0b011010011) => Some(768),      // makeup
-        (9, 0b011010100) => Some(832),      // makeup
-        (9, 0b011010101) => Some(896),      // makeup
-        (9, 0b011010110) => Some(960),      // makeup
-        (9, 0b011010111) => Some(1024),     // makeup
-        (9, 0b011011000) => Some(1088),     // makeup
-        (9, 0b011011001) => Some(1152),     // makeup
-        (9, 0b011011010) => Some(1216),     // makeup
-        (9, 0b011011011) => Some(1280),     // makeup
-        (9, 0b011011100) => Some(1344),     // makeup
-        (9, 0b011011101) => Some(1408),     // makeup
-        (9, 0b011011110) => Some(1472),     // makeup
-        (9, 0b011011111) => Some(1536),     // makeup
-        (9, 0b011001000) => Some(1600),     // makeup
-        (11, 0b00000001000) => Some(1728),  // makeup
-        (12, 0b000000010010) => Some(1792), // makeup (shared w/ black)
-        (12, 0b000000010011) => Some(1856),
-        (12, 0b000000010100) => Some(1920),
-        (12, 0b000000010101) => Some(1984),
-        (12, 0b000000010110) => Some(2048),
-        (12, 0b000000010111) => Some(2112),
-        (12, 0b000000011100) => Some(2176),
-        (12, 0b000000011101) => Some(2240),
-        (12, 0b000000011110) => Some(2304),
-        (12, 0b000000011111) => Some(2368),
-        (12, 0b000000010000) => Some(2432),
-        (12, 0b000000010001) => Some(2496),
-        (12, 0b000000000001) => Some(0xFFFF), // EOL marker, treat as end
-        _ => None,
+const fn insert_code(table: &mut CodeTable, code: &str, run: u16) {
+    let bits = code.as_bytes();
+    assert!(!bits.is_empty() && bits.len() <= LONGEST_CODE);
+    let mut key = 1usize;
+    let mut i = 0;
+    while i < bits.len() {
+        assert!(bits[i] == b'0' || bits[i] == b'1');
+        key = key << 1 | (bits[i] - b'0') as usize;
+        i += 1;
     }
-}
-
-/// Match black Huffman code (ITU-T T.4 Tables 2 & 3).
-fn match_black_code(bits: u32, len: u32) -> Option<usize> {
-    match (len, bits) {
-        (2, 0b11) => Some(2),
-        (2, 0b10) => Some(3),
-        (3, 0b010) => Some(1),
-        (3, 0b011) => Some(4),
-        (4, 0b0011) => Some(5),
-        (4, 0b0010) => Some(6),
-        (5, 0b00011) => Some(7),
-        (6, 0b000101) => Some(8),
-        (6, 0b000100) => Some(9),
-        (7, 0b0000100) => Some(10),
-        (7, 0b0000101) => Some(11),
-        (7, 0b0000111) => Some(12),
-        (8, 0b00000100) => Some(13),
-        (8, 0b00000111) => Some(14),
-        (9, 0b000011000) => Some(15),
-        (10, 0b0000010111) => Some(0),
-        (10, 0b0000011000) => Some(16),
-        (10, 0b0000001000) => Some(17),
-        (10, 0b0000110111) => Some(128), // makeup
-        (11, 0b00000011001) => Some(18),
-        (11, 0b00001100111) => Some(19),
-        (11, 0b00001101000) => Some(20),
-        (11, 0b00001101100) => Some(21),
-        (11, 0b00000110111) => Some(22),
-        (11, 0b00000101000) => Some(23),
-        (11, 0b00000010111) => Some(24),
-        (11, 0b00000011000) => Some(25),
-        (11, 0b00001101011) => Some(192), // makeup
-        // (11, 0b00001101100) already matched above for run=21
-        (12, 0b000011001000) => Some(26),
-        (12, 0b000011001001) => Some(27),
-        (12, 0b000001101010) => Some(28),
-        (12, 0b000001101011) => Some(29),
-        (12, 0b000011010010) => Some(30),
-        (12, 0b000011010011) => Some(31),
-        (12, 0b000011010100) => Some(32),
-        (12, 0b000011010101) => Some(33),
-        (12, 0b000011010110) => Some(34),
-        (12, 0b000011010111) => Some(35),
-        (12, 0b000011011000) => Some(36),
-        (12, 0b000011011001) => Some(37),
-        (12, 0b000011011010) => Some(38),
-        (12, 0b000011011011) => Some(39),
-        (12, 0b000001010100) => Some(40),
-        (12, 0b000001010101) => Some(41),
-        (12, 0b000001010110) => Some(42),
-        (12, 0b000001010111) => Some(43),
-        (12, 0b000001100100) => Some(44),
-        (12, 0b000001100101) => Some(45),
-        (12, 0b000001010010) => Some(46),
-        (12, 0b000001010011) => Some(47),
-        (12, 0b000000100100) => Some(48),
-        (12, 0b000000110111) => Some(49),
-        (12, 0b000000111000) => Some(50),
-        (12, 0b000000100111) => Some(51),
-        (12, 0b000000101000) => Some(52),
-        (12, 0b000001011000) => Some(53),
-        (12, 0b000001011001) => Some(54),
-        (12, 0b000000101011) => Some(55),
-        (12, 0b000000101100) => Some(56),
-        (12, 0b000001011010) => Some(57),
-        (12, 0b000001100110) => Some(58),
-        (12, 0b000001100111) => Some(59),
-        (12, 0b000001101000) => Some(60),
-        (12, 0b000001101001) => Some(61),
-        // (12, 0b000001101010) already matched above for run=28
-        // (12, 0b000001101011) already matched above for run=29
-        (13, 0b0000001100100) => Some(62),
-        (13, 0b0000001100101) => Some(63),
-        // Black makeup codes
-        (10, 0b0000001111) => Some(64),
-        // (12, 0b000011001000) already matched above for run=26
-        (12, 0b000011001010) => Some(256),   // makeup
-        (12, 0b000011001011) => Some(320),   // makeup
-        (12, 0b000011001100) => Some(384),   // makeup
-        (12, 0b000011001101) => Some(448),   // makeup
-        (13, 0b0000001101100) => Some(512),  // makeup
-        (13, 0b0000001101101) => Some(576),  // makeup
-        (13, 0b0000001001010) => Some(640),  // makeup
-        (13, 0b0000001001011) => Some(704),  // makeup
-        (13, 0b0000001001100) => Some(768),  // makeup
-        (13, 0b0000001001101) => Some(832),  // makeup
-        (13, 0b0000001110010) => Some(896),  // makeup
-        (13, 0b0000001110011) => Some(960),  // makeup
-        (13, 0b0000001110100) => Some(1024), // makeup
-        (13, 0b0000001110101) => Some(1088), // makeup
-        (13, 0b0000001110110) => Some(1152), // makeup
-        (13, 0b0000001110111) => Some(1216), // makeup
-        (13, 0b0000001010010) => Some(1280), // makeup
-        (13, 0b0000001010011) => Some(1344), // makeup
-        (13, 0b0000001010100) => Some(1408), // makeup
-        (13, 0b0000001010101) => Some(1472), // makeup
-        (13, 0b0000001011010) => Some(1536), // makeup
-        (13, 0b0000001011011) => Some(1600), // makeup
-        (11, 0b00000001000) => Some(1664),   // makeup
-        (12, 0b000000010010) => Some(1792),  // makeup (shared)
-        (12, 0b000000010011) => Some(1856),
-        (12, 0b000000010100) => Some(1920),
-        (12, 0b000000010101) => Some(1984),
-        (12, 0b000000010110) => Some(2048),
-        (12, 0b000000010111) => Some(2112),
-        (12, 0b000000011100) => Some(2176),
-        (12, 0b000000011101) => Some(2240),
-        (12, 0b000000011110) => Some(2304),
-        (12, 0b000000011111) => Some(2368),
-        (12, 0b000000010000) => Some(2432),
-        (12, 0b000000010001) => Some(2496),
-        (12, 0b000000000001) => Some(0xFFFF), // EOL
-        _ => None,
-    }
+    assert!(table[key].is_none(), "a code is listed twice");
+    table[key] = Some(run);
 }
 
 // ---------------------------------------------------------------------------
@@ -887,26 +752,6 @@ mod tests {
         let result = decode(&[], None).unwrap();
         // columns=1728, rows=0 → empty output
         assert!(result.is_empty());
-    }
-
-    #[test]
-    fn test_white_code_lookup() {
-        // White code for run length 0: 00110101 (8 bits)
-        assert_eq!(match_white_code(0b00110101, 8), Some(0));
-        // White code for run length 1: 000111 (6 bits)
-        assert_eq!(match_white_code(0b000111, 6), Some(1));
-        // White code for run length 2: 0111 (4 bits)
-        assert_eq!(match_white_code(0b0111, 4), Some(2));
-    }
-
-    #[test]
-    fn test_black_code_lookup() {
-        // Black code for run length 0: 0000010111 (10 bits)
-        assert_eq!(match_black_code(0b0000010111, 10), Some(0));
-        // Black code for run length 1: 010 (3 bits)
-        assert_eq!(match_black_code(0b010, 3), Some(1));
-        // Black code for run length 2: 11 (2 bits)
-        assert_eq!(match_black_code(0b11, 2), Some(2));
     }
 
     #[test]

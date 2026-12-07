@@ -105,3 +105,36 @@ fn black_is_1_swaps_the_bytes_of_decoded_lines() {
     let line = [0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF];
     assert_eq!(out, [line, line].concat());
 }
+
+#[test]
+fn group3_data_from_libtiff_decodes_every_code_of_both_colours() {
+    const COLUMNS: usize = 5121;
+    let data = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ccitt_g3_every_code.bin"),
+    )
+    .unwrap();
+    let lengths: Vec<usize> = (0..64).chain((64..=2560).step_by(64)).collect();
+    let dict = ccitt_dict(&[
+        (b"K", int(0)),
+        (b"Columns", int(COLUMNS as i64)),
+        (b"Rows", int(lengths.len() as i64)),
+        (b"EndOfLine", PdfObject::Bool(true)),
+    ]);
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(out.len(), lengths.len() * COLUMNS, "{} bytes", out.len());
+    let wrong: Vec<usize> = lengths
+        .iter()
+        .zip(out.chunks(COLUMNS))
+        .filter(|&(&v, row)| {
+            let mut expected = [0xFF; COLUMNS];
+            expected[v..2 * v].fill(0x00);
+            row != expected
+        })
+        .map(|(&v, _)| v)
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "rows of these run lengths differ: {wrong:?}"
+    );
+}
