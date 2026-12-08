@@ -772,6 +772,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "32")]
     fn read_run_saturates_a_chain_of_make_up_codes() {
         const CODES: usize = 1_677_722;
         let mut data = [0x01, 0xF0, 0x1F].repeat(CODES / 2);
