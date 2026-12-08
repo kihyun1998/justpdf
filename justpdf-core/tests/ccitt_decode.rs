@@ -34,6 +34,28 @@ fn decode_within_10s(data: &[u8], dict: PdfDict) -> justpdf_core::Result<Vec<u8>
     within_10s("decode_stream", move || decode_stream(&data, &dict))
 }
 
+fn bits(code: &str) -> Vec<u8> {
+    code.as_bytes()
+        .chunks(8)
+        .map(|byte| {
+            byte.iter()
+                .chain(std::iter::repeat(&b'0'))
+                .take(8)
+                .fold(0u8, |acc, &bit| acc << 1 | (bit - b'0'))
+        })
+        .collect()
+}
+
+fn pixels(row: &str) -> Vec<u8> {
+    row.bytes()
+        .map(|bit| if bit == b'1' { 0xFF } else { 0x00 })
+        .collect()
+}
+
+const EOL: &str = "000000000001";
+const WHITE_4_BLACK_4: &str = "1011011";
+const HALF_BLACK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+
 #[test]
 fn no_data_decodes_to_no_lines_whatever_rows_says() {
     let dict = ccitt_dict(&[
@@ -51,8 +73,139 @@ fn no_data_decodes_to_no_lines_whatever_rows_says() {
 fn data_that_codes_fewer_lines_than_rows_decodes_to_those_lines_only() {
     let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(8)), (b"Rows", int(100))]);
     let out = decode_within_10s(&TWO_G3_LINES, dict).unwrap();
-    let line = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(out, [line, line].concat());
+    assert_eq!(out, HALF_BLACK.repeat(2));
+}
+
+#[test]
+fn an_eol_in_a_line_ends_it_with_the_rest_white() {
+    let data = [0x00, 0x1B, 0x00, 0x1B, 0x60];
+    for end_of_line in [true, false] {
+        let dict = ccitt_dict(&[
+            (b"K", int(0)),
+            (b"Columns", int(8)),
+            (b"Rows", int(2)),
+            (b"EndOfLine", PdfObject::Bool(end_of_line)),
+        ]);
+        let out = decode_within_10s(&data, dict).unwrap();
+        assert_eq!(
+            out,
+            [[0xFF; 8], HALF_BLACK].concat(),
+            "/EndOfLine {end_of_line}"
+        );
+    }
+}
+
+#[test]
+fn eols_before_a_line_add_no_pixels_to_its_runs() {
+    let data = bits(&(EOL.repeat(65_538) + WHITE_4_BLACK_4));
+    let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(8))]);
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(out, HALF_BLACK);
+}
+
+#[test]
+fn an_rtc_after_the_last_line_adds_no_line() {
+    let line = EOL.to_owned() + WHITE_4_BLACK_4;
+    let data = bits(&(line.repeat(2) + &EOL.repeat(6)));
+    for end_of_line in [true, false] {
+        let dict = ccitt_dict(&[
+            (b"K", int(0)),
+            (b"Columns", int(8)),
+            (b"EndOfLine", PdfObject::Bool(end_of_line)),
+        ]);
+        let out = decode_within_10s(&data, dict).unwrap();
+        assert_eq!(out, HALF_BLACK.repeat(2), "/EndOfLine {end_of_line}");
+    }
+    let tagged = EOL.to_owned() + "1" + WHITE_4_BLACK_4;
+    let data = bits(&(tagged.repeat(2) + &(EOL.to_owned() + "1").repeat(6)));
+    let dict = ccitt_dict(&[(b"K", int(1)), (b"Columns", int(8))]);
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(out, HALF_BLACK.repeat(2), "/K 1");
+}
+
+#[test]
+fn an_eol_in_a_horizontal_code_ends_the_2d_line() {
+    for first_run in ["1011", ""] {
+        let data = bits(&("0".to_owned() + "001" + first_run + EOL + "1" + WHITE_4_BLACK_4));
+        let dict = ccitt_dict(&[(b"K", int(1)), (b"Columns", int(8))]);
+        let out = decode_within_10s(&data, dict).unwrap();
+        assert_eq!(
+            out,
+            [[0xFF; 8], HALF_BLACK].concat(),
+            "first run {first_run:?}"
+        );
+    }
+}
+
+#[test]
+fn byte_aligned_group3_lines_are_aligned_before_any_eol_is_looked_for() {
+    let decode = |data: &[u8], k, columns, rows, end_of_line| {
+        let dict = ccitt_dict(&[
+            (b"K", int(k)),
+            (b"Columns", int(columns)),
+            (b"Rows", int(rows)),
+            (b"EndOfLine", PdfObject::Bool(end_of_line)),
+            (b"EncodedByteAlign", PdfObject::Bool(true)),
+        ]);
+        decode_within_10s(data, dict).unwrap()
+    };
+    let white_29_black_3 = pixels(&("1".repeat(29) + "000"));
+    let white_26_black_6 = pixels(&("1".repeat(26) + "000000"));
+    assert_eq!(
+        decode(&[0x02, 0x80, 0x02, 0x80], 0, 32, 2, false),
+        white_29_black_3.repeat(2)
+    );
+    assert_eq!(
+        decode(&[0x81, 0x40, 0x02, 0x80], 1, 32, 2, false),
+        [white_29_black_3, white_26_black_6].concat()
+    );
+    assert_eq!(
+        decode(&[0xB9, 0x00, 0x08], 1, 8, 2, false),
+        [pixels("11000000"), pixels("11111111")].concat()
+    );
+    assert_eq!(
+        decode(&[0x00, 0x01, 0xCC, 0x00, 0x01, 0xDB], 1, 8, 2, true),
+        [[0xFF; 8], HALF_BLACK].concat()
+    );
+    assert_eq!(
+        decode(&[0x00, 0x01, 0xDB, 0x00, 0x01, 0xDB], 1, 8, 2, true),
+        HALF_BLACK.repeat(2)
+    );
+    let unfilled = bits(&(EOL.to_owned() + WHITE_4_BLACK_4).repeat(2));
+    assert_eq!(decode(&unfilled, 0, 8, 2, true), HALF_BLACK.repeat(2));
+}
+
+#[test]
+fn eols_after_a_mixed_line_ended_by_an_eol_add_no_line() {
+    let short_line = EOL.to_owned() + "1" + "1011";
+    let tagged_eol = EOL.to_owned() + "1";
+    let dict = ccitt_dict(&[(b"K", int(1)), (b"Columns", int(8))]);
+    let rtc = decode_within_10s(&bits(&(short_line.clone() + &tagged_eol.repeat(6))), dict);
+    assert_eq!(rtc.unwrap(), [0xFF; 8]);
+    let data = bits(&(short_line + &tagged_eol.repeat(2) + WHITE_4_BLACK_4));
+    let dict = ccitt_dict(&[(b"K", int(1)), (b"Columns", int(8)), (b"Rows", int(3))]);
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(out, [[0xFF; 8], HALF_BLACK].concat());
+}
+
+#[test]
+fn a_make_up_run_before_an_eol_is_painted() {
+    let data = bits(&("1011".to_owned() + "0000001111" + EOL));
+    let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(80)), (b"Rows", int(1))]);
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(
+        out,
+        pixels(&("1111".to_owned() + &"0".repeat(64) + &"1".repeat(12)))
+    );
+}
+
+#[test]
+fn fill_bits_before_an_eol_are_skipped() {
+    let line = EOL.to_owned() + WHITE_4_BLACK_4;
+    let data = bits(&("000".to_owned() + &line + "0000000" + &line));
+    let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(8))]);
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(out, HALF_BLACK.repeat(2));
 }
 
 #[test]
@@ -92,8 +245,7 @@ fn group4_horizontal_mode_codes_the_pixels_it_names() {
 fn a_pass_code_whose_b2_is_the_line_end_ends_the_line() {
     let dict = ccitt_dict(&[(b"K", int(-1)), (b"Columns", int(8))]);
     let out = decode_within_10s(&[0b0011_0110, 0b1100_0100], dict).unwrap();
-    let half_black = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(out, [half_black, [0xFF; 8]].concat());
+    assert_eq!(out, [HALF_BLACK, [0xFF; 8]].concat());
 }
 
 #[test]
@@ -148,28 +300,35 @@ fn group3_data_from_libtiff_decodes_every_code_of_both_colours() {
     const COLUMNS: usize = 5121;
     let data = fixture("ccitt_g3_every_code.bin");
     let lengths: Vec<usize> = (0..64).chain((64..=2560).step_by(64)).collect();
-    let dict = ccitt_dict(&[
-        (b"K", int(0)),
-        (b"Columns", int(COLUMNS as i64)),
-        (b"Rows", int(lengths.len() as i64)),
-        (b"EndOfLine", PdfObject::Bool(true)),
-    ]);
-    let out = decode_within_10s(&data, dict).unwrap();
-    assert_eq!(out.len(), lengths.len() * COLUMNS, "{} bytes", out.len());
-    let wrong: Vec<usize> = lengths
-        .iter()
-        .zip(out.chunks(COLUMNS))
-        .filter(|&(&v, row)| {
-            let mut expected = [0xFF; COLUMNS];
-            expected[v..2 * v].fill(0x00);
-            row != expected
-        })
-        .map(|(&v, _)| v)
-        .collect();
-    assert!(
-        wrong.is_empty(),
-        "rows of these run lengths differ: {wrong:?}"
-    );
+    for end_of_line in [true, false] {
+        let dict = ccitt_dict(&[
+            (b"K", int(0)),
+            (b"Columns", int(COLUMNS as i64)),
+            (b"Rows", int(lengths.len() as i64)),
+            (b"EndOfLine", PdfObject::Bool(end_of_line)),
+        ]);
+        let out = decode_within_10s(&data, dict).unwrap();
+        assert_eq!(
+            out.len(),
+            lengths.len() * COLUMNS,
+            "/EndOfLine {end_of_line}: {} bytes",
+            out.len()
+        );
+        let wrong: Vec<usize> = lengths
+            .iter()
+            .zip(out.chunks(COLUMNS))
+            .filter(|&(&v, row)| {
+                let mut expected = [0xFF; COLUMNS];
+                expected[v..2 * v].fill(0x00);
+                row != expected
+            })
+            .map(|(&v, _)| v)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "/EndOfLine {end_of_line}: rows of these run lengths differ: {wrong:?}"
+        );
+    }
 }
 
 const EVERY_MODE_COLUMNS: usize = 200;
@@ -241,14 +400,19 @@ fn group4_data_from_libtiff_decodes_every_mode() {
 
 #[test]
 fn mixed_group3_data_from_libtiff_decodes_its_2d_lines() {
-    let wrong = every_mode_rows_differing(
-        "ccitt_g3_2d.bin",
-        &[
-            (b"K", int(2)),
-            (b"Columns", int(EVERY_MODE_COLUMNS as i64)),
-            (b"Rows", int(EVERY_MODE_BLACK.len() as i64)),
-            (b"EndOfLine", PdfObject::Bool(true)),
-        ],
-    );
-    assert!(wrong.is_empty(), "rows differ: {wrong:?}");
+    for end_of_line in [true, false] {
+        let wrong = every_mode_rows_differing(
+            "ccitt_g3_2d.bin",
+            &[
+                (b"K", int(2)),
+                (b"Columns", int(EVERY_MODE_COLUMNS as i64)),
+                (b"Rows", int(EVERY_MODE_BLACK.len() as i64)),
+                (b"EndOfLine", PdfObject::Bool(end_of_line)),
+            ],
+        );
+        assert!(
+            wrong.is_empty(),
+            "/EndOfLine {end_of_line}: rows differ: {wrong:?}"
+        );
+    }
 }

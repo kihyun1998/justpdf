@@ -18,9 +18,12 @@ pub struct CcittParams {
     pub columns: u32,
     /// Image height in pixels (rows). 0 = unknown.
     pub rows: u32,
-    /// Whether EOL markers are expected.
+    /// Whether EOL markers are expected. [`decode`] skips EOLs before a
+    /// Group 3 line and ends a line at one whether or not this is set; when
+    /// set, it does not byte-align Group 3 lines.
     pub end_of_line: bool,
-    /// Whether each encoded line is byte-aligned.
+    /// Whether each encoded line is byte-aligned. For Group 3, [`decode`]
+    /// aligns only when `end_of_line` is false.
     pub encoded_byte_align: bool,
     /// Whether end-of-block pattern is present.
     pub end_of_block: bool,
@@ -33,6 +36,10 @@ impl CcittParams {
     /// `/BlackIs1` is true.
     pub fn white(&self) -> u8 {
         if self.black_is1 { 0x00 } else { 0xFF }
+    }
+
+    fn aligns_lines(&self) -> bool {
+        self.encoded_byte_align && !self.end_of_line
     }
 
     /// Parse CCITT parameters from a DecodeParms dictionary.
@@ -151,16 +158,14 @@ fn decode_group3_1d(
     limit: DecodeLimit,
 ) -> Result<Vec<u8>> {
     decode_lines(reader, params, columns, limit, |reader, _| {
-        if params.end_of_line {
-            skip_eol(reader);
-        }
-        if params.encoded_byte_align {
+        if params.aligns_lines() {
             reader.align_byte();
         }
+        while skip_eol(reader) {}
         if reader.is_eof() {
             return None;
         }
-        decode_1d_line(reader, columns).ok()
+        decode_1d_line(reader, columns).ok().map(|line| line.row)
     })
 }
 
@@ -175,21 +180,33 @@ fn decode_group3_mixed(
     limit: DecodeLimit,
 ) -> Result<Vec<u8>> {
     let white_ref = vec![0u8; columns];
+    let mut tag_follows = false;
     decode_lines(reader, params, columns, limit, |reader, previous| {
-        if params.end_of_line {
-            skip_eol(reader);
+        let mut tag = None;
+        if tag_follows {
+            tag = Some(reader.read_bit()?);
         }
-        if params.encoded_byte_align {
+        if params.aligns_lines() {
             reader.align_byte();
+        }
+        while skip_eol(reader) {
+            tag = Some(reader.read_bit()?);
         }
         if reader.is_eof() {
             return None;
         }
-        if reader.read_bit()? == 1 {
-            decode_1d_line(reader, columns).ok()
+        let tag = match tag {
+            Some(tag) => tag,
+            None => reader.read_bit()?,
+        };
+        let line = if tag == 1 {
+            decode_1d_line(reader, columns)
         } else {
-            decode_2d_line(reader, previous.unwrap_or(&white_ref), columns).ok()
+            decode_2d_line(reader, previous.unwrap_or(&white_ref), columns)
         }
+        .ok()?;
+        tag_follows = line.ended_at_eol;
+        Some(line.row)
     })
 }
 
@@ -215,7 +232,9 @@ fn decode_group4(
         if params.end_of_block && reader.peek_bits(24) == Some(0x001001) {
             return None;
         }
-        decode_2d_line(reader, previous.unwrap_or(&white_ref), columns).ok()
+        decode_2d_line(reader, previous.unwrap_or(&white_ref), columns)
+            .ok()
+            .map(|line| line.row)
     })
 }
 
@@ -223,39 +242,40 @@ fn decode_group4(
 // 1D line decoder (Modified Huffman)
 // ---------------------------------------------------------------------------
 
-fn decode_1d_line(reader: &mut BitReader, columns: usize) -> Result<Vec<u8>> {
+struct Line {
+    row: Vec<u8>,
+    ended_at_eol: bool,
+}
+
+fn decode_1d_line(reader: &mut BitReader, columns: usize) -> Result<Line> {
     let mut row = vec![0u8; columns];
     let mut pos: usize = 0;
-    let mut is_white = true; // Always start with white run
+    let mut colour = WHITE;
+    let mut ended_at_eol = false;
 
-    while pos < columns {
-        let run_len = if is_white {
-            read_white_run(reader)?
-        } else {
-            read_black_run(reader)?
-        };
-
-        let end = (pos + run_len).min(columns);
-        if !is_white {
-            row[pos..end].fill(1); // black
-        }
+    while pos < columns && !ended_at_eol {
+        let run = read_run(reader, colour)?;
+        let end = pos.saturating_add(run.pixels).min(columns);
+        paint(&mut row[pos..end], colour);
         pos = end;
-        is_white = !is_white;
+        colour ^= BLACK;
+        ended_at_eol = run.ends_line;
     }
 
-    Ok(row)
+    Ok(Line { row, ended_at_eol })
 }
 
 // ---------------------------------------------------------------------------
 // 2D line decoder (Group 3 2D / Group 4)
 // ---------------------------------------------------------------------------
 
-fn decode_2d_line(reader: &mut BitReader, ref_line: &[u8], columns: usize) -> Result<Vec<u8>> {
+fn decode_2d_line(reader: &mut BitReader, ref_line: &[u8], columns: usize) -> Result<Line> {
     let mut row = vec![0u8; columns];
     let mut a0: Option<usize> = None;
     let mut colour = WHITE;
+    let mut ended_at_eol = false;
 
-    while a0.is_none_or(|a0| a0 < columns) {
+    while a0.is_none_or(|a0| a0 < columns) && !ended_at_eol {
         let start = a0.unwrap_or(0);
         let next = match read_2d_mode(reader)? {
             Mode2D::Pass => {
@@ -264,16 +284,19 @@ fn decode_2d_line(reader: &mut BitReader, ref_line: &[u8], columns: usize) -> Re
                 b2
             }
             Mode2D::Horizontal => {
-                let (first, second) = if colour == WHITE {
-                    (read_white_run(reader)?, read_black_run(reader)?)
-                } else {
-                    (read_black_run(reader)?, read_white_run(reader)?)
-                };
-                let a1 = start.saturating_add(first).min(columns);
-                let a2 = a1.saturating_add(second).min(columns);
+                let first = read_run(reader, colour)?;
+                let a1 = start.saturating_add(first.pixels).min(columns);
                 paint(&mut row[start..a1], colour);
-                paint(&mut row[a1..a2], colour ^ BLACK);
-                a2
+                if first.ends_line {
+                    ended_at_eol = true;
+                    a1
+                } else {
+                    let second = read_run(reader, colour ^ BLACK)?;
+                    let a2 = a1.saturating_add(second.pixels).min(columns);
+                    paint(&mut row[a1..a2], colour ^ BLACK);
+                    ended_at_eol = second.ends_line;
+                    a2
+                }
             }
             Mode2D::Vertical(offset) => {
                 let a1 = find_b1(ref_line, a0, colour)
@@ -289,7 +312,7 @@ fn decode_2d_line(reader: &mut BitReader, ref_line: &[u8], columns: usize) -> Re
         a0 = Some(next);
     }
 
-    Ok(row)
+    Ok(Line { row, ended_at_eol })
 }
 
 const WHITE: u8 = 0;
@@ -373,36 +396,50 @@ fn eof_err() -> JustPdfError {
 // Huffman run-length decoders (Modified Huffman codes from ITU-T T.4)
 // ---------------------------------------------------------------------------
 
-fn read_white_run(reader: &mut BitReader) -> Result<usize> {
-    read_run(reader, &WHITE_CODES)
+#[derive(Debug, PartialEq)]
+struct Run {
+    pixels: usize,
+    ends_line: bool,
 }
 
-fn read_black_run(reader: &mut BitReader) -> Result<usize> {
-    read_run(reader, &BLACK_CODES)
-}
-
-fn read_run(reader: &mut BitReader, codes: &CodeTable) -> Result<usize> {
+fn read_run(reader: &mut BitReader, colour: u8) -> Result<Run> {
+    let codes = if colour == WHITE {
+        &WHITE_CODES
+    } else {
+        &BLACK_CODES
+    };
     let mut total = 0usize;
     loop {
-        let code = read_code(reader, codes)?;
-        total += code;
-        if code < 64 {
-            break;
+        match read_code(reader, codes)? {
+            Code::Eol => {
+                return Ok(Run {
+                    pixels: total,
+                    ends_line: true,
+                });
+            }
+            Code::Run(run) => {
+                total = total.saturating_add(run as usize);
+                if run < 64 {
+                    return Ok(Run {
+                        pixels: total,
+                        ends_line: false,
+                    });
+                }
+            }
         }
     }
-    Ok(total)
 }
 
-fn read_code(reader: &mut BitReader, codes: &CodeTable) -> Result<usize> {
+fn read_code(reader: &mut BitReader, codes: &CodeTable) -> Result<Code> {
     let mut key = 1usize;
     for _ in 0..LONGEST_CODE {
         let b = reader.read_bit().ok_or_else(eof_err)?;
         key = key << 1 | b as usize;
-        if let Some(run) = codes[key] {
-            return Ok(run as usize);
+        if let Some(code) = codes[key] {
+            return Ok(code);
         }
     }
-    Ok(0)
+    Ok(Code::Run(0))
 }
 
 // ITU-T T.4 (07/2003): Table 2 (terminating codes, run lengths 0..=63),
@@ -474,10 +511,15 @@ const EXTENDED_MAKEUP: [&str; 13] = [
     "000000011111",
 ];
 const EOL: &str = "000000000001";
-const EOL_RUN: u16 = 0xFFFF;
 const LONGEST_CODE: usize = 13;
 
-type CodeTable = [Option<u16>; 2 << LONGEST_CODE];
+#[derive(Debug, Clone, Copy)]
+enum Code {
+    Run(u16),
+    Eol,
+}
+
+type CodeTable = [Option<Code>; 2 << LONGEST_CODE];
 
 static WHITE_CODES: CodeTable = code_table(&WHITE_TERMINATING, &WHITE_MAKEUP);
 static BLACK_CODES: CodeTable = code_table(&BLACK_TERMINATING, &BLACK_MAKEUP);
@@ -486,20 +528,24 @@ const fn code_table(terminating: &[&str; 64], makeup: &[&str; 27]) -> CodeTable 
     let mut table = [None; 2 << LONGEST_CODE];
     let mut i = 0;
     while i < terminating.len() {
-        insert_code(&mut table, terminating[i], i as u16);
+        insert_code(&mut table, terminating[i], Code::Run(i as u16));
         i += 1;
     }
     i = 0;
     while i < makeup.len() {
-        insert_code(&mut table, makeup[i], 64 * (i as u16 + 1));
+        insert_code(&mut table, makeup[i], Code::Run(64 * (i as u16 + 1)));
         i += 1;
     }
     i = 0;
     while i < EXTENDED_MAKEUP.len() {
-        insert_code(&mut table, EXTENDED_MAKEUP[i], 1792 + 64 * i as u16);
+        insert_code(
+            &mut table,
+            EXTENDED_MAKEUP[i],
+            Code::Run(1792 + 64 * i as u16),
+        );
         i += 1;
     }
-    insert_code(&mut table, EOL, EOL_RUN);
+    insert_code(&mut table, EOL, Code::Eol);
     let mut key = 2;
     while key < table.len() {
         if table[key].is_some() {
@@ -514,7 +560,7 @@ const fn code_table(terminating: &[&str; 64], makeup: &[&str; 27]) -> CodeTable 
     table
 }
 
-const fn insert_code(table: &mut CodeTable, code: &str, run: u16) {
+const fn insert_code(table: &mut CodeTable, code: &str, value: Code) {
     let bits = code.as_bytes();
     assert!(!bits.is_empty() && bits.len() <= LONGEST_CODE);
     let mut key = 1usize;
@@ -525,32 +571,22 @@ const fn insert_code(table: &mut CodeTable, code: &str, run: u16) {
         i += 1;
     }
     assert!(table[key].is_none(), "a code is listed twice");
-    table[key] = Some(run);
+    table[key] = Some(value);
 }
 
 // ---------------------------------------------------------------------------
 // EOL handling
 // ---------------------------------------------------------------------------
 
-fn skip_eol(reader: &mut BitReader) {
-    // EOL = 000000000001 (12 bits: eleven 0s followed by a 1)
-    // Try to find and skip it
-    let mut zeros = 0;
-    for _ in 0..24 {
-        match reader.peek_bit() {
-            Some(0) => {
-                reader.read_bit();
-                zeros += 1;
-            }
-            Some(1) => {
-                if zeros >= 11 {
-                    reader.read_bit(); // consume the 1
-                }
-                return;
-            }
-            _ => return,
-        }
+fn skip_eol(reader: &mut BitReader) -> bool {
+    let zeros = reader.zeros_ahead();
+    let eol = zeros >= 11 && reader.bit_ahead(zeros) == Some(1);
+    if eol {
+        reader.skip_bits(zeros + 1);
+    } else if zeros > 11 {
+        reader.skip_bits(zeros - 11);
     }
+    eol
 }
 
 // ---------------------------------------------------------------------------
@@ -593,11 +629,29 @@ impl<'a> BitReader<'a> {
         Some(bit)
     }
 
-    fn peek_bit(&self) -> Option<u8> {
-        if self.byte_pos >= self.data.len() {
-            return None;
+    fn skip_bits(&mut self, count: usize) {
+        let to = (self.position() + count).min(self.data.len() * 8);
+        self.byte_pos = to / 8;
+        self.bit_pos = (to % 8) as u8;
+    }
+
+    fn bit_ahead(&self, offset: usize) -> Option<u8> {
+        let at = self.position() + offset;
+        self.data.get(at / 8).map(|byte| (byte >> (7 - at % 8)) & 1)
+    }
+
+    fn zeros_ahead(&self) -> usize {
+        let mut zeros = 0;
+        while self.bit_pos as usize + zeros < 8 && self.bit_ahead(zeros) == Some(0) {
+            zeros += 1;
         }
-        Some((self.data[self.byte_pos] >> (7 - self.bit_pos)) & 1)
+        if self.bit_pos as usize + zeros < 8 {
+            return zeros;
+        }
+        let rest = self.data.get(self.byte_pos + 1..).unwrap_or_default();
+        let zero_bytes = rest.iter().take_while(|&&byte| byte == 0).count();
+        let partial = rest.get(zero_bytes).map_or(0, |byte| byte.leading_zeros());
+        zeros + 8 * zero_bytes + partial as usize
     }
 
     fn peek_bits(&self, count: u32) -> Option<u32> {
@@ -673,6 +727,63 @@ mod tests {
         let result = decode(&[], None).unwrap();
         // columns=1728, rows=0 → empty output
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn read_run_ends_at_an_eol_keeping_only_the_make_up_before_it() {
+        let eol = [0x00, 0x10];
+        let at_eol = |pixels| Run {
+            pixels,
+            ends_line: true,
+        };
+        for colour in [WHITE, BLACK] {
+            let mut reader = BitReader::new(&eol);
+            assert_eq!(read_run(&mut reader, colour).unwrap(), at_eol(0));
+            assert_eq!(reader.position(), 12);
+        }
+        let makeup_then_eol = [0b1101_1000, 0b0000_0000, 0b1000_0000];
+        let mut reader = BitReader::new(&makeup_then_eol);
+        assert_eq!(read_run(&mut reader, WHITE).unwrap(), at_eol(64));
+        assert_eq!(reader.position(), 17);
+    }
+
+    #[test]
+    fn skip_eol_eats_fill_and_one_eol_and_nothing_else() {
+        let fill_then_eol = [0b0000_0000, 0b0000_0010, 0b0000_0000];
+        let mut reader = BitReader::new(&fill_then_eol);
+        assert!(skip_eol(&mut reader));
+        assert_eq!(reader.position(), 15);
+
+        let zeros_to_the_end = [0u8; 3];
+        let mut reader = BitReader::new(&zeros_to_the_end);
+        assert!(!skip_eol(&mut reader));
+        assert_eq!(reader.position(), 13);
+
+        let white_29 = [0b0000_0010];
+        let mut reader = BitReader::new(&white_29);
+        assert!(!skip_eol(&mut reader));
+        assert_eq!(reader.position(), 0);
+
+        let eol_from_bit_5 = [0b1110_0000, 0b0000_0000, 0b1000_0000];
+        let mut reader = BitReader::new(&eol_from_bit_5);
+        reader.skip_bits(3);
+        assert!(skip_eol(&mut reader));
+        assert_eq!(reader.position(), 17);
+    }
+
+    #[test]
+    fn read_run_saturates_a_chain_of_make_up_codes() {
+        const CODES: usize = 1_677_722;
+        let mut data = [0x01, 0xF0, 0x1F].repeat(CODES / 2);
+        data.push(0x35);
+        let mut reader = BitReader::new(&data);
+        assert_eq!(
+            read_run(&mut reader, WHITE).unwrap(),
+            Run {
+                pixels: CODES.saturating_mul(2560),
+                ends_line: false,
+            }
+        );
     }
 
     #[test]
