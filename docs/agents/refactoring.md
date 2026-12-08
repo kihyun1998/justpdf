@@ -5,3 +5,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - A fact the map states lives in one note, the one whose code owns it; the other notes link to it instead of restating it: restated copies drift, as `signing.md`'s list of write sites did (#463, #213).
 - A value has one representation in a module: CCITT's pixel colour was a `bool` in 1D and `WHITE`/`BLACK` in 2D, and the run-table choice was written twice (#469, #246).
 - Generated test data is described, and its expected result written, once: in the script that makes it, which the test reads; the CCITT fixture was described in three places and its image written in both Python and Rust (#469, #246).
+- A test builds the smallest input that reaches the path it pins; a condition that needs a large input is pinned by its own test: a CCITT unit test built 98 KB of EOLs to read 12 bits (#471).
