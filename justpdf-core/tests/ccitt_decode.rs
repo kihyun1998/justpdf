@@ -55,6 +55,9 @@ fn pixels(row: &str) -> Vec<u8> {
 const EOL: &str = "000000000001";
 const WHITE_4_BLACK_4: &str = "1011011";
 const HALF_BLACK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+const WHITE_2_BLACK_2: &str = "011111";
+const BLACK_2_AT_2: [u8; 8] = [0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF];
+const HORIZONTAL: &str = "001";
 
 #[test]
 fn no_data_decodes_to_no_lines_whatever_rows_says() {
@@ -97,7 +100,7 @@ fn an_eol_in_a_line_ends_it_with_the_rest_white() {
 
 #[test]
 fn eols_before_a_line_add_no_pixels_to_its_runs() {
-    let data = bits(&(EOL.repeat(65_538) + WHITE_4_BLACK_4));
+    let data = bits(&(EOL.repeat(5) + WHITE_4_BLACK_4));
     let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(8))]);
     let out = decode_within_10s(&data, dict).unwrap();
     assert_eq!(out, HALF_BLACK);
@@ -206,6 +209,140 @@ fn fill_bits_before_an_eol_are_skipped() {
     let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(8))]);
     let out = decode_within_10s(&data, dict).unwrap();
     assert_eq!(out, HALF_BLACK.repeat(2));
+}
+
+#[test]
+fn fill_bits_before_an_eol_inside_a_line_are_skipped() {
+    let dict = ccitt_dict(&[(b"K", int(0)), (b"Columns", int(8)), (b"Rows", int(2))]);
+    for fill in [3, 4, 7] {
+        let data = bits(&("1011".to_owned() + &"0".repeat(fill) + EOL + WHITE_4_BLACK_4));
+        let out = decode_within_10s(&data, dict.clone()).unwrap();
+        assert_eq!(out, [[0xFF; 8], HALF_BLACK].concat(), "{fill} fill bits");
+    }
+    let data = bits(&(WHITE_2_BLACK_2.to_owned() + "00000" + EOL + WHITE_4_BLACK_4));
+    let out = decode_within_10s(&data, dict).unwrap();
+    assert_eq!(out, [BLACK_2_AT_2, HALF_BLACK].concat());
+}
+
+#[test]
+fn an_eol_in_place_of_a_2d_mode_code_ends_the_line_and_decoding_goes_on() {
+    let short_line = HORIZONTAL.to_owned() + WHITE_2_BLACK_2;
+    let line = HORIZONTAL.to_owned() + WHITE_4_BLACK_4;
+    let group4 = ccitt_dict(&[(b"K", int(-1)), (b"Columns", int(8))]);
+    for fill in ["", "000"] {
+        let data = bits(&(short_line.clone() + fill + EOL + &line));
+        let out = decode_within_10s(&data, group4.clone()).unwrap();
+        assert_eq!(out, [BLACK_2_AT_2, HALF_BLACK].concat(), "fill {fill:?}");
+    }
+    let at_a_black_a0 = bits(&("0000010".to_owned() + EOL + &line));
+    let out = decode_within_10s(&at_a_black_a0, group4).unwrap();
+    assert_eq!(out, [[0xFF; 8], HALF_BLACK].concat(), "a0 black");
+
+    let tagged = "1".to_owned() + WHITE_4_BLACK_4 + "0" + &short_line + EOL + "0" + "111";
+    let dict = ccitt_dict(&[(b"K", int(2)), (b"Columns", int(8))]);
+    let out = decode_within_10s(&bits(&tagged), dict).unwrap();
+    assert_eq!(
+        out,
+        [HALF_BLACK, BLACK_2_AT_2, BLACK_2_AT_2].concat(),
+        "/K 2"
+    );
+}
+
+#[test]
+fn group3_decoding_stops_at_six_eols_counting_one_that_ended_a_line() {
+    let decode = |code: String, k| {
+        let dict = ccitt_dict(&[(b"K", int(k)), (b"Columns", int(8))]);
+        decode_within_10s(&bits(&code), dict).unwrap()
+    };
+    let two_lines = HALF_BLACK.repeat(2);
+    for (eol, k) in [(EOL.to_owned(), 0), (EOL.to_owned() + "1", 1)] {
+        let tag = if k > 0 { "1" } else { "" };
+        let line = tag.to_owned() + WHITE_4_BLACK_4;
+        let short_line = tag.to_owned() + "1011";
+        assert_eq!(
+            decode(line.clone() + &eol.repeat(6) + WHITE_4_BLACK_4, k),
+            HALF_BLACK,
+            "/K {k}: a line, six EOLs"
+        );
+        assert_eq!(
+            decode(line.clone() + &eol.repeat(5) + WHITE_4_BLACK_4, k),
+            two_lines,
+            "/K {k}: a line, five EOLs"
+        );
+        assert_eq!(
+            decode(short_line.clone() + &eol.repeat(6) + WHITE_4_BLACK_4, k),
+            [0xFF; 8],
+            "/K {k}: a line ended by an EOL, five more"
+        );
+        assert_eq!(
+            decode(short_line + &eol.repeat(5) + WHITE_4_BLACK_4, k),
+            [[0xFF; 8], HALF_BLACK].concat(),
+            "/K {k}: a line ended by an EOL, four more"
+        );
+    }
+    let filled_rtc = ("0000".to_owned() + EOL).repeat(6);
+    assert_eq!(
+        decode(
+            WHITE_4_BLACK_4.to_owned() + &filled_rtc + WHITE_4_BLACK_4,
+            0
+        ),
+        HALF_BLACK,
+        "six filled EOLs"
+    );
+}
+
+#[test]
+fn group4_decoding_stops_at_two_eols() {
+    let line = HORIZONTAL.to_owned() + WHITE_4_BLACK_4;
+    let short_line = HORIZONTAL.to_owned() + WHITE_2_BLACK_2;
+    let decode = |code: String| {
+        let dict = ccitt_dict(&[(b"K", int(-1)), (b"Columns", int(8))]);
+        decode_within_10s(&bits(&code), dict).unwrap()
+    };
+    assert_eq!(decode(line.clone() + EOL + EOL + &line), HALF_BLACK, "EOFB");
+    assert_eq!(
+        decode(line.clone() + EOL + "000" + EOL + &line),
+        HALF_BLACK,
+        "filled EOFB"
+    );
+    assert_eq!(
+        decode(line.clone() + EOL + &line),
+        HALF_BLACK.repeat(2),
+        "one EOL"
+    );
+    assert_eq!(
+        decode(short_line + EOL + EOL + &line),
+        BLACK_2_AT_2,
+        "a line ended by an EOL, one more"
+    );
+}
+
+#[test]
+fn without_end_of_block_decoding_goes_on_past_eols_to_rows_or_the_end_of_the_data() {
+    let decode = |code: String, k, rows| {
+        let dict = ccitt_dict(&[
+            (b"K", int(k)),
+            (b"Columns", int(8)),
+            (b"Rows", int(rows)),
+            (b"EndOfBlock", PdfObject::Bool(false)),
+        ]);
+        decode_within_10s(&bits(&code), dict).unwrap()
+    };
+    let rtc = WHITE_4_BLACK_4.to_owned() + &EOL.repeat(6) + WHITE_4_BLACK_4;
+    assert_eq!(decode(rtc.clone(), 0, 5), HALF_BLACK.repeat(2), "/K 0, RTC");
+    assert_eq!(decode(rtc, 0, 1), HALF_BLACK, "/K 0, RTC, /Rows 1");
+    let line = HORIZONTAL.to_owned() + WHITE_4_BLACK_4;
+    let short_line = HORIZONTAL.to_owned() + WHITE_2_BLACK_2;
+    assert_eq!(
+        decode(line.clone() + EOL + EOL + &line, -1, 5),
+        HALF_BLACK.repeat(2),
+        "/K -1, EOFB"
+    );
+    assert_eq!(
+        decode(short_line + EOL + EOL + &line, -1, 5),
+        [BLACK_2_AT_2, HALF_BLACK].concat(),
+        "/K -1, a line ended by an EOL, one more"
+    );
 }
 
 #[test]

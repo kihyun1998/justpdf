@@ -18,14 +18,19 @@ pub struct CcittParams {
     pub columns: u32,
     /// Image height in pixels (rows). 0 = unknown.
     pub rows: u32,
-    /// Whether EOL markers are expected. [`decode`] skips EOLs before a
-    /// Group 3 line and ends a line at one whether or not this is set; when
-    /// set, it does not byte-align Group 3 lines.
+    /// Whether EOL markers are expected. [`decode`] skips EOLs and the zero
+    /// fill before them wherever a code can start, and ends a line at one,
+    /// whether or not this is set; when set, it does not byte-align Group 3
+    /// lines.
     pub end_of_line: bool,
     /// Whether each encoded line is byte-aligned. For Group 3, [`decode`]
     /// aligns only when `end_of_line` is false.
     pub encoded_byte_align: bool,
-    /// Whether end-of-block pattern is present.
+    /// Whether an end-of-block pattern is present. When set, [`decode`] stops
+    /// at six EOLs in a row with no line in progress (RTC) under Group 3 and
+    /// at two (EOFB) under Group 4, an EOL that ended a line counted; when
+    /// not set, it skips any number of EOLs and stops only at `rows` or the
+    /// end of the data.
     pub end_of_block: bool,
     /// If true, 1-bits are black; otherwise 0-bits are black (default: false → 0=black).
     pub black_is1: bool,
@@ -39,7 +44,15 @@ impl CcittParams {
     }
 
     fn aligns_lines(&self) -> bool {
-        self.encoded_byte_align && !self.end_of_line
+        if self.k < 0 {
+            self.encoded_byte_align
+        } else {
+            self.encoded_byte_align && !self.end_of_line
+        }
+    }
+
+    fn eols_ending_data(&self) -> Option<usize> {
+        self.end_of_block.then_some(if self.k < 0 { 2 } else { 6 })
     }
 
     /// Parse CCITT parameters from a DecodeParms dictionary.
@@ -127,7 +140,7 @@ fn decode_lines(
     params: &CcittParams,
     columns: usize,
     limit: DecodeLimit,
-    mut line: impl FnMut(&mut BitReader, Option<&[u8]>) -> Option<Vec<u8>>,
+    mut line: impl FnMut(&mut BitReader, Option<&[u8]>, Option<u8>) -> Option<Line>,
 ) -> Result<Vec<u8>> {
     let max_rows = if params.rows > 0 {
         params.rows as usize
@@ -136,14 +149,19 @@ fn decode_lines(
     };
 
     let mut out: Vec<u8> = Vec::new();
+    let mut after_eol = false;
     for _ in 0..max_rows {
         let start = reader.position();
-        let previous = out.len().checked_sub(columns).map(|at| &out[at..]);
-        let Some(row) = line(reader, previous) else {
+        let Some(tag) = start_line(reader, params, after_eol) else {
             break;
         };
-        limit.reserve(FILTER, &mut out, row.len())?;
-        out.extend_from_slice(&row);
+        let previous = out.len().checked_sub(columns).map(|at| &out[at..]);
+        let Some(line) = line(reader, previous, tag) else {
+            break;
+        };
+        after_eol = line.ended_at_eol;
+        limit.reserve(FILTER, &mut out, line.row.len())?;
+        out.extend_from_slice(&line.row);
         if reader.position() == start {
             break;
         }
@@ -157,15 +175,8 @@ fn decode_group3_1d(
     columns: usize,
     limit: DecodeLimit,
 ) -> Result<Vec<u8>> {
-    decode_lines(reader, params, columns, limit, |reader, _| {
-        if params.aligns_lines() {
-            reader.align_byte();
-        }
-        while skip_eol(reader) {}
-        if reader.is_eof() {
-            return None;
-        }
-        decode_1d_line(reader, columns).ok().map(|line| line.row)
+    decode_lines(reader, params, columns, limit, |reader, _, _| {
+        decode_1d_line(reader, columns).ok()
     })
 }
 
@@ -180,33 +191,17 @@ fn decode_group3_mixed(
     limit: DecodeLimit,
 ) -> Result<Vec<u8>> {
     let white_ref = vec![0u8; columns];
-    let mut tag_follows = false;
-    decode_lines(reader, params, columns, limit, |reader, previous| {
-        let mut tag = None;
-        if tag_follows {
-            tag = Some(reader.read_bit()?);
-        }
-        if params.aligns_lines() {
-            reader.align_byte();
-        }
-        while skip_eol(reader) {
-            tag = Some(reader.read_bit()?);
-        }
-        if reader.is_eof() {
-            return None;
-        }
+    decode_lines(reader, params, columns, limit, |reader, previous, tag| {
         let tag = match tag {
             Some(tag) => tag,
             None => reader.read_bit()?,
         };
-        let line = if tag == 1 {
+        if tag == 1 {
             decode_1d_line(reader, columns)
         } else {
             decode_2d_line(reader, previous.unwrap_or(&white_ref), columns)
         }
-        .ok()?;
-        tag_follows = line.ended_at_eol;
-        Some(line.row)
+        .ok()
     })
 }
 
@@ -221,21 +216,34 @@ fn decode_group4(
     limit: DecodeLimit,
 ) -> Result<Vec<u8>> {
     let white_ref = vec![0u8; columns];
-    decode_lines(reader, params, columns, limit, |reader, previous| {
-        if params.encoded_byte_align {
-            reader.align_byte();
-        }
-        if reader.is_eof() {
-            return None;
-        }
-        // Check for EOFB (two consecutive EOL codes = 000000000001 000000000001)
-        if params.end_of_block && reader.peek_bits(24) == Some(0x001001) {
-            return None;
-        }
-        decode_2d_line(reader, previous.unwrap_or(&white_ref), columns)
-            .ok()
-            .map(|line| line.row)
+    decode_lines(reader, params, columns, limit, |reader, previous, _| {
+        decode_2d_line(reader, previous.unwrap_or(&white_ref), columns).ok()
     })
+}
+
+fn start_line(reader: &mut BitReader, params: &CcittParams, after_eol: bool) -> Option<Option<u8>> {
+    let tagged = params.k > 0;
+    let mut tag = None;
+    if tagged && after_eol {
+        tag = Some(reader.read_bit()?);
+    }
+    if params.aligns_lines() {
+        reader.align_byte();
+    }
+    let mut eols = usize::from(after_eol);
+    while skip_eol(reader) {
+        eols += 1;
+        if params.eols_ending_data().is_some_and(|end| eols >= end) {
+            return None;
+        }
+        if tagged {
+            tag = Some(reader.read_bit()?);
+        }
+    }
+    if reader.is_eof() {
+        return None;
+    }
+    Some(tag)
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +286,10 @@ fn decode_2d_line(reader: &mut BitReader, ref_line: &[u8], columns: usize) -> Re
     while a0.is_none_or(|a0| a0 < columns) && !ended_at_eol {
         let start = a0.unwrap_or(0);
         let next = match read_2d_mode(reader)? {
+            Mode2D::Eol => {
+                ended_at_eol = true;
+                start
+            }
             Mode2D::Pass => {
                 let b2 = find_next_change(ref_line, find_b1(ref_line, a0, colour));
                 paint(&mut row[start..b2], colour);
@@ -351,12 +363,16 @@ fn first_not(line: &[u8], from: usize, colour: u8) -> usize {
 
 #[derive(Debug)]
 enum Mode2D {
+    Eol,
     Pass,
     Horizontal,
     Vertical(isize),
 }
 
 fn read_2d_mode(reader: &mut BitReader) -> Result<Mode2D> {
+    if skip_eol(reader) {
+        return Ok(Mode2D::Eol);
+    }
     let mut zeros = 0;
     while reader.read_bit().ok_or_else(eof_err)? == 0 {
         zeros += 1;
@@ -431,6 +447,9 @@ fn read_run(reader: &mut BitReader, colour: u8) -> Result<Run> {
 }
 
 fn read_code(reader: &mut BitReader, codes: &CodeTable) -> Result<Code> {
+    if skip_eol(reader) {
+        return Ok(Code::Eol);
+    }
     let mut key = 1usize;
     for _ in 0..LONGEST_CODE {
         let b = reader.read_bit().ok_or_else(eof_err)?;
@@ -654,25 +673,6 @@ impl<'a> BitReader<'a> {
         zeros + 8 * zero_bytes + partial as usize
     }
 
-    fn peek_bits(&self, count: u32) -> Option<u32> {
-        let mut val = 0u32;
-        let mut bp = self.byte_pos;
-        let mut bi = self.bit_pos;
-
-        for _ in 0..count {
-            if bp >= self.data.len() {
-                return None;
-            }
-            val = (val << 1) | ((self.data[bp] >> (7 - bi)) & 1) as u32;
-            bi += 1;
-            if bi >= 8 {
-                bi = 0;
-                bp += 1;
-            }
-        }
-        Some(val)
-    }
-
     fn align_byte(&mut self) {
         if self.bit_pos > 0 {
             self.bit_pos = 0;
@@ -790,13 +790,18 @@ mod tests {
     #[test]
     fn decode_lines_keeps_a_line_that_reads_no_bit_and_stops() {
         let params = CcittParams::from_dict(None);
-        let mut reader = BitReader::new(&[0u8; 4]);
+        let mut reader = BitReader::new(&[0xFF; 4]);
         let out = decode_lines(
             &mut reader,
             &params,
             8,
             DecodeLimit::of_stream(4),
-            |_, _| Some(vec![1; 8]),
+            |_, _, _| {
+                Some(Line {
+                    row: vec![1; 8],
+                    ended_at_eol: false,
+                })
+            },
         )
         .unwrap();
         assert_eq!(out, [1; 8]);
