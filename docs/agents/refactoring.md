@@ -6,3 +6,5 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - A value has one representation in a module: CCITT's pixel colour was a `bool` in 1D and `WHITE`/`BLACK` in 2D, and the run-table choice was written twice (#469, #246).
 - Generated test data is described, and its expected result written, once: in the script that makes it, which the test reads; the CCITT fixture was described in three places and its image written in both Python and Rust (#469, #246).
 - A test builds the smallest input that reaches the path it pins; a condition that needs a large input is pinned by its own test: a CCITT unit test built 98 KB of EOLs to read 12 bits (#471).
+- State every mode keeps per line is kept by the loop the modes share, not copied into each mode's closure: CCITT decoding first wrote `after_eol` and the `start_line` call three times (#473).
+- A rule a helper can derive from the parameters it already takes is derived there, not passed in by each caller: `start_line` first took `align` from three call sites (#473).
