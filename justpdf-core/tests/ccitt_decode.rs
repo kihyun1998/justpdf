@@ -140,18 +140,20 @@ fn an_eol_in_a_horizontal_code_ends_the_2d_line() {
     }
 }
 
+fn decode_byte_aligned(data: &[u8], k: i64, columns: i64, rows: i64, end_of_line: bool) -> Vec<u8> {
+    let dict = ccitt_dict(&[
+        (b"K", int(k)),
+        (b"Columns", int(columns)),
+        (b"Rows", int(rows)),
+        (b"EndOfLine", PdfObject::Bool(end_of_line)),
+        (b"EncodedByteAlign", PdfObject::Bool(true)),
+    ]);
+    decode_within_10s(data, dict).unwrap()
+}
+
 #[test]
 fn byte_aligned_group3_lines_are_aligned_before_any_eol_is_looked_for() {
-    let decode = |data: &[u8], k, columns, rows, end_of_line| {
-        let dict = ccitt_dict(&[
-            (b"K", int(k)),
-            (b"Columns", int(columns)),
-            (b"Rows", int(rows)),
-            (b"EndOfLine", PdfObject::Bool(end_of_line)),
-            (b"EncodedByteAlign", PdfObject::Bool(true)),
-        ]);
-        decode_within_10s(data, dict).unwrap()
-    };
+    let decode = decode_byte_aligned;
     let white_29_black_3 = pixels(&("1".repeat(29) + "000"));
     let white_26_black_6 = pixels(&("1".repeat(26) + "000000"));
     assert_eq!(
@@ -176,6 +178,28 @@ fn byte_aligned_group3_lines_are_aligned_before_any_eol_is_looked_for() {
     );
     let unfilled = bits(&(EOL.to_owned() + WHITE_4_BLACK_4).repeat(2));
     assert_eq!(decode(&unfilled, 0, 8, 2, true), HALF_BLACK.repeat(2));
+}
+
+#[test]
+fn byte_aligned_group4_lines_are_aligned_only_where_end_of_line_is_false() {
+    let decode =
+        |code: String, end_of_line| decode_byte_aligned(&bits(&code), -1, 8, 2, end_of_line);
+    let line = HORIZONTAL.to_owned() + WHITE_4_BLACK_4;
+    assert_eq!(
+        decode(line.clone() + "000000" + &line, false),
+        HALF_BLACK.repeat(2),
+        "no EOLs, the second line on a byte boundary"
+    );
+    assert_eq!(
+        decode("0000".to_owned() + EOL + &line + "00" + EOL + &line, true),
+        HALF_BLACK.repeat(2),
+        "fill before each EOL, which ends on a byte boundary"
+    );
+    assert_eq!(
+        decode(EOL.to_owned() + &line + "00" + EOL + &line, true),
+        HALF_BLACK.repeat(2),
+        "each EOL starting on a byte boundary"
+    );
 }
 
 #[test]

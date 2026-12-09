@@ -20,11 +20,11 @@ pub struct CcittParams {
     pub rows: u32,
     /// Whether EOL markers are expected. [`decode`] skips EOLs and the zero
     /// fill before them wherever a code can start, and ends a line at one,
-    /// whether or not this is set; when set, it does not byte-align Group 3
-    /// lines.
+    /// whether or not this is set; when set, it does not byte-align lines.
     pub end_of_line: bool,
-    /// Whether each encoded line is byte-aligned. For Group 3, [`decode`]
-    /// aligns only when `end_of_line` is false.
+    /// Whether each encoded line is byte-aligned. [`decode`] aligns only when
+    /// `end_of_line` is false, before it looks for an EOL; when it is true,
+    /// the line starts after the EOL and the zero fill before it.
     pub encoded_byte_align: bool,
     /// Whether an end-of-block pattern is present. When set, [`decode`] stops
     /// at six EOLs in a row with no line in progress (RTC) under Group 3 and
@@ -44,11 +44,7 @@ impl CcittParams {
     }
 
     fn aligns_lines(&self) -> bool {
-        if self.k < 0 {
-            self.encoded_byte_align
-        } else {
-            self.encoded_byte_align && !self.end_of_line
-        }
+        self.encoded_byte_align && !self.end_of_line
     }
 
     fn eols_ending_data(&self) -> Option<usize> {
