@@ -55,7 +55,7 @@ Read from the source and the issues cited; no record states it.
 - [CLI](cli.md) — `render -F svg` and `convert` hand this output to users as a file.
 
 ## Known holes / open
-- A Form XObject drawn by `Do` is not clipped to its `/BBox` (inferred, `render_form_xobject`). The raster renderer clips it since #365.
+- A Form XObject drawn by `Do` is not clipped to its `/BBox` (measured 2026-12-22, `render_form_xobject`). The raster renderer clips it since #365. Tracked: #486
 - Shadings, inline images, soft masks, transparency groups, image masks and annotations are not drawn (above).
 - Text without ToUnicode ignores the font's `/Encoding`. Tracked: #297
 - Vertical writing is drawn as a horizontal run. Tracked: #324

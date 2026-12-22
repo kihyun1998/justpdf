@@ -12,3 +12,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - A file that several open issues add to is split in one change decided with them, not at the first: `annot/redact.rs` waits for #210, #211 and #214 (#209).
 - Helpers repeated across render tests live in `justpdf-render/tests/common/mod.rs`; older copies move there in a change of their own: `pixels` had six copies (#420).
 - The page-dictionary loops of `writer/compress.rs` are not merged on the back of another change: six sites collect different things from the page (#420).
+- The three SVG path writers of `svg_device.rs` are not merged on the back of another change: a fix to the output stays apart from a tidy-up of the code that writes it (#417, #418).
