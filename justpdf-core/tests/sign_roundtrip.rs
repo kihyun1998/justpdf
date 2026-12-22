@@ -5,11 +5,12 @@
 //! The key and certificate under `tests/fixtures` are a throwaway RSA-2048
 //! key and a self-signed certificate made with OpenSSL for these tests.
 
+#[path = "common/signer.rs"]
+mod signer;
+
 use justpdf_core::object::IndirectRef;
 use justpdf_core::sign::{SignatureInfo, SigningOptions, sign_pdf, verify_signature};
-
-const KEY: &[u8] = include_bytes!("fixtures/sign_test_key.der");
-const CERT: &[u8] = include_bytes!("fixtures/sign_test_cert.der");
+use signer::{CERT, KEY};
 
 fn signed() -> Vec<u8> {
     let pdf = std::fs::read("tests/fixtures/minimal.pdf").unwrap();

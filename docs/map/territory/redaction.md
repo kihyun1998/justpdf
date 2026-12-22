@@ -1,43 +1,56 @@
 # Redaction (applying redactions)
 
 ## What it is
-Applies a page's Redact annotations (`apply_redactions`): filters the page content inside each **redaction area** (GLOSSARY), appends filled cover rectangles, and removes the Redact annotations. The promise it is held to is an **applied redaction** (GLOSSARY, [ADR 0004](../../adr/0004-redaction-never-under-erases.md)): nothing that would paint inside an area can be recovered from the file. The code at HEAD does not keep that promise; the gap is below.
+Applies a page's Redact annotations (`apply_redactions`): filters the page content inside each **redaction area** (GLOSSARY), appends filled cover rectangles, and removes the Redact annotations. The promise it is held to is an **applied redaction** (GLOSSARY, [ADR 0004](../../adr/0004-redaction-never-under-erases.md)): nothing that would paint inside an area can be recovered from the file. For page text the code keeps it where the content interpreter places the glyphs right (#209), and not yet for the rest; the gaps are below.
 
 ## Governing decisions
-- [ADR 0004 — Redaction never under-erases](../../adr/0004-redaction-never-under-erases.md): the promise and the rules for text, paths, images, Form XObjects, optional content, other annotations and incremental save, and the shared interpreter. The code predates it; #203, which tracked the gaps, is closed and split into #209, #210, #211, #212, #214 and #215 (geometry and the other rules), beside #39 and #213, which are built.
+- [ADR 0004 — Redaction never under-erases](../../adr/0004-redaction-never-under-erases.md): the promise and the rules for text, paths, images, Form XObjects, optional content, other annotations and incremental save, and the shared interpreter. #203, which tracked the gaps, is closed and split: #39, #209 and #213 are built, #210, #211, #212, #214 and #215 are not.
 - [ADR 0005 — Sanitizing removes unpainted text by category](../../adr/0005-sanitizing-removes-unpainted-text-by-category.md): what redaction leaves alone. **Unpainted text** (metadata, bookmarks, attachments, scripts, annotation text) has no position for an area to decide, so [Sanitize](sanitize.md) removes it by category and redaction does not.
 
 ## Design model
 ### ADR 0004's rules against the code at HEAD
-| ADR 0004 rule | At 88b2a08 | Evidence | Tracked |
+| ADR 0004 rule | State | Evidence | Tracked |
 |---|---|---|---|
-| Text erased per glyph, glyph box through the text rendering matrix and the CTM | **Not built.** A whole `BT…ET` block is removed when the start point of any of its text-showing operators is inside an area | `filter_content_ops`; measured below | #209 |
-| `Tr 3` text erased the same way | Only as a side effect: the block rule ignores `Tr` (inferred) | `filter_content_ops` | #209 |
-| `/ActualText`, `/Alt` on marked content enclosing an erased glyph removed | **Not built**; `BMC`/`BDC` are passed through | `filter_content_ops` | #215 |
+| Text erased per glyph, glyph box through the text rendering matrix and the CTM | Holds, within the holes below | `tests/redaction_text.rs` | #209 (built) |
+| `Tr 3` text erased the same way | Holds: the filter does not read `Tr` (*measured*, `invisible_text_is_erased`) | `ErasedGlyphFinder` | #209 (built) |
+| `/ActualText`, `/Alt` and `/E` on marked content enclosing an erased glyph removed | Holds (*measured*, `marked_content_around_an_erased_glyph_loses_its_replacement_text`) | `without_section_replacement_text`, `resources_without_replacement_text` | #209 (built) |
 | Vector paths and shadings painting inside the area removed | **Not built**: paths and `sh` are kept | measured below | #210 |
 | Image pixels in the area overwritten, image re-stored | **Not built**: a `Do` or `BI` whose box overlaps an area is removed whole | `filter_content_ops` | #211 |
 | Form XObjects entered and filtered per call | **Not built**: a form's `Do` is treated as an image (removed whole on overlap, never entered) | `filter_content_ops` | #214 |
-| Optional content judged by geometry, not visibility | Holds: the filter never reads `/OC` (inferred) | `filter_content_ops` | — |
+| Optional content judged by geometry, not visibility | Holds: the filter never reads `/OC` or `Glyph::hidden` (inferred) | `ErasedGlyphFinder` | — |
 | Other annotations overlapping the area removed; widgets detached; `/Thumb` removed | **Not built**: only Redact annotations are removed | `apply_redactions` | #212 |
 | Incremental save refused after applying redactions | Absent at 88b2a08; holds since #213: `incremental_save` returns `RedactionsApplied` for a modifier on which `apply_redactions` applied a Redact annotation (*measured*, `tests/redaction_incremental_save.rs`) | `writer/modify.rs — incremental_save`; `apply_redactions` | #213 (built) |
-| Glyph positions from the interpreter text extraction uses | The shared interpreter exists (`content/interpret.rs — interpret`, `ContentVisitor`, `Glyph` with its `quad`), and text extraction uses it (`text/mod.rs`); `redact.rs` does not | grep: `interpret(` has no caller in `annot/` | #207 (built), #209 |
+| Glyph positions from the interpreter text extraction uses | Holds: `TextErasure::of` runs `interpret` | `ErasedGlyphFinder` | #207, #209 (built) |
 | Nothing recoverable from the file | **Not held** for what the rules above leave in the new content. The replaced content itself stayed in the output at 88b2a08; since #39 it does not (*The replaced content*, below) | `tests/redaction_incremental_save.rs` | #39 (built) |
 | Structure tree `/Alt`, `/ActualText` | Out of ADR 0004's scope; not touched | — | #215 |
 | Drawing `OverlayText` | Out of ADR 0004's scope; `RedactInfo::overlay_text` is read and never used (`dead_code`) | `RedactInfo` | — |
 
-Measured 2026-10-30 at 88b2a08 with a scratch probe (`add_annotation` of a Redact, then `apply_redactions`, then `build`):
-- `q 1 0 0 1 300 300 cm BT … 0 0 Td (Secret) Tj ET Q` with the area at the painted spot `[290 290 400 320]`: the new page content still holds `Secret`. With the area at the untransformed origin `[−5 −5 20 20]`, it is removed. The CTM is not applied to text.
-- `14 TL … 50 100 Td (a) Tj T* T* T* T* T* (Secret) Tj` (the second string at y = 30): an area over y 25…35 leaves it; an area over y 38…42 removes it, because `T*` moves by a fixed 12 units.
-- `1 0 0 rg 100 100 50 50 re f` under an area `[90 90 160 160]`: the path is kept, and the cover is appended after it.
-- In every case the output bytes still held `Secret` in the old stream object, which #39 removes.
+Measured 2026-10-30 at 88b2a08 with a scratch probe: `1 0 0 rg 100 100 50 50 re f` under an area `[90 90 160 160]` keeps the path, and the cover is appended after it.
 
 ### What the filter does (`filter_content_ops`)
-- **Text position**: computed from `Tm` (its `e f` only), `Td`/`TD` (added) and `T*` (−12, "approximate leading"); `'` and `"` do not move it. Neither the CTM nor the font size enters it.
-- **Removal**: when a showing operator's start point is in an area (edges included, `point_in_rect`), the operators of the block already emitted are drained back to its `BT` and the rest up to `ET` are skipped.
+- **Two passes**: `TextErasure::of` runs the [Content interpreter](content-interpreter.md) over the page without entering forms and records the erased glyphs, the marked-content sections around them and the text objects left without a glyph; the second pass rewrites the operators from that.
 - **Images and forms**: the box is `[e, f, e + a, f + d]` from the most recent `cm`'s operands, not composed with earlier ones and ignoring `b` and `c`; there is no `q`/`Q` stack. The box is normalised (`Rect::normalized`) for a flipped image. `rects_overlap` needs an overlap with some area; touching edges do not count. The areas come normalised from `Rect::from_pdf_array` (#345; until then `point_in_rect` and `rects_overlap` each normalised their arguments by hand).
 - **Inline images** are filtered by the same rule as `Do` (maintainer decision, 2026-09-25, #29 check-it; the alternative offered was a comment on #39). Before #29 the rewrite destroyed every inline image on the page; once it preserved them, images inside the area stayed under the cover, so they were added (#29).
 - **Rewrite**: the kept operators go through `write_content`, so content outside the areas reads back unchanged, inline images and strings with unbalanced parentheses included (`test_redaction_keeps_content_outside_the_area_unchanged`, #29) — [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md). The cover is `q`, one `rg`/`g`/`k` and `re f` per area from `/IC` (black without one), `Q`, written as `Number` (#90).
 - **Page content** is read by its own `get_page_content`, which takes a stream or an array, each direct or through a reference, and ends each stream with `\n` — [Page content assembly](../invariant/page-content-assembly.md).
+
+### Which glyphs go (#209)
+- A glyph goes when its box (`Glyph::quad`) and an area overlap with some area. The box is compared as the quadrilateral it is, not by its bounding box, so slanted text beside an area stays (*measured*, `an_area_beside_slanted_text_but_inside_its_bounding_box_erases_nothing`). A box that only touches an edge stays.
+- **A box without area** (width 0, `Tz` 0, size 0, a singular matrix) goes on contact, edges included; a glyph of width 0 also goes when the glyph shown just before it goes (maintainer decision for width 0, 2026-12-22; the same contact rule for the other flat boxes is a technical choice). Combining marks are often width 0, and an overlap with some area would never erase them.
+- A box with a coordinate that is not finite goes, since its place cannot be told (*measured*, `a_glyph_whose_place_is_not_a_number_is_erased`).
+- *Measured* 2026-12-22 on the repository's PDFs that open and hold text (`testpdf.pdf` 27 of 392 pages, the others whole), one 60 × 14 pt area per page over its middle glyph: no kept glyph moved by more than 1.2e-13 pt, no glyph of positive width whose origin is inside the area was left, and none far from the area went.
+
+### What takes the place of an erased glyph (#209)
+- One `TJ` number for each run of erased glyphs, together with the kerning numbers beside it, moves the text by what they moved (`Glyph::displacement`, so `Tc`, `Tw` and `Tz` count). One number and not one per glyph, because the width of each glyph would narrow down which it was; the total width still stays in the file, which keeping the positions requires.
+- `'` becomes `T*` and a `TJ`, and `"` becomes `Tw`, `Tc`, `T*` and a `TJ`, so the line advance and the spacing outlive the glyphs.
+- **At font size 0** a `TJ` number moves nothing, while `Tc` and `Tw` do. The displacement is then written at size 1 between two `Tf` (*measured*, `text_at_size_zero_keeps_the_positions_its_spacing_gives`).
+- **A text object left without a glyph** loses `Td`, `Tm`, `T*` and its showing operators, which would only say where the text was and how wide; `BT` and `ET` go when nothing is left between them. Every other operator stays, since `Tf`, `Tc`, `Tw`, `Tz`, `TL`, `Ts`, `Tr`, `gs` and the leading `TD` sets outlive `ET` (*measured*, `state_set_in_an_emptied_text_object_reaches_the_next_one`).
+- **What the interpreter does not read of a showing operator is dropped, wherever it is on the page** (technical choice under ADR 0004's "when it cannot tell, erase"): surplus operands, a string where an array belongs, arrays and other objects inside a `TJ` array. Another reader may paint it, and nothing says where. The cost: text only another reader shows, such as `1 (text) Tj`, goes on a page redactions are applied to, also outside the areas.
+
+### Replacement text on marked content (#209)
+- Every `BMC`/`BDC` open at an erased glyph, at any level and whether opened inside or outside the text object, loses `/ActualText`, `/Alt` and `/E` and any operand past the property list. The three are what ISO 32000-1 §14.9.3–14.9.5 lets a property list say in place of the content (read raw 2026-12-22; they are defined for the `Span` tag, and the filter does not look at the tag). `/E` is a maintainer decision (2026-12-22), beyond #209's text.
+- **A named property list** is replaced by a copy without the three in this page's `/Resources`, written into the page as a direct dictionary; an inherited or shared `/Resources` is not changed (*measured*, `a_property_list_another_page_uses_stays_there`). The copy is made from the modifier's objects, not the source document's, so a change the caller made to `/Resources` before is kept (*measured*, `a_change_made_to_the_resources_before_redacting_is_kept`). Every name of the page that refers to the same object gets a copy, or the other name would keep the original reachable. Kept text under the same name loses its replacement text too.
+- The objects this replaces (the property list, an indirect value of the three, the page's `/Resources` and `/Properties` objects) are handed to the [Document modifier](document-modifier.md) with the old `/Contents`, and go unless something reachable still refers to them (*measured*, `a_named_property_list_around_an_erased_glyph_leaves_the_file`, `a_property_list_written_in_place_leaves_the_file`).
 
 ### The replaced content (#39)
 - After the page points at its new stream, `apply_redactions` hands the old `/Contents` value to `DocumentModifier::remove_replaced_content`; which objects go and when is the [Document modifier](document-modifier.md)'s (*Replaced page content*). The numbers handed over are those `/Contents` names, also through nested arrays and references to references and whatever the generation, not only those `get_page_content` reads: an entry it reads as no content (`4 1 R` for an object at generation 0, `[[4 0 R]]`) would otherwise leave its stream in the file while the Redact annotation goes (*measured*, `a_contents_entry_that_is_not_content_leaves_no_stream_behind`).
@@ -56,19 +69,22 @@ Measured 2026-10-30 at 88b2a08 with a scratch probe (`add_annotation` of a Redac
 - The variant is `RedactionsApplied`, not *Redacted…*: GLOSSARY's **Applied redaction** lists "redacted" under *Avoid*, and the flag records that `apply_redactions` ran, not that the page keeps the promise (#213).
 
 ### Inputs and bounds
-- The whole page content is decoded and parsed into memory (`stream::decode_stream`, `parse_content_stream`); its decoded size is bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161). The filter is one pass over the operators, testing each against every area: operators × areas (inferred).
+- The whole page content is decoded and parsed into memory (`stream::decode_stream`, `parse_content_stream`); its decoded size is bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161). Each glyph is tested against every area: glyphs × areas (inferred). *Measured* 2026-12-22 on 27 pages of `testpdf.pdf`, one area each, against e85d6fd in the same process (release, three runs, other work running on the machine): 43.7–53.5 ms per `apply_redactions` against 44.8–52.3 ms before #209, so no slower.
 - The page is found with `collect_pages`; an index past the last page is `AnnotationError`, not `PageOutOfRange` (decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule).
 
 ## Code
-- `justpdf-core/src/annot/redact.rs` — `apply_redactions`, `RedactInfo`, `filter_content_ops`, `operand_f64`, `point_in_rect`, `rects_overlap`, `resolve_entry`, `get_page_content`
+- `justpdf-core/src/annot/redact.rs` — `apply_redactions`, `RedactInfo`, `filter_content_ops`, `FilteredContent`, `TextErasure`, `ErasedGlyphFinder`, `ErasedShow`, `ErasedGlyph`, `rewrite_show`, `is_whole_show`, `ShowBuilder`, `without_section_replacement_text`, `resources_without_replacement_text`, `operand_f64`, `is_flat`, `quad_meets_rect`, `rects_overlap`, `resolve_entry`, `get_page_content`
 - `justpdf-core/tests/integration.rs` — `test_redaction_apply`, `test_redaction_keeps_content_outside_the_area_unchanged`
 - `justpdf-core/src/writer/modify.rs` — `DocumentModifier::mark_redactions_applied`, `DocumentModifier::remove_replaced_content`, `DocumentModifier::has_packed_objects`, `incremental_save`
 - `justpdf-core/tests/redaction_incremental_save.rs` — `incremental_save_refuses_a_modifier_that_applied_redactions`, `incremental_save_refuses_after_later_edits_too`, `incremental_save_accepts_a_page_without_redact_annotations`, `incremental_save_accepts_a_modifier_whose_redaction_could_not_decode_the_page`, `incremental_save_refuses_a_page_with_redact_annotations_and_no_content`, `build_writes_a_modifier_that_applied_redactions`, `save_writes_a_modifier_that_applied_redactions`, `append_only_with_redactions_applied_saves_only_by_an_opted_in_rewrite`, `build_writes_no_erased_content`, `build_writes_no_stream_of_a_contents_array`, `a_stream_another_page_shares_stays_until_redactions_are_applied_there`, `a_reference_from_an_abandoned_object_does_not_keep_an_erased_stream`, `redact_annotations_leave_a_page_without_content`, `a_redact_annotation_without_a_usable_rect_is_an_error_that_changes_nothing`, `an_indirect_rect_is_read`, `a_contents_entry_that_is_not_content_leaves_no_stream_behind`, `a_shared_stream_goes_when_its_other_page_is_deleted_later`, `packing_after_applying_redactions_keeps_a_stream_another_page_shares`, `applying_redactions_after_packing_is_an_error_that_changes_nothing`, `redactions_apply_to_a_source_that_has_object_streams`
+- `justpdf-core/tests/redaction_text.rs` — the text and marked-content rules, at `apply_redactions` → `build` → extraction and a search of every decoded stream
+- `justpdf-core/tests/common/redact.rs` — `document`, `stream`, `with_redactions_applied`, `assert_not_in_file`
 - `justpdf-core/tests/common/page.rs`, `justpdf-core/tests/common/bytes.rs` — `page_content` (shared with `tests/integration.rs`), `contains` (shared with `tests/integration.rs` and `tests/unicode_font.rs`)
 - `justpdf-core/src/annot/redact.rs` (tests) — `a_redact_rect_written_upper_right_first_still_erases_text`, `a_flipped_image_inside_the_redact_rect_is_removed`
 
 ## Reference behaviour
 - MuPDF `pdf_redact_page` (per-glyph filtering with full graphics state; options for images and line art), as ADR 0004 records it. ADR 0004 departs from it on partially covered line art: removed, not kept.
+- MuPDF `pdf-op-filter.c` (read raw at master, 2026-12-22): `segment_to_array` writes the gap as a `TJ` number divided by the font size, with no case for size 0; `filter_show_char` swaps the ends of the box for a negative advance, which the quadrilateral here needs no case for; `mcid_char_imp` deletes `/E` and `/T` of the structure element, not of the property list; `pdf_filter_ET` treats the clip as empty after a clipping text object that lost all its text.
 
 ## Cross-cutting invariants
 - [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md)
@@ -76,15 +92,26 @@ Measured 2026-10-30 at 88b2a08 with a scratch probe (`add_annotation` of a Redac
 
 ## Blast radius
 - [Content stream parsing](content-stream-parsing.md) — the filter relies on `parse_content_stream` and `write_content` round-tripping every operator it keeps; a lossy change there alters content outside the areas.
-- [Content interpreter](content-interpreter.md) — ADR 0004 requires redaction to take glyph boxes from it (#209); a change to its glyph box (`Glyph::quad`) or form entry changes what redaction will erase once it does.
-- [Text extraction](text-extraction.md) — ADR 0004's test property is that a glyph extraction reports inside an area is one redaction erases; the two must use the same positions. No test checks it today.
+- [Content interpreter](content-interpreter.md) — its glyph box (`Glyph::quad`) is the erase test and `Glyph::displacement` the gap left; a box made narrower there under-erases here, and a wrong displacement moves the kept text. `Show::of` says which operands of a showing operator are read; `rewrite_show` writes back only those.
+- [Text extraction](text-extraction.md) — ADR 0004's test property is that a glyph extraction reports inside an area is one redaction erases; the two use the same positions (`tests/redaction_text.rs`, which works its expected coordinates out by hand, since a wrong position in the interpreter would read the same on both sides).
 - [Document modifier](document-modifier.md) — the promise depends on `build` not writing the replaced content, which the modifier drops (#39); a change to what counts as reachable there, or a new output path that does not check again, changes what stays in the file.
 - [Incremental save](incremental-save.md) — appends to the original revision, which holds the erased content, so it refuses a modifier on which this applied a Redact annotation (#213); a change that moves or drops `mark_redactions_applied` reopens the leak, and a step that changes the modifier goes after the mark, or an `Err` between the two leaves an unmarked change. A full rewrite of a signed document (AppendOnly set) is refused unless the caller opts in ([ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md)), so the opt-in is the only way to save a signed document with redactions applied (*measured*, `append_only_with_redactions_applied_saves_only_by_an_opted_in_rewrite`).
 - [Annotations](annotations.md) — the Redact keys (`/Rect`, `/IC`, `/OverlayText`) that `AnnotationBuilder::redact` writes are the ones read here; ADR 0004 also makes every other annotation type an input (#212).
 - [Sanitize](sanitize.md) — ADR 0005 divides the work: what has a position is redaction's, the rest sanitize's; sanitize's unseen-content categories filter page content through the same interpreter, and both are to share the incremental-save refusal (#213 built it for redaction). Not built: #310, #321.
 
 ## Known holes / open
-- Every "Not built" row in the table above. Tracked: #209 text, #210 paths, #211 images, #214 Form XObjects, #212 other annotations and `/Thumb`, #215 structure tree.
+- Every "Not built" row in the table above. Tracked: #210 paths, #211 images, #214 Form XObjects, #212 other annotations and `/Thumb`, #215 structure tree.
+- **Text the interpreter places wrongly is under-erased** (maintainer decision, 2026-12-22, #209 check-it: record it, and fix the positions in their own issues rather than erase such text more widely here). The glyph boxes are not where the glyphs are painted, so text inside an area can stay, for some input where the block rule before #209 removed it:
+  - vertical writing, `Identity-V` (#313): five of six glyphs stayed, and none did before #209 (*measured* 2026-12-22, the painted positions read with PDFium);
+  - a predefined CMap given by name, such as `UniJIS-UCS2-H` (#306), whose codes are read as CIDs: two of six stayed, and none did before (*measured*, the same way);
+  - a Type3 font whose `/FontMatrix` is not 1/1000 (#312; inferred);
+  - a Standard-14 variant without `/Widths`, such as Helvetica-Bold (#292; *measured*, the same way);
+  - any other font without `/Widths`, such as Arial, where each glyph counts as 1000 wide, and a code outside `/FirstChar`–`/LastChar`, where `/MissingWidth` is not used ([Font loading](font-loading.md)): *measured*, the same way; no issue was found for either.
+- **Displacements the interpreter gets wrong move kept text**: the gap left for an erased vertical glyph is horizontal, and `Tw` is counted for a two-byte code 32 (#314), so kept text after one shifts in a reader that follows the standard (inferred).
+- Text that clips (`Tr` 4 to 7): once every glyph of the text object is erased nothing clips, so what was painted through the letters shows whole, also outside the area (inferred; ISO 32000-1 §9.3.6 and MuPDF's `pdf_filter_ET`). The block rule before #209 did the same.
+- At font size 0 with the font set by an ExtGState's `/Font` there is no name for `Tf`, so the displacement is lost and later text of the line shifts by the `Tc` and `Tw` of the erased glyphs (inferred, `ShowBuilder::settle`).
+- **Replacement text in an inherited or shared `/Resources` stays**: the page gets its own copy, but the `/Pages` node or the other page still refers to the original, so it is written even when no page's content uses it any more, also after redactions are applied to every page that inherits it (*measured* 2026-12-22, #209 check-it).
+- Marked content around an erased image, not a glyph, keeps its `/Alt` and `/ActualText` (inferred, `filter_content_ops`).
 - Reachability goes by object number, not generation, so a reachable reference to the erased stream's number at another generation, which reads as null, keeps the stream in the file (inferred, `collect_references`).
 - Applying redactions, then `pack_object_streams`, then deleting the page that shares the erased stream leaves the stream in the file: nothing is checked again once objects are packed (measured, 2026-12-22, #39).
 - A content stream whose `/Filter` is an indirect reference is read undecoded, so what it holds stays in the new content while the call returns `Ok` (measured, 2026-12-22, #39 check-it). `get_page_content` decodes through `PdfDocument::decode_stream`, which #443 is to fix. Tracked: #443

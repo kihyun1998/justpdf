@@ -437,6 +437,56 @@ impl Default for TextState {
     }
 }
 
+impl TextState {
+    pub(crate) fn tj_displacement(&self, adjustment: f64) -> f64 {
+        -adjustment / 1000.0 * self.font_size * self.horiz_scaling
+    }
+
+    pub(crate) fn tj_adjustment(&self, displacement: f64) -> Option<f64> {
+        let adjustment = -displacement * 1000.0 / (self.font_size * self.horiz_scaling);
+        adjustment.is_finite().then_some(adjustment)
+    }
+}
+
+pub(crate) struct Show<'a> {
+    pub(crate) word_spacing: Option<f64>,
+    pub(crate) char_spacing: Option<f64>,
+    pub(crate) next_line: bool,
+    pub(crate) items: &'a [Operand],
+    pub(crate) in_array: bool,
+}
+
+impl<'a> Show<'a> {
+    pub(crate) fn of(op: &'a ContentOp) -> Self {
+        let mut show = Self {
+            word_spacing: None,
+            char_spacing: None,
+            next_line: false,
+            items: &[],
+            in_array: false,
+        };
+        match (op.operator.as_slice(), op.operands.as_slice()) {
+            (b"Tj", [string, ..]) => show.items = std::slice::from_ref(string),
+            (b"TJ", [Operand::Array(items), ..]) => {
+                show.items = items;
+                show.in_array = true;
+            }
+            (b"'", operands) => {
+                show.next_line = true;
+                show.items = &operands[..operands.len().min(1)];
+            }
+            (b"\"", [aw, ac, string, ..]) => {
+                show.word_spacing = aw.as_f64();
+                show.char_spacing = ac.as_f64();
+                show.next_line = true;
+                show.items = std::slice::from_ref(string);
+            }
+            _ => {}
+        }
+        show
+    }
+}
+
 /// The part of the graphics state the interpreter tracks.
 #[derive(Debug, Clone)]
 pub(crate) struct GraphicsState {
@@ -462,13 +512,10 @@ impl GraphicsState {
 #[derive(Debug)]
 pub(crate) struct Glyph<'a> {
     /// Index of the showing operation in its content stream.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) op_index: usize,
     /// Index of the string within a `TJ` array; `None` for `Tj`, `'` and `"`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) tj_index: Option<usize>,
     /// The code's bytes within that string.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) byte_range: Range<usize>,
     /// The code's bytes.
     pub(crate) bytes: &'a [u8],
@@ -481,13 +528,13 @@ pub(crate) struct Glyph<'a> {
     pub(crate) font: Option<&'a ResolvedFont>,
     /// Glyph width in glyph space (1/1000 text space units).
     pub(crate) width: f64,
+    pub(crate) displacement: f64,
     /// Text rendering matrix at the glyph's origin (glyph space × Tfs, Th,
     /// Ts, then Tm and the CTM).
     pub(crate) trm: Matrix,
     /// The glyph box — advance width by the `/FontBBox` height (−0.25…1.0
     /// without one) — through `trm`: lower-left, lower-right, upper-right,
     /// upper-left.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) quad: [(f64, f64); 4],
     /// Inside optional content hidden under the default configuration: an
     /// `/OC` marked-content section, or a form whose `/OC` is hidden, at any
@@ -696,34 +743,21 @@ impl Interpreter {
             }
             b"T*" => self.next_line(),
 
-            b"Tj" => {
-                if let Some(s) = op.operands.first().and_then(|o| o.as_str()) {
-                    self.show_string(s, index, None, visitor);
+            b"Tj" | b"TJ" | b"'" | b"\"" => {
+                let show = Show::of(op);
+                if let Some(aw) = show.word_spacing {
+                    self.gs.text.word_spacing = aw;
                 }
-            }
-            b"TJ" => {
-                if let Some(arr) = op.operands.first().and_then(|o| o.as_array()) {
-                    self.show_tj_array(arr, index, visitor);
+                if let Some(ac) = show.char_spacing {
+                    self.gs.text.char_spacing = ac;
                 }
-            }
-            b"'" => {
-                self.next_line();
-                if let Some(s) = op.operands.first().and_then(|o| o.as_str()) {
-                    self.show_string(s, index, None, visitor);
-                }
-            }
-            b"\"" => {
-                if op.operands.len() >= 3 {
-                    if let Some(aw) = num(0) {
-                        self.gs.text.word_spacing = aw;
-                    }
-                    if let Some(ac) = num(1) {
-                        self.gs.text.char_spacing = ac;
-                    }
+                if show.next_line {
                     self.next_line();
-                    if let Some(s) = op.operands[2].as_str() {
-                        self.show_string(s, index, None, visitor);
-                    }
+                }
+                if show.in_array {
+                    self.show_tj_array(show.items, index, visitor);
+                } else if let Some(s) = show.items.first().and_then(|o| o.as_str()) {
+                    self.show_string(s, index, None, visitor);
                 }
             }
 
@@ -857,6 +891,14 @@ impl Interpreter {
                 trm.transform_point(0.0, hi),
             ];
 
+            // Glyph displacement (§9.4.4): word spacing applies to code 32.
+            let advance = (w0 / 1000.0 * tfs + tc) * th;
+            let displacement = if code == 32 {
+                advance + tw * th
+            } else {
+                advance
+            };
+
             visitor.glyph(
                 &Glyph {
                     op_index,
@@ -867,6 +909,7 @@ impl Interpreter {
                     cid,
                     font,
                     width: w0,
+                    displacement,
                     trm,
                     quad,
                     hidden: self.is_hidden(),
@@ -874,14 +917,7 @@ impl Interpreter {
                 &self.gs,
             );
 
-            // Glyph displacement (§9.4.4): word spacing applies to code 32.
-            let advance = (w0 / 1000.0 * tfs + tc) * th;
-            let total_advance = if code == 32 {
-                advance + tw * th
-            } else {
-                advance
-            };
-            self.tm = Matrix::translate(total_advance, 0.0).concat(&self.tm);
+            self.tm = Matrix::translate(displacement, 0.0).concat(&self.tm);
 
             i += byte_len;
         }
@@ -893,9 +929,6 @@ impl Interpreter {
         op_index: usize,
         visitor: &mut dyn ContentVisitor,
     ) {
-        let th = self.gs.text.horiz_scaling;
-        let tfs = self.gs.text.font_size;
-
         for (tj_index, item) in items.iter().enumerate() {
             let adjustment = match item {
                 Operand::String(s) => {
@@ -906,7 +939,7 @@ impl Interpreter {
                 Operand::Real(n) => *n,
                 _ => continue,
             };
-            let displacement = -adjustment / 1000.0 * tfs * th;
+            let displacement = self.gs.text.tj_displacement(adjustment);
             self.tm = Matrix::translate(displacement, 0.0).concat(&self.tm);
         }
     }
@@ -986,14 +1019,8 @@ impl ContentResources for MapResources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::content_op as op;
     use crate::font::{FontWidths, parse_font_descriptor};
-
-    fn op(operator: &str, operands: Vec<Operand>) -> ContentOp {
-        ContentOp {
-            operator: operator.as_bytes().to_vec(),
-            operands,
-        }
-    }
 
     fn int(n: i64) -> Operand {
         Operand::Integer(n)
@@ -1052,6 +1079,7 @@ mod tests {
         byte_range: Range<usize>,
         code: u32,
         cid: u32,
+        displacement: f64,
         quad: [(f64, f64); 4],
         trm_origin: (f64, f64),
         font_size: f64,
@@ -1081,6 +1109,7 @@ mod tests {
                 byte_range: g.byte_range.clone(),
                 code: g.code,
                 cid: g.cid,
+                displacement: g.displacement,
                 quad: g.quad,
                 trm_origin: g.trm.transform_point(0.0, 0.0),
                 font_size: state.text.font_size,
@@ -1209,6 +1238,37 @@ mod tests {
             [(0.0, 3.0), (3.0, 3.0), (3.0, 13.0), (0.0, 13.0)],
         );
         assert_point(rec.glyphs[1].quad[0], (5.0, 3.0));
+    }
+
+    #[test]
+    fn a_glyph_carries_its_displacement_in_text_space() {
+        let mut res = resources(&[("F1", font(500.0, None))]);
+        let ops = vec![
+            op("cm", vec![int(3), int(0), int(0), int(3), int(0), int(0)]),
+            op("BT", vec![]),
+            op("Tf", vec![name("F1"), int(10)]),
+            op("Tm", vec![int(2), int(0), int(0), int(2), int(0), int(0)]),
+            op("Tc", vec![int(2)]),
+            op("Tw", vec![int(3)]),
+            op("Tz", vec![int(50)]),
+            op("Tj", vec![string("A ")]),
+        ];
+        let rec = run(&ops, &mut res, InterpretOptions::default());
+        let displacements: Vec<f64> = rec.glyphs.iter().map(|g| g.displacement).collect();
+        assert_eq!(displacements, [(5.0 + 2.0) / 2.0, (5.0 + 2.0 + 3.0) / 2.0]);
+    }
+
+    #[test]
+    fn a_tj_adjustment_moves_by_the_displacement_it_was_made_from() {
+        let mut state = TextState {
+            font_size: 10.0,
+            horiz_scaling: 0.5,
+            ..TextState::default()
+        };
+        assert_eq!(state.tj_adjustment(3.5), Some(-700.0));
+        assert_eq!(state.tj_displacement(-700.0), 3.5);
+        state.font_size = 0.0;
+        assert_eq!(state.tj_adjustment(3.5), None);
     }
 
     #[test]

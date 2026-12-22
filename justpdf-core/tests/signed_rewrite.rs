@@ -1,5 +1,7 @@
 #[path = "common/pdf.rs"]
 mod pdf;
+#[path = "common/signer.rs"]
+mod signer;
 
 use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
@@ -8,7 +10,8 @@ use justpdf_core::sign::{SigningOptions, detect_signatures, sign_pdf};
 use justpdf_core::writer::{
     CompressOptions, DocumentModifier, analyze_pdf, compress_pdf, incremental_save, linearize_pdf,
 };
-use pdf::{CERT, KEY, pdf};
+use pdf::pdf;
+use signer::{CERT, KEY};
 
 fn common_objects() -> Vec<(u32, String)> {
     vec![

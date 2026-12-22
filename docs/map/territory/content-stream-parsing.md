@@ -21,7 +21,7 @@ From reading the source and the unit tests in `content/mod.rs`; nothing in a rec
 
 ## Code
 - `justpdf-core/src/content/mod.rs` — `parse_content_stream`, `parse_content_stream_arena`, `ContentParser`, `ContentParser::next_op`, `ContentParser::read_number`, `ContentParser::read_literal_string`, `ContentParser::read_name`, `ContentParser::read_array`, `ContentParser::read_inline_dict`, `ContentParser::read_inline_image`, `ArenaContentParser`
-- `justpdf-core/src/content/operator.rs` — `Operand`, `ContentOp`, `ContentOp::write_to`, `Operand::write_to`, `write_content`
+- `justpdf-core/src/content/operator.rs` — `Operand`, `ContentOp`, `ContentOp::write_to`, `Operand::write_to`, `content_op`, `write_content`
 
 ## Reference behaviour
 **None.** No comparison with MuPDF's lexer (`pdf-lex.c`) is recorded. Clauses to compare against: ISO 32000-2 §7.8.2 (content streams), §8.9.7 (inline images), Annex A (operator summary).

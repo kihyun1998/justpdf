@@ -5,12 +5,15 @@
 
 #[path = "common/pdf.rs"]
 mod pdf;
+#[path = "common/signer.rs"]
+mod signer;
 
 use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::object::{IndirectRef, PdfObject};
 use justpdf_core::sign::{SigningOptions, detect_signatures, sign_pdf, verify_signature};
-use pdf::{CERT, KEY, pdf};
+use pdf::pdf;
+use signer::{CERT, KEY};
 
 const ONE_PAGE: &[(u32, &str)] = &[
     (1, "<< /Type /Catalog /Pages 2 0 R >>"),

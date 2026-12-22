@@ -298,20 +298,21 @@ impl DocumentModifier {
             .retain(|(num, _)| reachable.contains(num));
     }
 
-    pub(crate) fn remove_replaced_content(&mut self, contents: &PdfObject) {
-        let mut replaced = HashSet::new();
+    pub(crate) fn remove_replaced_content(&mut self, replaced: &[PdfObject]) {
+        let mut numbers = HashSet::new();
         let objects = self.objects_by_number();
-        let mut pending = vec![contents];
+        let mut pending: Vec<&PdfObject> = replaced.iter().collect();
         while let Some(item) = pending.pop() {
             match item {
-                PdfObject::Reference(r) if replaced.insert(r.obj_num) => {
+                PdfObject::Reference(r) if numbers.insert(r.obj_num) => {
                     pending.extend(objects.get(&r.obj_num).copied());
                 }
                 PdfObject::Array(items) => pending.extend(items),
                 _ => {}
             }
         }
-        self.replaced_content.extend(replaced);
+        self.replaced_content.extend(numbers);
+        self.replaced_content.extend(&self.source_object_streams);
         self.drop_unreachable_replaced_content();
     }
 

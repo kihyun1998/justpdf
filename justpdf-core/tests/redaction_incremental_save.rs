@@ -4,19 +4,23 @@ mod bytes;
 mod page;
 #[path = "common/pdf.rs"]
 mod pdf;
+#[path = "common/redact.rs"]
+mod redact;
+#[path = "common/signer.rs"]
+mod signer;
 
 use bytes::contains;
 use justpdf_core::PdfDocument;
 use justpdf_core::annot::redact::apply_redactions;
 use justpdf_core::annot::{AnnotationType, get_annotations};
 use justpdf_core::error::JustPdfError;
-use justpdf_core::object::PdfObject;
 use justpdf_core::page::collect_pages;
 use justpdf_core::sign::{SigningOptions, sign_pdf};
 use justpdf_core::writer::object_stream::CompressedObjInfo;
 use justpdf_core::writer::{DocumentModifier, incremental_save, pack_object_streams};
 use page::page_content;
-use pdf::{CERT, KEY, pdf};
+use redact::{assert_not_in_file, stream, with_redactions_applied};
+use signer::{CERT, KEY};
 
 const CONTENT: &str = "BT /F1 12 Tf 72 100 Td (Secret) Tj ET";
 const REDACT_AND_NOTE: &str = "/Annots [6 0 R 7 0 R]";
@@ -34,23 +38,12 @@ fn page(contents: &str, filter: &str, content: &str, annots: &str) -> Vec<u8> {
     )
 }
 
-fn stream(filter: &str, content: &str) -> String {
-    format!(
-        "<< /Length {} {filter} >>\nstream\n{content}\nendstream",
-        content.len()
-    )
-}
-
 fn document(pages: &[&str], objects: &[(u32, String)]) -> Vec<u8> {
-    let kids: String = (0..pages.len())
-        .map(|i| format!("{} 0 R ", FIRST_PAGE + i as u32))
+    let pages: Vec<String> = pages
+        .iter()
+        .map(|entries| format!("/Resources << /Font << /F1 5 0 R >> >> {entries}"))
         .collect();
     let mut all = vec![
-        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
-        (
-            2,
-            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
-        ),
         (
             5,
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
@@ -64,41 +57,12 @@ fn document(pages: &[&str], objects: &[(u32, String)]) -> Vec<u8> {
             "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (note) >>".into(),
         ),
     ];
-    for (num, entries) in (FIRST_PAGE..).zip(pages) {
-        all.push((
-            num,
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
-                 /Resources << /Font << /F1 5 0 R >> >> {entries} >>"
-            ),
-        ));
-    }
     all.extend_from_slice(objects);
-    pdf(&all)
+    redact::document("", FIRST_PAGE, &pages, &all)
 }
 
 fn assert_nothing_erased_is_left(output: &[u8]) {
-    assert!(
-        !contains(output, b"Secret"),
-        "the raw output holds the text"
-    );
-    let doc = PdfDocument::from_bytes(output.to_vec()).unwrap();
-    for r in doc.object_refs() {
-        if let PdfObject::Stream { dict, data } = doc.resolve(&r).unwrap() {
-            let decoded = doc.decode_stream(&dict, &data).unwrap();
-            assert!(
-                !contains(&decoded, b"Secret"),
-                "object {r:?} holds the text"
-            );
-        }
-    }
-}
-
-fn with_redactions_applied(bytes: &[u8]) -> (PdfDocument, DocumentModifier) {
-    let doc = PdfDocument::from_bytes(bytes.to_vec()).unwrap();
-    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-    apply_redactions(&mut modifier, &doc, 0).unwrap();
-    (doc, modifier)
+    assert_not_in_file(output, b"Secret");
 }
 
 fn annotation_types(output: Vec<u8>) -> Vec<AnnotationType> {

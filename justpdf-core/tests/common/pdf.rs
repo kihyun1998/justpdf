@@ -1,6 +1,3 @@
-pub const KEY: &[u8] = include_bytes!("../fixtures/sign_test_key.der");
-pub const CERT: &[u8] = include_bytes!("../fixtures/sign_test_cert.der");
-
 pub fn pdf<S: AsRef<str>>(objects: &[(u32, S)]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();

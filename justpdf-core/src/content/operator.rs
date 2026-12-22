@@ -140,6 +140,13 @@ fn write_entries(buf: &mut Vec<u8>, entries: &[(Vec<u8>, Operand)]) {
     }
 }
 
+pub(crate) fn content_op(operator: impl AsRef<[u8]>, operands: Vec<Operand>) -> ContentOp {
+    ContentOp {
+        operator: operator.as_ref().to_vec(),
+        operands,
+    }
+}
+
 /// Write operations as a content stream, one per line.
 pub(crate) fn write_content(ops: &[ContentOp]) -> Vec<u8> {
     let mut buf = Vec::new();

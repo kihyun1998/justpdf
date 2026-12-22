@@ -53,7 +53,7 @@ Where a first slice would start, on existing symbols:
 - [Hidden content state](../invariant/hidden-content-state.md) — removing hidden optional content must keep the state changes inside it (designed, #321).
 
 ## Blast radius
-- [Redaction](redaction.md) — ADR 0005 draws the line between the two by position; both refuse incremental save through one mechanism (#213), and the unseen-content categories filter page content through the interpreter redaction will use (#209).
+- [Redaction](redaction.md) — ADR 0005 draws the line between the two by position; both refuse incremental save through one mechanism (#213), and the unseen-content categories filter page content through the interpreter redaction uses (#209).
 - [Content interpreter](content-interpreter.md) — glyph boxes, render mode and optional-content visibility for unseen content come from it; a change there changes what sanitize removes.
 - [Compress stripping](compress-stripping.md) — removes part of the same categories for file size, without the PDF/A exception (#58); the two must not disagree on what a category holds.
 - [Outlines](outlines.md), [Page labels](page-labels.md), [Embedded files](embedded-files.md), [Actions](actions.md), [Annotations](annotations.md) — each holds a category's data; the forms those modules read are the forms sanitize must find.

@@ -1,8 +1,8 @@
 pub(crate) mod interpret;
 mod operator;
 
-pub(crate) use operator::write_content;
 pub use operator::{ContentOp, Operand};
+pub(crate) use operator::{content_op, write_content};
 
 use crate::error::Result;
 use crate::tokenizer::reader::{is_pdf_delimiter, is_pdf_regular, is_pdf_whitespace};
@@ -1004,6 +1004,7 @@ fn hex_val(b: u8) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::content_op as op;
     use super::*;
 
     #[test]
@@ -1119,13 +1120,6 @@ mod tests {
         let ops = parse_content_stream(data).unwrap();
         let op_names: Vec<&[u8]> = ops.iter().map(|o| o.operator.as_slice()).collect();
         assert_eq!(op_names, vec![b"BMC".as_slice(), b"Tj", b"EMC"]);
-    }
-
-    fn op(operator: &[u8], operands: Vec<Operand>) -> ContentOp {
-        ContentOp {
-            operator: operator.to_vec(),
-            operands,
-        }
     }
 
     #[test]

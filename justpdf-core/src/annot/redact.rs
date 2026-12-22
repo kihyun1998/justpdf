@@ -1,6 +1,12 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+use std::ops::Range;
 
-use crate::content::{ContentOp, Operand, parse_content_stream, write_content};
+use crate::content::interpret::{
+    ContentResources, ContentVisitor, DocResources, Glyph, GraphicsState, InterpretOptions, Matrix,
+    Show, TextState, interpret,
+};
+use crate::content::{ContentOp, Operand, content_op, parse_content_stream, write_content};
 use crate::error::{JustPdfError, Result};
 use crate::object::{Number, PdfDict, PdfObject};
 use crate::page::{Rect, collect_pages};
@@ -14,11 +20,14 @@ use super::types::AnnotColor;
 ///
 /// This:
 /// 1. Finds all Redact annotations on the page
-/// 2. Removes text/image content that falls within redaction rects
+/// 2. Removes each glyph whose box overlaps a redaction rect, keeping the
+///    positions of the others, and `/ActualText`, `/Alt` and `/E` from the
+///    marked content around a removed glyph; removes images and forms that
+///    fall within redaction rects
 /// 3. Draws overlay rectangles (black by default, or IC color)
 /// 4. Removes the Redact annotations
-/// 5. Removes the objects of the page's old `/Contents` from `modifier`,
-///    except those still reachable from the catalog or the document info
+/// 5. Removes the objects of the page's old `/Contents`, and those of its
+///    `/Resources` it replaced, from `modifier`, except those still reachable from the catalog or the document info
 ///    dictionary, such as a stream another page shares. What is kept is
 ///    checked again when `modifier` is written or packed, and removed if it
 ///    is no longer reachable
@@ -140,10 +149,16 @@ pub fn apply_redactions(
     let ops = parse_content_stream(&content).map_err(|e| JustPdfError::AnnotationError {
         detail: format!("failed to parse content stream: {e}"),
     })?;
+    let mut resources = DocResources::page(doc, page.resources_ref.as_ref());
+    let filtered = filter_content_ops(&ops, &redact_rects, &mut resources);
+    let new_resources = resources_without_replacement_text(
+        modifier,
+        page.resources_ref.as_ref(),
+        &filtered.property_list_names,
+    );
     modifier.mark_redactions_applied();
 
-    let filtered_ops = filter_content_ops(&ops, &redact_rects);
-    let mut new_content = write_content(&filtered_ops);
+    let mut new_content = write_content(&filtered.ops);
 
     // Add overlay rectangles
     let mut overlay = String::from("q\n");
@@ -189,6 +204,12 @@ pub fn apply_redactions(
     let mut updated_page = page_dict.clone();
     updated_page.insert(b"Contents".to_vec(), PdfObject::Reference(content_ref));
 
+    let mut replaced: Vec<PdfObject> = page_dict.get(b"Contents").cloned().into_iter().collect();
+    if let Some(resources) = new_resources {
+        updated_page.insert(b"Resources".to_vec(), PdfObject::Dict(resources.dict));
+        replaced.extend(resources.replaced);
+    }
+
     // Update annotations (remove redact annots)
     if remaining_annots.is_empty() {
         updated_page.remove(b"Annots");
@@ -197,9 +218,7 @@ pub fn apply_redactions(
     }
 
     modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
-    if let Some(contents) = page_dict.get(b"Contents") {
-        modifier.remove_replaced_content(contents);
-    }
+    modifier.remove_replaced_content(&replaced);
 
     Ok(())
 }
@@ -211,39 +230,52 @@ struct RedactInfo {
     overlay_text: Option<String>,
 }
 
-/// Filter content stream ops, removing text, `Do` and inline images that fall
-/// within redaction rects.
-fn filter_content_ops(ops: &[ContentOp], redact_rects: &[RedactInfo]) -> Vec<ContentOp> {
-    let mut result = Vec::new();
-    let mut in_text = false;
-    // Track text position via Tm, Td, TD, T* operators
-    let mut text_x: f64 = 0.0;
-    let mut text_y: f64 = 0.0;
-    let mut text_matrix_set = false;
+struct FilteredContent {
+    ops: Vec<ContentOp>,
+    property_list_names: BTreeSet<Vec<u8>>,
+}
+
+/// Filter content stream ops, removing glyphs, `Do` and inline images that
+/// fall within redaction rects.
+fn filter_content_ops(
+    ops: &[ContentOp],
+    redact_rects: &[RedactInfo],
+    resources: &mut dyn ContentResources,
+) -> FilteredContent {
+    let erasure = TextErasure::of(ops, redact_rects, resources);
+    let mut result: Vec<ContentOp> = Vec::new();
+    let mut property_list_names = BTreeSet::new();
+    let mut emptied_bt: Option<usize> = None;
     // Track CTM for image positioning
     let mut ctm_e: f64 = 0.0;
     let mut ctm_f: f64 = 0.0;
     let mut ctm_a: f64 = 1.0;
     let mut ctm_d: f64 = 1.0;
-    let mut skip_text_block = false;
 
-    for op in ops {
-        let op_name = op.operator.as_slice();
-
-        match op_name {
+    for (index, op) in ops.iter().enumerate() {
+        match op.operator.as_slice() {
             b"BT" => {
-                in_text = true;
-                text_x = 0.0;
-                text_y = 0.0;
-                text_matrix_set = false;
-                skip_text_block = false;
+                let emptied = erasure.emptied_text_objects.contains(&index);
+                emptied_bt = emptied.then_some(result.len());
             }
             b"ET" => {
-                if !skip_text_block {
-                    result.push(op.clone());
+                if emptied_bt.take().is_some_and(|bt| bt + 1 == result.len()) {
+                    result.pop();
+                    continue;
                 }
-                in_text = false;
-                skip_text_block = false;
+            }
+            b"Td" | b"Tm" | b"T*" if emptied_bt.is_some() => continue,
+            b"Tj" | b"TJ" | b"'" | b"\"" => {
+                let erased = erasure.shows.get(&index);
+                result.extend(rewrite_show(op, erased, emptied_bt.is_some()));
+                continue;
+            }
+            b"BMC" | b"BDC" if erasure.sections.contains(&index) => {
+                let section = without_section_replacement_text(op);
+                if let Some(Operand::Name(name)) = section.operands.get(1) {
+                    property_list_names.insert(name.clone());
+                }
+                result.push(section);
                 continue;
             }
             b"cm" => {
@@ -255,78 +287,337 @@ fn filter_content_ops(ops: &[ContentOp], redact_rects: &[RedactInfo]) -> Vec<Con
                     ctm_f = operand_f64(&op.operands[5]);
                 }
             }
-            b"Tm" if in_text => {
-                // Text matrix: a b c d e f
-                if op.operands.len() >= 6 {
-                    text_x = operand_f64(&op.operands[4]);
-                    text_y = operand_f64(&op.operands[5]);
-                    text_matrix_set = true;
+            // Check image Do operations and inline images
+            b"Do" | b"BI" => {
+                let img_rect = Rect {
+                    llx: ctm_e,
+                    lly: ctm_f,
+                    urx: ctm_e + ctm_a,
+                    ury: ctm_f + ctm_d,
                 }
-            }
-            b"Td" | b"TD" if in_text => {
-                if op.operands.len() >= 2 {
-                    text_x += operand_f64(&op.operands[0]);
-                    text_y += operand_f64(&op.operands[1]);
-                    text_matrix_set = true;
-                }
-            }
-            b"T*" if in_text => {
-                // Move to next line (approximate: decrease y by leading)
-                text_y -= 12.0; // approximate leading
-                text_matrix_set = true;
-            }
-            _ => {}
-        }
-
-        if in_text {
-            let is_text_showing = matches!(op_name, b"Tj" | b"TJ" | b"'" | b"\"");
-
-            if is_text_showing && text_matrix_set {
+                .normalized();
                 let in_redact = redact_rects
                     .iter()
-                    .any(|info| point_in_rect(text_x, text_y, &info.rect));
+                    .any(|info| rects_overlap(&img_rect, &info.rect));
                 if in_redact {
-                    // Skip this entire text block
-                    skip_text_block = true;
-                    // Remove previously added BT and text positioning ops
-                    // by draining back to the last BT
-                    while let Some(last) = result.last() {
-                        if last.operator == b"BT" {
-                            result.pop();
-                            break;
-                        }
-                        result.pop();
-                    }
-                    continue;
+                    continue; // Skip this image
                 }
             }
-
-            if skip_text_block {
-                continue;
-            }
-        }
-
-        // Check image Do operations and inline images
-        if op_name == b"Do" || op_name == b"BI" {
-            let img_rect = Rect {
-                llx: ctm_e,
-                lly: ctm_f,
-                urx: ctm_e + ctm_a,
-                ury: ctm_f + ctm_d,
-            }
-            .normalized();
-            let in_redact = redact_rects
-                .iter()
-                .any(|info| rects_overlap(&img_rect, &info.rect));
-            if in_redact {
-                continue; // Skip this image
-            }
+            _ => {}
         }
 
         result.push(op.clone());
     }
 
-    result
+    FilteredContent {
+        ops: result,
+        property_list_names,
+    }
+}
+
+struct ErasedGlyph {
+    tj_index: Option<usize>,
+    bytes: Range<usize>,
+    displacement: f64,
+}
+
+struct ErasedShow {
+    glyphs: Vec<ErasedGlyph>,
+    state: TextState,
+}
+
+struct TextErasure {
+    shows: HashMap<usize, ErasedShow>,
+    sections: HashSet<usize>,
+    emptied_text_objects: HashSet<usize>,
+}
+
+impl TextErasure {
+    fn of(
+        ops: &[ContentOp],
+        redact_rects: &[RedactInfo],
+        resources: &mut dyn ContentResources,
+    ) -> Self {
+        let mut finder = ErasedGlyphFinder {
+            redact_rects,
+            shows: HashMap::new(),
+            sections: HashSet::new(),
+            open_sections: Vec::new(),
+            text_object: None,
+            text_objects_with_erased_glyphs: HashSet::new(),
+            text_objects_with_kept_glyphs: HashSet::new(),
+            previous_erased: false,
+        };
+        interpret(
+            ops,
+            resources,
+            Matrix::identity(),
+            InterpretOptions::default(),
+            &mut finder,
+        );
+        Self {
+            shows: finder.shows,
+            sections: finder.sections,
+            emptied_text_objects: &finder.text_objects_with_erased_glyphs
+                - &finder.text_objects_with_kept_glyphs,
+        }
+    }
+}
+
+struct ErasedGlyphFinder<'a> {
+    redact_rects: &'a [RedactInfo],
+    shows: HashMap<usize, ErasedShow>,
+    sections: HashSet<usize>,
+    open_sections: Vec<usize>,
+    text_object: Option<usize>,
+    text_objects_with_erased_glyphs: HashSet<usize>,
+    text_objects_with_kept_glyphs: HashSet<usize>,
+    previous_erased: bool,
+}
+
+impl ContentVisitor for ErasedGlyphFinder<'_> {
+    fn op(&mut self, index: usize, op: &ContentOp, _state: &GraphicsState) {
+        match op.operator.as_slice() {
+            b"BT" => self.text_object = Some(index),
+            b"ET" => self.text_object = None,
+            b"BMC" | b"BDC" => self.open_sections.push(index),
+            b"EMC" => {
+                self.open_sections.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn glyph(&mut self, glyph: &Glyph<'_>, state: &GraphicsState) {
+        let erased = (glyph.width == 0.0 && self.previous_erased)
+            || self
+                .redact_rects
+                .iter()
+                .any(|info| quad_meets_rect(&glyph.quad, &info.rect));
+        self.previous_erased = erased;
+        if !erased {
+            self.text_objects_with_kept_glyphs.extend(self.text_object);
+            return;
+        }
+        self.text_objects_with_erased_glyphs
+            .extend(self.text_object);
+        for &section in self.open_sections.iter().rev() {
+            if !self.sections.insert(section) {
+                break;
+            }
+        }
+        self.shows
+            .entry(glyph.op_index)
+            .or_insert_with(|| ErasedShow {
+                glyphs: Vec::new(),
+                state: state.text.clone(),
+            })
+            .glyphs
+            .push(ErasedGlyph {
+                tj_index: glyph.tj_index,
+                bytes: glyph.byte_range.clone(),
+                displacement: glyph.displacement,
+            });
+    }
+}
+
+fn is_whole_show(op: &ContentOp) -> bool {
+    match (op.operator.as_slice(), op.operands.as_slice()) {
+        (b"Tj" | b"'", [Operand::String(_)]) => true,
+        (b"\"", [aw, ac, Operand::String(_)]) => aw.as_f64().is_some() && ac.as_f64().is_some(),
+        (b"TJ", [Operand::Array(items)]) => items
+            .iter()
+            .all(|item| item.as_str().is_some() || item.as_f64().is_some()),
+        _ => false,
+    }
+}
+
+fn rewrite_show(op: &ContentOp, erased: Option<&ErasedShow>, emptied: bool) -> Vec<ContentOp> {
+    if erased.is_none() && !emptied && is_whole_show(op) {
+        return vec![op.clone()];
+    }
+
+    let shown = Show::of(op);
+    let mut ops = Vec::new();
+    for (operator, spacing) in [("Tw", shown.word_spacing), ("Tc", shown.char_spacing)] {
+        ops.extend(spacing.map(|value| content_op(operator, vec![Operand::Real(value)])));
+    }
+    if emptied {
+        return ops;
+    }
+    if shown.next_line {
+        ops.push(content_op("T*", Vec::new()));
+    }
+
+    let mut show = ShowBuilder {
+        ops,
+        items: Vec::new(),
+        pending: None,
+    };
+    let mut glyphs = erased
+        .into_iter()
+        .flat_map(|show| show.glyphs.iter().map(move |glyph| (glyph, &show.state)))
+        .peekable();
+    for (index, item) in shown.items.iter().enumerate() {
+        let tj_index = shown.in_array.then_some(index);
+        match item {
+            Operand::String(string) => {
+                let mut kept_from = 0;
+                while let Some((glyph, state)) =
+                    glyphs.next_if(|(glyph, _)| glyph.tj_index == tj_index)
+                {
+                    show.text(&string[kept_from..glyph.bytes.start]);
+                    show.erase(glyph.displacement, state);
+                    kept_from = glyph.bytes.end;
+                }
+                show.text(&string[kept_from..]);
+            }
+            Operand::Integer(_) | Operand::Real(_) if shown.in_array => show.adjust(item),
+            _ => {}
+        }
+    }
+    show.finish()
+}
+
+struct ShowBuilder<'a> {
+    ops: Vec<ContentOp>,
+    items: Vec<Operand>,
+    pending: Option<(f64, &'a TextState)>,
+}
+
+impl<'a> ShowBuilder<'a> {
+    fn text(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.settle();
+            self.items.push(Operand::String(bytes.to_vec()));
+        }
+    }
+
+    fn adjust(&mut self, number: &Operand) {
+        match &mut self.pending {
+            Some((total, state)) => *total += state.tj_displacement(operand_f64(number)),
+            None => self.items.push(number.clone()),
+        }
+    }
+
+    fn erase(&mut self, displacement: f64, state: &'a TextState) {
+        let mut total = self.pending.take().map_or(0.0, |(total, _)| total) + displacement;
+        while let Some(number) = self.items.pop_if(|item| item.as_f64().is_some()) {
+            total += state.tj_displacement(operand_f64(&number));
+        }
+        self.pending = Some((total, state));
+    }
+
+    fn settle(&mut self) {
+        let Some((displacement, state)) = self.pending.take() else {
+            return;
+        };
+        if displacement == 0.0 {
+            return;
+        }
+        if let Some(adjustment) = state.tj_adjustment(displacement) {
+            self.items.push(Operand::Real(adjustment));
+            return;
+        }
+        let sized = TextState {
+            font_size: 1.0,
+            ..state.clone()
+        };
+        if let Some(adjustment) = sized.tj_adjustment(displacement)
+            && !state.font_name.is_empty()
+        {
+            self.flush();
+            let set_size = |size| {
+                let font = Operand::Name(state.font_name.clone());
+                content_op(b"Tf", vec![font, Operand::Real(size)])
+            };
+            self.ops.extend([
+                set_size(sized.font_size),
+                content_op(b"TJ", vec![Operand::Array(vec![Operand::Real(adjustment)])]),
+                set_size(state.font_size),
+            ]);
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.items.is_empty() {
+            let items = std::mem::take(&mut self.items);
+            self.ops
+                .push(content_op(b"TJ", vec![Operand::Array(items)]));
+        }
+    }
+
+    fn finish(mut self) -> Vec<ContentOp> {
+        self.settle();
+        self.flush();
+        self.ops
+    }
+}
+
+const REPLACEMENT_TEXT: [&[u8]; 3] = [b"ActualText", b"Alt", b"E"];
+
+fn without_section_replacement_text(op: &ContentOp) -> ContentOp {
+    let mut section = op.clone();
+    section.operands.truncate(2);
+    for operand in &mut section.operands {
+        if let Operand::Dict(entries) = operand {
+            entries.retain(|(key, _)| !REPLACEMENT_TEXT.contains(&key.as_slice()));
+        }
+    }
+    section
+}
+
+struct NewResources {
+    dict: PdfDict,
+    replaced: Vec<PdfObject>,
+}
+
+fn resources_without_replacement_text(
+    modifier: &DocumentModifier,
+    resources: Option<&PdfObject>,
+    names: &BTreeSet<Vec<u8>>,
+) -> Option<NewResources> {
+    if names.is_empty() {
+        return None;
+    }
+    let current_dict = |entry: &PdfObject| match entry {
+        PdfObject::Reference(r) => modifier.find_object_pub(r.obj_num)?.as_dict().cloned(),
+        direct => direct.as_dict().cloned(),
+    };
+    let mut dict = current_dict(resources?)?;
+    let properties_entry = dict.get(b"Properties")?.clone();
+    let mut properties = current_dict(&properties_entry)?;
+
+    let named: Vec<&PdfObject> = names.iter().filter_map(|n| properties.get(n)).collect();
+    let affected: Vec<(Vec<u8>, PdfObject)> = properties
+        .iter()
+        .filter(|(name, entry)| {
+            names.contains(*name) || (entry.is_reference() && named.contains(entry))
+        })
+        .map(|(name, entry)| (name.clone(), entry.clone()))
+        .collect();
+    let mut replaced = Vec::new();
+    for (name, entry) in affected {
+        let Some(mut list) = current_dict(&entry) else {
+            continue;
+        };
+        let removed: Vec<PdfObject> = REPLACEMENT_TEXT
+            .iter()
+            .filter_map(|key| list.remove(key))
+            .collect();
+        if !removed.is_empty() {
+            replaced.push(entry);
+            replaced.extend(removed);
+            properties.insert(name, PdfObject::Dict(list));
+        }
+    }
+    if replaced.is_empty() {
+        return None;
+    }
+    replaced.extend(resources.cloned());
+    replaced.push(properties_entry);
+    dict.insert(b"Properties".to_vec(), PdfObject::Dict(properties));
+    Some(NewResources { dict, replaced })
 }
 
 fn operand_f64(op: &Operand) -> f64 {
@@ -337,9 +628,50 @@ fn operand_f64(op: &Operand) -> f64 {
     }
 }
 
-/// Whether (`x`, `y`) is in the normalised `rect`, edges included.
-fn point_in_rect(x: f64, y: f64, rect: &Rect) -> bool {
-    x >= rect.llx && x <= rect.urx && y >= rect.lly && y <= rect.ury
+type Point = (f64, f64);
+
+fn is_flat(quad: &[Point; 4]) -> bool {
+    let [origin, right, _, left] = *quad;
+    let (across, up) = (edge(origin, right), edge(origin, left));
+    let area = (across.0 * up.1 - across.1 * up.0).abs();
+    area <= 1e-9 * across.0.hypot(across.1) * up.0.hypot(up.1)
+}
+
+fn quad_meets_rect(quad: &[Point; 4], rect: &Rect) -> bool {
+    let [origin, right, _, left] = *quad;
+    let corners = [
+        (rect.llx, rect.lly),
+        (rect.urx, rect.lly),
+        (rect.urx, rect.ury),
+        (rect.llx, rect.ury),
+    ];
+    let edges = [
+        (1.0, 0.0),
+        (0.0, 1.0),
+        edge(origin, right),
+        edge(origin, left),
+    ];
+    let is_apart = |(x, y): Point| {
+        let normal = (-y, x);
+        let (Some(a), Some(b)) = (span(quad, normal), span(&corners, normal)) else {
+            return false;
+        };
+        a.1 < b.0 || b.1 < a.0 || ((a.1 == b.0 || b.1 == a.0) && !is_flat(quad))
+    };
+    !edges.into_iter().any(is_apart)
+}
+
+fn edge(from: Point, to: Point) -> Point {
+    (to.0 - from.0, to.1 - from.1)
+}
+
+fn span(points: &[Point; 4], axis: Point) -> Option<(f64, f64)> {
+    let along = points.map(|(x, y)| x * axis.0 + y * axis.1);
+    along.iter().all(|v| v.is_finite()).then(|| {
+        let min = along.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (min, max)
+    })
 }
 
 /// Whether the normalised rectangles `a` and `b` overlap with some area.
@@ -373,7 +705,8 @@ fn get_page_content(doc: &PdfDocument, page_dict: &PdfDict) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::Operand;
+    use crate::content::content_op as op;
+    use crate::content::interpret::MapResources;
 
     fn redact_at(corners: [i64; 4]) -> Vec<RedactInfo> {
         let rect = Rect::from_pdf_array(&corners.map(PdfObject::Integer)).unwrap();
@@ -384,11 +717,8 @@ mod tests {
         }]
     }
 
-    fn op(operator: &str, operands: Vec<Operand>) -> ContentOp {
-        ContentOp {
-            operator: operator.as_bytes().to_vec(),
-            operands,
-        }
+    fn filtered(ops: &[ContentOp], redact_rects: &[RedactInfo]) -> Vec<ContentOp> {
+        filter_content_ops(ops, redact_rects, &mut MapResources::default()).ops
     }
 
     #[test]
@@ -399,8 +729,22 @@ mod tests {
             op("Tj", vec![Operand::String(b"Secret".to_vec())]),
             op("ET", vec![]),
         ];
-        let filtered = filter_content_ops(&ops, &redact_at([300, 720, 100, 700]));
+        let filtered = filtered(&ops, &redact_at([300, 720, 100, 700]));
         assert!(filtered.iter().all(|op| op.operator != b"Tj"));
+    }
+
+    #[test]
+    fn text_after_the_end_of_an_emptied_text_object_stays() {
+        let ops = vec![
+            op("BT", vec![]),
+            op("Td", vec![Operand::Real(150.0), Operand::Real(710.0)]),
+            op("Tj", vec![Operand::String(b"Secret".to_vec())]),
+            op("ET", vec![]),
+            op("Td", vec![Operand::Integer(0), Operand::Integer(-300)]),
+            op("Tj", vec![Operand::String(b"kept".to_vec())]),
+        ];
+        let filtered = filtered(&ops, &redact_at([100, 700, 300, 720]));
+        assert_eq!(filtered, ops[4..]);
     }
 
     #[test]
@@ -417,22 +761,8 @@ mod tests {
             op("Do", vec![Operand::Name(b"Im1".to_vec())]),
             op("Q", vec![]),
         ];
-        let filtered = filter_content_ops(&ops, &redact_at([100, 700, 300, 720]));
+        let filtered = filtered(&ops, &redact_at([100, 700, 300, 720]));
         assert!(filtered.iter().all(|op| op.operator != b"Do"));
-    }
-
-    #[test]
-    fn test_point_in_rect() {
-        let rect = Rect {
-            llx: 100.0,
-            lly: 200.0,
-            urx: 300.0,
-            ury: 220.0,
-        };
-        assert!(point_in_rect(150.0, 210.0, &rect));
-        assert!(point_in_rect(100.0, 200.0, &rect)); // edge
-        assert!(!point_in_rect(50.0, 210.0, &rect));
-        assert!(!point_in_rect(150.0, 250.0, &rect));
     }
 
     #[test]
@@ -492,7 +822,7 @@ mod tests {
             overlay_text: None,
         }];
 
-        let filtered = filter_content_ops(&ops, &redact);
+        let filtered = filtered(&ops, &redact);
         // BT/Td/Tj/ET should all be removed
         assert!(
             filtered.iter().all(|op| op.operator != b"Tj"),
@@ -536,7 +866,7 @@ mod tests {
             overlay_text: None,
         }];
 
-        let filtered = filter_content_ops(&ops, &redact);
+        let filtered = filtered(&ops, &redact);
         assert_eq!(filtered.len(), 4); // All ops kept
     }
 
@@ -579,7 +909,7 @@ mod tests {
             overlay_text: None,
         }];
 
-        let filtered = filter_content_ops(&ops, &redact);
+        let filtered = filtered(&ops, &redact);
         let kept: Vec<_> = filtered.iter().filter(|op| op.operator == b"BI").collect();
         assert_eq!(kept, vec![&ops[6]]);
         assert_eq!(filtered.len(), ops.len() - 1);
@@ -624,7 +954,7 @@ mod tests {
             overlay_text: None,
         }];
 
-        let filtered = filter_content_ops(&ops, &redact);
+        let filtered = filtered(&ops, &redact);
         // Do should be removed
         assert!(
             filtered.iter().all(|op| op.operator != b"Do"),

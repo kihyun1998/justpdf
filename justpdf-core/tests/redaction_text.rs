@@ -1,0 +1,501 @@
+#[path = "common/bytes.rs"]
+mod bytes;
+#[path = "common/page.rs"]
+mod page;
+#[path = "common/pdf.rs"]
+mod pdf;
+#[path = "common/redact.rs"]
+mod redact;
+
+use bytes::contains;
+use justpdf_core::PdfDocument;
+use justpdf_core::annot::redact::apply_redactions;
+use justpdf_core::object::{PdfDict, PdfObject};
+use justpdf_core::page::collect_pages;
+use justpdf_core::text::extract_page_text;
+use justpdf_core::writer::DocumentModifier;
+use page::page_content;
+use redact::{assert_not_in_file, document, stream, with_redactions_applied};
+
+type Shown = Vec<(String, f64, f64)>;
+
+const FONTS: &str = "/Font << /F1 5 0 R /F2 7 0 R >>";
+
+const ZERO_WIDTH: u8 = b'z';
+
+fn objects(content: &str, area: [f64; 4]) -> Vec<(u32, String)> {
+    let widths: String = (0..=255)
+        .map(|code| if code == ZERO_WIDTH { "0 " } else { "500 " })
+        .collect();
+    vec![
+        (4, stream("", content)),
+        (
+            5,
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Test /Encoding /WinAnsiEncoding \
+                 /FirstChar 0 /LastChar 255 /Widths [{widths}] >>"
+            ),
+        ),
+        (
+            6,
+            format!("<< /Type /Annot /Subtype /Redact /Rect {area:?} >>").replace(',', " "),
+        ),
+        (
+            7,
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H \
+             /DescendantFonts [8 0 R] >>"
+                .into(),
+        ),
+        (
+            8,
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /DW 500 /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .into(),
+        ),
+    ]
+}
+
+fn source(content: &str, area: [f64; 4]) -> Vec<u8> {
+    let page = format!("/Contents 4 0 R /Annots [6 0 R] /Resources << {FONTS} >>");
+    document("", 20, &[page], &objects(content, area))
+}
+
+fn redacted(content: &str, area: [f64; 4]) -> Vec<u8> {
+    let (_, modifier) = with_redactions_applied(&source(content, area));
+    modifier.build().unwrap()
+}
+
+fn shown(output: &[u8]) -> Shown {
+    let doc = PdfDocument::from_bytes(output.to_vec()).unwrap();
+    let page = collect_pages(&doc).unwrap().remove(0);
+    extract_page_text(&doc, &page)
+        .unwrap()
+        .chars
+        .into_iter()
+        .map(|c| (c.unicode, c.x, c.y))
+        .collect()
+}
+
+fn run(text: &str, start: (f64, f64), step: (f64, f64)) -> Shown {
+    text.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            let i = i as f64;
+            (c.to_string(), start.0 + i * step.0, start.1 + i * step.1)
+        })
+        .collect()
+}
+
+fn assert_shown(output: &[u8], expected: &[Shown]) {
+    let actual = shown(output);
+    let expected = expected.concat();
+    let matches = actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(&expected)
+            .all(|(a, e)| a.0 == e.0 && (a.1 - e.1).abs() < 1e-6 && (a.2 - e.2).abs() < 1e-6);
+    assert!(matches, "shown {actual:?}\nexpected {expected:?}");
+}
+
+#[test]
+fn only_the_glyphs_in_the_area_go_and_the_rest_keep_their_positions() {
+    let output = redacted(
+        "BT /F1 10 Tf 20 100 Td (Name: SECRET end) Tj ET",
+        [51.0, 95.0, 79.0, 105.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    assert_shown(
+        &output,
+        &[
+            run("Name: ", (20.0, 100.0), (5.0, 0.0)),
+            run(" end", (80.0, 100.0), (5.0, 0.0)),
+        ],
+    );
+}
+
+#[test]
+fn text_moved_by_a_rotated_cm_and_a_scaled_tm_is_erased_where_it_is_drawn() {
+    let output = redacted(
+        "0 1 -1 0 150 20 cm BT /F1 1 Tf 10 0 0 10 0 0 Tm (Name: SECRET end) Tj ET",
+        [145.0, 51.0, 151.0, 79.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    assert_shown(
+        &output,
+        &[
+            run("Name: ", (150.0, 20.0), (0.0, 5.0)),
+            run(" end", (150.0, 80.0), (0.0, 5.0)),
+        ],
+    );
+}
+
+#[test]
+fn an_area_beside_slanted_text_but_inside_its_bounding_box_erases_nothing() {
+    let content = "1 1 -1 1 100 50 cm BT /F1 10 Tf (a) Tj ET";
+    let beside = redacted(content, [90.0, 48.0, 92.0, 50.0]);
+    assert_shown(&beside, &[run("a", (100.0, 50.0), (0.0, 0.0))]);
+    let inside = redacted(content, [96.0, 55.0, 98.0, 57.0]);
+    assert_shown(&inside, &[]);
+}
+
+fn kerned_text_without_its_middle() -> Vec<u8> {
+    redacted(
+        "BT /F1 10 Tf 20 100 Td [(AB) -200 (SEC) 100 (CD)] TJ ET",
+        [33.0, 95.0, 45.0, 105.0],
+    )
+}
+
+#[test]
+fn glyphs_around_erased_ones_in_a_tj_array_keep_their_positions() {
+    assert_shown(
+        &kerned_text_without_its_middle(),
+        &[
+            run("AB", (20.0, 100.0), (5.0, 0.0)),
+            run("CD", (46.0, 100.0), (5.0, 0.0)),
+        ],
+    );
+}
+
+#[test]
+fn one_number_stands_for_neighbouring_erased_glyphs_and_kerning() {
+    let doc = PdfDocument::from_bytes(kerned_text_without_its_middle()).unwrap();
+    let content = page_content(&doc, 0);
+    assert!(contains(&content, b"[(AB) -1600.0 (CD)] TJ"));
+}
+
+#[test]
+fn a_glyph_whose_place_is_not_a_number_is_erased() {
+    let huge = format!("1{}", "0".repeat(400));
+    let output = redacted(
+        &format!("BT /F1 10 Tf 1 0 0 1 {huge} 100 Tm (SECRET) Tj ET"),
+        [10.0, 10.0, 20.0, 20.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+}
+
+#[test]
+fn text_that_runs_into_the_area_loses_the_glyphs_inside() {
+    let output = redacted(
+        "BT /F1 10 Tf 20 100 Td (abcSECRET) Tj ET",
+        [36.0, 95.0, 200.0, 105.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    assert_shown(&output, &[run("abc", (20.0, 100.0), (5.0, 0.0))]);
+}
+
+#[test]
+fn erased_glyphs_leave_their_character_word_and_scaled_spacing() {
+    let glyph = (5.0 + 2.0) / 2.0;
+    let space = (5.0 + 2.0 + 3.0) / 2.0;
+    let output = redacted(
+        "BT /F1 10 Tf 2 Tc 3 Tw 50 Tz 20 100 Td (ab SEC cd) Tj ET",
+        [28.0, 95.0, 43.0, 105.0],
+    );
+    assert_shown(
+        &output,
+        &[
+            run("ab", (20.0, 100.0), (glyph, 0.0)),
+            run(
+                "cd",
+                (20.0 + 5.0 * glyph + 2.0 * space, 100.0),
+                (glyph, 0.0),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn invisible_text_is_erased() {
+    let output = redacted(
+        "BT 3 Tr /F1 10 Tf 20 100 Td (SECRET end) Tj ET",
+        [21.0, 95.0, 49.0, 105.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    assert_shown(&output, &[run(" end", (50.0, 100.0), (5.0, 0.0))]);
+}
+
+#[test]
+fn quote_operators_without_glyphs_still_move_the_line_and_set_the_spacing() {
+    let output = redacted(
+        "BT /F1 10 Tf 14 TL 20 150 Td (top) Tj (SECRET) ' 3 2 (SECRET) \" (it is) ' ET",
+        [10.0, 119.0, 190.0, 147.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    assert_shown(
+        &output,
+        &[
+            run("top", (20.0, 150.0), (5.0, 0.0)),
+            run("it ", (20.0, 108.0), (7.0, 0.0)),
+            run("is", (44.0, 108.0), (7.0, 0.0)),
+        ],
+    );
+}
+
+#[test]
+fn a_zero_width_glyph_goes_on_contact_or_with_the_glyph_before_it() {
+    let content = "BT /F1 10 Tf 20 100 Td (azzb) Tj ET";
+    let a = run("a", (20.0, 100.0), (5.0, 0.0));
+    let zz = run("zz", (25.0, 100.0), (0.0, 0.0));
+    let b = run("b", (25.0, 100.0), (5.0, 0.0));
+    for (area, expected) in [
+        ([10.0, 95.0, 20.0, 105.0], vec![a.clone(), zz, b.clone()]),
+        ([10.0, 95.0, 24.0, 105.0], vec![b.clone()]),
+        ([25.0, 95.0, 25.0, 105.0], vec![a.clone(), b]),
+        (
+            [25.0, 110.0, 40.0, 120.0],
+            vec![a.clone(), run("b", (25.0, 100.0), (5.0, 0.0))],
+        ),
+        ([25.0, 95.0, 40.0, 105.0], vec![a]),
+    ] {
+        assert_shown(&redacted(content, area), &expected);
+    }
+}
+
+#[test]
+fn text_at_size_zero_keeps_the_positions_its_spacing_gives() {
+    let output = redacted(
+        "BT /F1 0 Tf 7 Tc 20 100 Td (aSb) Tj /F1 10 Tf (c) Tj ET",
+        [26.0, 95.0, 28.0, 105.0],
+    );
+    assert_shown(
+        &output,
+        &[
+            run("ab", (20.0, 100.0), (14.0, 0.0)),
+            run("c", (41.0, 100.0), (0.0, 0.0)),
+        ],
+    );
+}
+
+#[test]
+fn a_font_without_a_resource_name_is_not_selected_by_name() {
+    let mut objects = objects(
+        "BT /G gs 7 Tc 20 100 Td (SECRETb) Tj ET",
+        [10.0, 95.0, 61.0, 105.0],
+    );
+    objects.push((9, "<< /G << /Font [5 0 R 0] >> >>".into()));
+    let page = "/Contents 4 0 R /Annots [6 0 R] /Resources << /ExtGState 9 0 R >>";
+    let (_, modifier) = with_redactions_applied(&document("", 20, &[page.to_string()], &objects));
+    let output = modifier.build().unwrap();
+    assert_not_in_file(&output, b"SECRET");
+    let doc = PdfDocument::from_bytes(output).unwrap();
+    let content = page_content(&doc, 0);
+    assert!(contains(&content, b"[(b)] TJ"));
+    assert!(!contains(&content, b"Tf"));
+}
+
+#[test]
+fn two_byte_codes_are_erased_whole() {
+    let output = redacted(
+        "BT /F2 10 Tf 20 100 Td <004100420043> Tj ET",
+        [26.0, 95.0, 29.0, 105.0],
+    );
+    let xs: Vec<f64> = shown(&output).into_iter().map(|c| c.1).collect();
+    assert_eq!(xs, [20.0, 30.0]);
+}
+
+#[test]
+fn state_set_in_an_emptied_text_object_reaches_the_next_one() {
+    let output = redacted(
+        "BT /F1 10 Tf 5 Tc 20 100 Td (SECRET) Tj ET BT 20 50 Td (ab) Tj ET",
+        [10.0, 95.0, 190.0, 105.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    assert_shown(&output, &[run("ab", (20.0, 50.0), (10.0, 0.0))]);
+}
+
+#[test]
+fn an_emptied_text_object_does_not_say_where_its_text_was() {
+    let output = redacted(
+        "/F1 10 Tf BT 23 101 Td (SECRET) Tj 0 -3 Td [(SEC) 77 (RET)] TJ ET",
+        [10.0, 90.0, 190.0, 110.0],
+    );
+    let doc = PdfDocument::from_bytes(output).unwrap();
+    let content = String::from_utf8(page_content(&doc, 0)).unwrap();
+    for left in ["BT", "Td", "TJ", "ET\n"] {
+        assert!(!content.contains(left), "{content}");
+    }
+}
+
+#[test]
+fn strings_the_interpreter_does_not_read_do_not_stay_in_a_showing_operator() {
+    for show in [
+        "() (SECRET) Tj",
+        "(ab) (SECRET) Tj",
+        "(ab) (SECRET) '",
+        "1 (SECRET) Tj",
+        "[(SECRET)] Tj",
+        "(SECRET) TJ",
+        "[(ab) [(SECRET)] /SECRET << /A (SECRET) >>] TJ",
+        "[(ab)] (SECRET) TJ",
+        "(SECRET) \"",
+        "1 2 (ab) (SECRET) \"",
+        "1 2 [(SECRET)] \"",
+    ] {
+        for area in [[10.0, 95.0, 190.0, 105.0], [190.0, 5.0, 195.0, 10.0]] {
+            let content = format!("BT /F1 10 Tf 20 100 Td {show} ET");
+            assert_not_in_file(&redacted(&content, area), b"SECRET");
+        }
+    }
+}
+
+#[test]
+fn marked_content_around_an_erased_glyph_loses_its_replacement_text() {
+    let secrets = "/ActualText (SECRET) /Alt (SECRET) /E (SECRET)";
+    let output = redacted(
+        &format!(
+            "/P << /MCID 3 {secrets} >> BDC BT /F1 10 Tf 20 100 Td \
+             /Span << /Lang (en) {secrets} >> BDC (SECRET) Tj EMC \
+             /Span << /ActualText (kept) >> BDC ( end) Tj EMC ET EMC \
+             /Span << /Alt (after) >> BDC BT 20 50 Td (ab) Tj ET EMC"
+        ),
+        [21.0, 95.0, 49.0, 105.0],
+    );
+    assert_not_in_file(&output, b"SECRET");
+    let doc = PdfDocument::from_bytes(output).unwrap();
+    let content = page_content(&doc, 0);
+    for kept in [
+        "/MCID 3",
+        "/Lang (en)",
+        "/ActualText (kept)",
+        "/Alt (after)",
+    ] {
+        assert!(contains(&content, kept.as_bytes()), "{kept} is gone");
+    }
+    assert!(!contains(&content, b"/E "));
+}
+
+#[test]
+fn replacement_text_outside_the_property_list_operand_goes_too() {
+    for section in [
+        "/Span << /MCID 4 (junk) /ActualText (SECRET) >> BDC",
+        "/Span << /MCID 4 >> << /ActualText (SECRET) >> BDC",
+        "/Span << /ActualText (SECRET) >> BMC",
+    ] {
+        let content = format!("{section} BT /F1 10 Tf 20 100 Td (SECRET) Tj ET EMC");
+        let output = redacted(&content, [21.0, 95.0, 49.0, 105.0]);
+        assert_not_in_file(&output, b"SECRET");
+    }
+}
+
+fn entry(doc: &PdfDocument, dict: &PdfDict, key: &[u8]) -> PdfDict {
+    match dict.get(key).unwrap() {
+        PdfObject::Reference(r) => doc.resolve(r).unwrap().as_dict().unwrap().clone(),
+        other => other.as_dict().unwrap().clone(),
+    }
+}
+
+fn property_lists(doc: &PdfDocument, page_index: usize) -> PdfDict {
+    let page = collect_pages(doc).unwrap().remove(page_index);
+    let mut holder = PdfDict::new();
+    holder.insert(b"Resources".to_vec(), page.resources_ref.unwrap());
+    entry(doc, &entry(doc, &holder, b"Resources"), b"Properties")
+}
+
+const NAMED: &str = "/Span /P1 BDC BT /F1 10 Tf 20 100 Td (SECRET) Tj ET EMC \
+                     /Span /P2 BDC BT 20 50 Td (ab) Tj ET EMC";
+
+fn with_property_lists(pages_entries: &str, pages: &[&str]) -> Vec<u8> {
+    let pages: Vec<String> = pages
+        .iter()
+        .map(|entries| format!("/Contents 4 0 R {entries}"))
+        .collect();
+    let mut objects = objects(NAMED, [21.0, 95.0, 49.0, 105.0]);
+    objects.extend([
+        (9, format!("<< {FONTS} /Properties 10 0 R >>")),
+        (10, "<< /P1 11 0 R /P2 12 0 R /P3 11 0 R >>".into()),
+        (
+            11,
+            "<< /MCID 0 /Alt (SECRET) /E (SECRET) /ActualText 13 0 R >>".into(),
+        ),
+        (12, "<< /MCID 1 /ActualText (kept) >>".into()),
+        (13, "(SECRET)".into()),
+    ]);
+    document(pages_entries, 20, &pages, &objects)
+}
+
+fn packed(source: &[u8]) -> Vec<u8> {
+    let doc = PdfDocument::from_bytes(source.to_vec()).unwrap();
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    let packed = modifier.pack_object_streams(100).unwrap();
+    let output = modifier.build_with_xref_stream(&packed).unwrap();
+    assert!(contains(&output, b"/ObjStm"));
+    output
+}
+
+#[test]
+fn a_named_property_list_around_an_erased_glyph_leaves_the_file() {
+    let source = with_property_lists("", &["/Resources 9 0 R /Annots [6 0 R]"]);
+    for source in [packed(&source), source] {
+        let (_, modifier) = with_redactions_applied(&source);
+        let output = modifier.build().unwrap();
+        assert_not_in_file(&output, b"SECRET");
+        let doc = PdfDocument::from_bytes(output).unwrap();
+        let lists = property_lists(&doc, 0);
+        for name in [b"P1", b"P3"] {
+            let list = entry(&doc, &lists, name);
+            assert_eq!(list.get_i64(b"MCID"), Some(0));
+            assert_eq!(list.len(), 1, "{list:?}");
+        }
+        assert_eq!(
+            entry(&doc, &lists, b"P2").get_string(b"ActualText"),
+            Some(&b"kept"[..])
+        );
+    }
+}
+
+#[test]
+fn a_property_list_written_in_place_leaves_the_file() {
+    let lists = "<< /P1 << /MCID 0 /Alt (SECRET) >> /P2 << >> >>";
+    let resources = |properties: &str| format!("<< {FONTS} /Properties {properties} >>");
+    for (entry, object) in [
+        ("9 0 R".to_string(), resources(lists)),
+        (resources("9 0 R"), lists.to_string()),
+        (resources(lists), "null".to_string()),
+    ] {
+        let page = format!("/Contents 4 0 R /Annots [6 0 R] /Resources {entry}");
+        let mut objects = objects(NAMED, [21.0, 95.0, 49.0, 105.0]);
+        objects.push((9, object));
+        let (_, modifier) = with_redactions_applied(&document("", 20, &[page], &objects));
+        assert_not_in_file(&modifier.build().unwrap(), b"SECRET");
+    }
+}
+
+#[test]
+fn a_change_made_to_the_resources_before_redacting_is_kept() {
+    let source = with_property_lists("", &["/Resources 9 0 R /Annots [6 0 R]"]);
+    let doc = PdfDocument::from_bytes(source).unwrap();
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    let mut resources = modifier
+        .find_object_pub(9)
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    resources.insert(b"Added".to_vec(), PdfObject::Bool(true));
+    modifier.set_object(9, PdfObject::Dict(resources));
+    apply_redactions(&mut modifier, &doc, 0).unwrap();
+    let output = modifier.build().unwrap();
+    assert_not_in_file(&output, b"SECRET");
+    let doc = PdfDocument::from_bytes(output).unwrap();
+    let page = collect_pages(&doc).unwrap().remove(0);
+    let resources = page.resources_ref.unwrap();
+    let resources = resources.as_dict().unwrap();
+    assert_eq!(resources.get(b"Added"), Some(&PdfObject::Bool(true)));
+}
+
+#[test]
+fn a_property_list_another_page_uses_stays_there() {
+    let shared = "/Resources 9 0 R";
+    let first = "/Annots [6 0 R]";
+    for source in [
+        with_property_lists("", &[&format!("{shared} {first}"), shared]),
+        with_property_lists(shared, &[first, ""]),
+    ] {
+        let (_, modifier) = with_redactions_applied(&source);
+        let doc = PdfDocument::from_bytes(modifier.build().unwrap()).unwrap();
+        let list = |page| entry(&doc, &property_lists(&doc, page), b"P1");
+        assert_eq!(list(0).len(), 1);
+        assert_eq!(list(1).get_string(b"Alt"), Some(&b"SECRET"[..]));
+        assert_eq!(list(1).len(), 4);
+    }
+}
