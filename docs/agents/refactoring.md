@@ -13,3 +13,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - Helpers repeated across render tests live in `justpdf-render/tests/common/mod.rs`; older copies move there in a change of their own: `pixels` had six copies (#420).
 - The page-dictionary loops of `writer/compress.rs` are not merged on the back of another change: six sites collect different things from the page (#420).
 - The three SVG path writers of `svg_device.rs` are not merged on the back of another change: a fix to the output stays apart from a tidy-up of the code that writes it (#417, #418).
+- The two blocks of `writer/compress.rs` that collect image streams, and the two functions that resolve an entry (`image::resolved`, `resolve_entry` of `annot/redact.rs`), are not merged on the back of another change: a fix stays apart from a tidy-up, and `redact.rs` is being changed by other work (#421).
