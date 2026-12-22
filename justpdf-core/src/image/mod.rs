@@ -90,7 +90,7 @@ pub struct DecodedImage {
     pub source_format: ImageFormat,
     /// The image's colour space, resolved; the samples are in it.
     pub color_space: ColorSpace,
-    /// The image's `/Decode` array, when given.
+    /// The image's `/Decode` array, when given, up to two values per component.
     pub decode: Option<Vec<f64>>,
 }
 
@@ -393,9 +393,6 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
         None if info.is_mask => ColorSpace::DeviceGray,
         None => ColorSpace::Unknown(Vec::new()),
     };
-    let decode = dict
-        .get_array(b"Decode")
-        .map(|d| d.iter().filter_map(PdfObject::as_f64).collect::<Vec<f64>>());
     let raw_components = match color_space.num_components() {
         0 => info.num_components,
         n => n as u32,
@@ -538,8 +535,24 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
     };
     let mut image = decoded?;
     image.color_space = color_space;
-    image.decode = decode;
+    if let PdfObject::Array(values) = resolved(dict.get(b"Decode"), doc) {
+        image.decode = Some(
+            values
+                .iter()
+                .take(2 * image.components.max(1) as usize)
+                .filter_map(|value| resolved(Some(value), doc).as_f64())
+                .collect(),
+        );
+    }
     Ok(image)
+}
+
+pub(crate) fn resolved(entry: Option<&PdfObject>, doc: &PdfDocument) -> PdfObject {
+    match entry {
+        Some(PdfObject::Reference(r)) => doc.resolve(r).unwrap_or(PdfObject::Null),
+        Some(value) => value.clone(),
+        None => PdfObject::Null,
+    }
 }
 
 fn decode_limit(raw_data: &[u8], dict: &PdfDict, info: &ImageInfo) -> ChainLimit {

@@ -172,6 +172,34 @@ fn decode_inverts_gray() {
 }
 
 #[test]
+fn decode_is_read_through_references() {
+    let gray = "/Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let array = rgb(&["[1 0]"], &format!("{gray} /Decode 4 0 R"), &[0, 255]);
+    assert_eq!(array, [WHITE, BLACK]);
+    let elements = rgb(
+        &["1", "0"],
+        &format!("{gray} /Decode [4 0 R 5 0 R]"),
+        &[0, 255],
+    );
+    assert_eq!(elements, [WHITE, BLACK]);
+}
+
+#[test]
+fn decode_is_read_up_to_two_values_per_component() {
+    let gray = "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let (doc, n) = doc_with_image(&[], &format!("{gray} /Decode [1 0 5 6]"), &[0]);
+    let image = IndirectRef {
+        obj_num: n,
+        gen_num: 0,
+    };
+    let PdfObject::Stream { dict, data } = doc.resolve(&image).unwrap() else {
+        panic!("not a stream")
+    };
+    let decoded = decode_image(&data, &dict, &doc).unwrap();
+    assert_eq!(decoded.decode, Some(vec![1.0, 0.0]));
+}
+
+#[test]
 fn eight_bit_device_images_convert_as_before() {
     let cmyk = "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceCMYK";
     // (1 - 0.2)(1 - 0.5) × 255 = 102 for c = 51, k = 128 (truncated).

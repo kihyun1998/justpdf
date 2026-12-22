@@ -277,3 +277,39 @@ fn a_compressed_indexed_image_keeps_its_colours() {
     assert!(left[0] > 200 && left[2] < 60, "red half: {left:?}");
     assert!(right[2] > 200 && right[0] < 60, "blue half: {right:?}");
 }
+
+#[test]
+fn compression_applies_decode_exactly_once() {
+    let left = 32 * 3;
+    let row = format!("{}{}", "FF".repeat(left), "00".repeat(left));
+    let bytes = image_pdf_bytes(
+        &image(
+            64,
+            64,
+            "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Decode [1 0 0 1 0 1]",
+        ),
+        &format!("{}>", row.repeat(64)),
+    );
+    let source = justpdf_core::PdfDocument::from_bytes(bytes.clone()).unwrap();
+    assert_eq!(halves(&source), ([0, 255, 255], RED));
+
+    let near = |got: [u8; 3], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) < 8);
+    let grayscale = CompressOptions {
+        grayscale: true,
+        ..CompressOptions::preset_low()
+    };
+    for (options, want) in [
+        (CompressOptions::preset_medium(), ([0, 255, 255], RED)),
+        (grayscale, ([179; 3], [76; 3])),
+    ] {
+        let options = CompressOptions {
+            skip_below_bytes: 0,
+            ..options
+        };
+        let (out, stats) = compress_pdf(&bytes, &options).unwrap();
+        assert_eq!(stats.images_recompressed + stats.images_grayscaled, 1);
+        let (left, right) = halves(&justpdf_core::PdfDocument::from_bytes(out).unwrap());
+        assert!(near(left, want.0), "left half: {left:?}");
+        assert!(near(right, want.1), "right half: {right:?}");
+    }
+}

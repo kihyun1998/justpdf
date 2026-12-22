@@ -7,9 +7,9 @@ Turns colour image XObjects into grayscale JPEGs at a fixed quality of 65, and r
 **None.** `dev/pdf-compress-wasm-design.md` §7 records that grayscale is reached only through an option flag and no preset turns it on; the code follows it (`preset_*`, read at 88b2a08). It is a design doc, not a decision record.
 
 ## Design model
-- **Images** (`convert_images_to_grayscale`): every stream with `/Subtype /Image`, after image recompression has run, so a JPEG that stage just wrote is decoded and re-encoded again. Skipped: a colour space whose name is `DeviceGray`, an `/ImageMask`, an image with `/SMask`, an image `decode_image` cannot decode, and an image already gray by `DecodedImage::is_gray` (one component in DeviceGray, CalGray or an ICCBased standing in for one). Unlike [Compress images](compress-images.md) it does **not** skip CMYK, ignores `skip_below_bytes`, and does not downscale (inferred, read at 88b2a08).
+- **Images** (`convert_images_to_grayscale`): every stream with `/Subtype /Image`, after image recompression has run, so a JPEG that stage just wrote is decoded and re-encoded again. Skipped: a colour space whose name is `DeviceGray`, an image a JPEG cannot stand in for (`can_become_jpeg`, [Compress images](compress-images.md)), an image `decode_image` cannot decode, and an image already gray by `DecodedImage::is_gray` (one component in DeviceGray, CalGray or an ICCBased standing in for one). Unlike [Compress images](compress-images.md) it does **not** skip CMYK, ignores `skip_below_bytes`, and does not downscale (inferred, read at 88b2a08).
 - Pixels go through `DecodedImage::to_rgb8`, then Rec.601 weights (`0.299 R + 0.587 G + 0.114 B`) (#46). A one-component colour image (Indexed, Separation) is converted. Until #46 the pixels were grouped by the name-only component count, so an array colour space was read as RGB.
-- The image is replaced only when the gray JPEG is smaller than the stream's encoded bytes. The replacement dictionary is built new (`/ColorSpace /DeviceGray`, `/Filter /DCTDecode`, size keys), so it drops `/Mask`, `/OC`, `/Decode`, `/Interpolate` and the rest, as image recompression does.
+- The image is replaced only when the gray JPEG is smaller than the stream's encoded bytes. The replacement dictionary comes from `jpeg_image`, with `/ColorSpace /DeviceGray`; [Compress images](compress-images.md) lists what is replaced, removed and kept. No counter reports an image this stage skips.
 - **Content** (`rewrite_color_operators_to_gray`): only `rg`/`RG`/`k`/`K` are rewritten, to `g`/`G`; CMYK goes to RGB as `(1 − c)(1 − k)` and so on, then Rec.601. `sc`/`SC`/`scn`/`SCN`, `cs`/`CS`, shadings and inline images are left as they are. Only streams a page's `/Contents` names are rewritten; colours inside form XObjects, patterns and annotation appearances stay.
 - A rewritten stream is re-encoded with Flate at the best level whatever its filter was (`DecodeParms` dropped), and is written even if larger. A stream with no colour operator is left byte-identical.
 - Operators other than the four are written back with `ContentOp::write_to`, so they read back the same (`test_grayscale_keeps_other_operators_unchanged`, #29). Before #29 its own `write_operand` did not escape names, rounded reals to 4 decimal places, and kept only `"BI "` of an inline image.
@@ -20,6 +20,8 @@ Turns colour image XObjects into grayscale JPEGs at a fixed quality of 65, and r
 
 ## Code
 - `justpdf-core/src/writer/compress.rs` — `convert_images_to_grayscale`, `encode_jpeg_gray`, `rewrite_color_operators_to_gray`, `operand_to_f64`, `rgb_to_gray_from_operands`, `cmyk_to_gray_from_operands`, `write_gray`, `pdf_with_referenced_color_space`, `test_grayscale_conversion_reduces_size`, `test_grayscale_roundtrip_valid`, `test_grayscale_leaves_images_with_referenced_color_space`, `test_gray_values_read_back_as_reals`, `test_grayscale_keeps_other_operators_unchanged`, `test_grayscale_disabled`, `test_grayscale_text_only_noop`
+- `justpdf-core/tests/compress_image_dict.rs` — both stages, listed in [Compress images](compress-images.md)
+- `justpdf-render/tests/render_image_colour.rs` — `compression_applies_decode_exactly_once`
 
 ## Reference behaviour
 **None.**
@@ -31,7 +33,7 @@ Turns colour image XObjects into grayscale JPEGs at a fixed quality of 65, and r
 
 ## Blast radius
 - [Content stream parsing](content-stream-parsing.md) — the rewrite is only as faithful as `parse_content_stream` plus `ContentOp::write_to`; an operand the parser drops or a form `write_to` changes is lost from the page.
-- [Compress images](compress-images.md) — runs first and writes the JPEG this stage re-decodes; both build the replacement dictionary from scratch, so a key kept or a skip added on one side has to be added on the other.
+- [Compress images](compress-images.md) — runs first and writes the JPEG this stage re-decodes; it shares `can_become_jpeg` and `jpeg_image`, so a skip or a kept key changed there changes both.
 - [Render transparency](render-transparency.md) — the other side of the luminance formula mismatch (Rec.709 there, Rec.601 here).
 - [Compress presets](compress-presets.md) — no preset sets `grayscale`; only WASM `compress_advanced`, the CLI and callers do.
 

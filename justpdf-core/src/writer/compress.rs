@@ -296,18 +296,28 @@ fn is_image_xobject(dict: &PdfDict) -> bool {
     dict.get_name(b"Subtype") == Some(b"Image")
 }
 
+fn can_become_jpeg(info: &ImageInfo, dict: &PdfDict, doc: &PdfDocument) -> bool {
+    let entry = |key: &[u8]| image::resolved(dict.get(key), doc);
+    let stencil = entry(b"ImageMask").as_bool() == Some(true);
+    let opacity_in_data = entry(b"SMaskInData").as_i64().is_some_and(|code| code != 0);
+    let color_key = matches!(entry(b"Mask"), PdfObject::Array(_));
+    let external_data = !matches!(entry(b"F"), PdfObject::Null);
+    !(stencil || info.has_smask || opacity_in_data || color_key || external_data)
+}
+
 /// Should this image be skipped from re-encoding?
-fn should_skip_image(info: &ImageInfo, stream_size: usize, options: &CompressOptions) -> bool {
+fn should_skip_image(
+    info: &ImageInfo,
+    dict: &PdfDict,
+    doc: &PdfDocument,
+    stream_size: usize,
+    options: &CompressOptions,
+) -> bool {
     // Skip images smaller than threshold
     if stream_size < options.skip_below_bytes {
         return true;
     }
-    // Skip image masks (1bpp stencils)
-    if info.is_mask {
-        return true;
-    }
-    // Skip images with soft mask (JPEG doesn't support alpha)
-    if info.has_smask {
+    if !can_become_jpeg(info, dict, doc) {
         return true;
     }
     // Skip CMYK (color conversion risk)
@@ -315,6 +325,29 @@ fn should_skip_image(info: &ImageInfo, stream_size: usize, options: &CompressOpt
         return true;
     }
     false
+}
+
+fn jpeg_image(
+    original: PdfDict,
+    jpeg: Vec<u8>,
+    (width, height): (u32, u32),
+    color_space: &[u8],
+) -> PdfObject {
+    let mut dict = original;
+    for key in [&b"DecodeParms"[..], b"Decode", b"DL"] {
+        dict.remove(key);
+    }
+    for (key, value) in [
+        (&b"Width"[..], PdfObject::Integer(width.into())),
+        (b"Height", PdfObject::Integer(height.into())),
+        (b"BitsPerComponent", PdfObject::Integer(8)),
+        (b"ColorSpace", PdfObject::Name(color_space.to_vec())),
+        (b"Filter", PdfObject::Name(b"DCTDecode".to_vec())),
+        (b"Length", PdfObject::Integer(jpeg.len() as i64)),
+    ] {
+        dict.insert(key.to_vec(), value);
+    }
+    PdfObject::Stream { dict, data: jpeg }
 }
 
 /// Walk all objects, find Image XObjects, decode, re-encode, replace.
@@ -351,7 +384,7 @@ fn recompress_images(
             }
         };
 
-        if should_skip_image(&info, raw_data.len(), options) {
+        if should_skip_image(&info, &dict, doc, raw_data.len(), options) {
             stats.images_skipped += 1;
             continue;
         }
@@ -393,29 +426,9 @@ fn recompress_images(
             continue;
         }
 
-        // Build replacement stream
-        let mut new_dict = PdfDict::new();
-        new_dict.insert(b"Type".to_vec(), PdfObject::Name(b"XObject".to_vec()));
-        new_dict.insert(b"Subtype".to_vec(), PdfObject::Name(b"Image".to_vec()));
-        new_dict.insert(b"Width".to_vec(), PdfObject::Integer(target_w as i64));
-        new_dict.insert(b"Height".to_vec(), PdfObject::Integer(target_h as i64));
-        new_dict.insert(b"BitsPerComponent".to_vec(), PdfObject::Integer(8));
-        new_dict.insert(
-            b"ColorSpace".to_vec(),
-            PdfObject::Name(b"DeviceRGB".to_vec()),
-        );
-        new_dict.insert(b"Filter".to_vec(), PdfObject::Name(b"DCTDecode".to_vec()));
-        new_dict.insert(
-            b"Length".to_vec(),
-            PdfObject::Integer(jpeg_bytes.len() as i64),
-        );
-
         modifier.set_object(
             obj_num,
-            PdfObject::Stream {
-                dict: new_dict,
-                data: jpeg_bytes,
-            },
+            jpeg_image(dict, jpeg_bytes, (target_w, target_h), b"DeviceRGB"),
         );
 
         stats.images_recompressed += 1;
@@ -851,8 +864,7 @@ fn convert_images_to_grayscale(
             continue;
         }
 
-        // Skip masks and SMask
-        if info.is_mask || info.has_smask {
+        if !can_become_jpeg(&info, &dict, doc) {
             continue;
         }
 
@@ -885,32 +897,14 @@ fn convert_images_to_grayscale(
             continue;
         }
 
-        // Build replacement stream
-        let mut new_dict = PdfDict::new();
-        new_dict.insert(b"Type".to_vec(), PdfObject::Name(b"XObject".to_vec()));
-        new_dict.insert(b"Subtype".to_vec(), PdfObject::Name(b"Image".to_vec()));
-        new_dict.insert(b"Width".to_vec(), PdfObject::Integer(decoded.width as i64));
-        new_dict.insert(
-            b"Height".to_vec(),
-            PdfObject::Integer(decoded.height as i64),
-        );
-        new_dict.insert(b"BitsPerComponent".to_vec(), PdfObject::Integer(8));
-        new_dict.insert(
-            b"ColorSpace".to_vec(),
-            PdfObject::Name(b"DeviceGray".to_vec()),
-        );
-        new_dict.insert(b"Filter".to_vec(), PdfObject::Name(b"DCTDecode".to_vec()));
-        new_dict.insert(
-            b"Length".to_vec(),
-            PdfObject::Integer(jpeg_bytes.len() as i64),
-        );
-
         modifier.set_object(
             obj_num,
-            PdfObject::Stream {
-                dict: new_dict,
-                data: jpeg_bytes,
-            },
+            jpeg_image(
+                dict,
+                jpeg_bytes,
+                (decoded.width, decoded.height),
+                b"DeviceGray",
+            ),
         );
 
         stats.images_grayscaled += 1;
