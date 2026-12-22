@@ -3,6 +3,7 @@ pub mod layout;
 pub mod search;
 pub mod text_layout;
 
+use std::cmp::Ordering;
 #[cfg(test)]
 use std::collections::HashMap;
 
@@ -28,6 +29,31 @@ use crate::parser::PdfDocument;
 // Extracted text output types
 // ---------------------------------------------------------------------------
 
+/// The direction a font's glyphs advance in, set by its CMap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WritingMode {
+    /// Left to right.
+    Horizontal,
+    /// Top to bottom.
+    Vertical,
+}
+
+impl WritingMode {
+    fn along(self, x: f64, y: f64) -> f64 {
+        match self {
+            Self::Horizontal => x,
+            Self::Vertical => -y,
+        }
+    }
+
+    fn across(self, x: f64, y: f64) -> f64 {
+        match self {
+            Self::Horizontal => -y,
+            Self::Vertical => -x,
+        }
+    }
+}
+
 /// A single extracted character with its position.
 #[derive(Debug, Clone)]
 pub struct TextChar {
@@ -42,28 +68,38 @@ pub struct TextChar {
     /// Font name (resource name); empty for a font an ExtGState's `/Font`
     /// set through `gs`.
     pub font_name: String,
-    /// Width the font gives the character, in user space. In vertical writing
-    /// this is not the distance to the next character.
+    /// The advance the font gives the character along its writing mode, as a
+    /// positive length: rightwards in horizontal writing, down the page in
+    /// vertical writing. The scale of the text matrix and the CTM is not
+    /// applied (#318).
     pub width: f64,
+    /// The writing mode of the character's font.
+    pub writing_mode: WritingMode,
 }
 
-/// A word: a sequence of characters not separated by large gaps.
+/// A word: a sequence of characters of one writing mode not separated by
+/// large gaps.
 #[derive(Debug, Clone)]
 pub struct TextWord {
     pub text: String,
     pub x: f64,
     pub y: f64,
+    /// Length along the writing mode: a vertical word's height down the page.
     pub width: f64,
     pub font_size: f64,
+    pub writing_mode: WritingMode,
 }
 
-/// A line of text: a sequence of words on roughly the same baseline.
+/// A line of text: a sequence of words on roughly the same baseline, or, in
+/// vertical writing, down one vertical column. `x` and `y` are the first
+/// word's.
 #[derive(Debug, Clone)]
 pub struct TextLine {
     pub text: String,
     pub words: Vec<TextWord>,
     pub x: f64,
     pub y: f64,
+    pub writing_mode: WritingMode,
 }
 
 /// A block of text: a sequence of lines grouped spatially.
@@ -171,7 +207,12 @@ impl ContentVisitor for CharCollector {
             y,
             font_size: glyph.trm.font_size_scale(),
             font_name: String::from_utf8_lossy(&text.font_name).into_owned(),
-            width: (glyph.width / 1000.0 * text.font_size * text.horiz_scaling).abs(),
+            width: text.tj_displacement(glyph.advance).abs(),
+            writing_mode: if text.is_vertical() {
+                WritingMode::Vertical
+            } else {
+                WritingMode::Horizontal
+            },
         });
     }
 }
@@ -180,126 +221,104 @@ impl ContentVisitor for CharCollector {
 // Word / line / block grouping
 // ---------------------------------------------------------------------------
 
-/// Group extracted characters into words based on spatial gaps.
 fn group_into_words(chars: &[TextChar]) -> Vec<TextWord> {
-    if chars.is_empty() {
+    let Some(first) = chars.first() else {
         return Vec::new();
-    }
+    };
 
     let mut words: Vec<TextWord> = Vec::new();
-    let mut current_text = String::new();
-    let mut word_x = chars[0].x;
-    let mut word_y = chars[0].y;
-    let mut word_end_x = chars[0].x;
-    let mut word_font_size = chars[0].font_size;
+    let mut word = empty_word_at(first);
 
     for (i, ch) in chars.iter().enumerate() {
-        if i > 0 {
-            let prev = &chars[i - 1];
-            let expected_x = prev.x + prev.width;
-            let gap = (ch.x - expected_x).abs();
-            let y_diff = (ch.y - prev.y).abs();
-            let threshold = prev.font_size * 0.3;
-
-            // Start new word if there's a significant gap or Y change
-            if gap > threshold || y_diff > prev.font_size * 0.5 {
-                if !current_text.is_empty() {
-                    words.push(TextWord {
-                        text: current_text.trim().to_string(),
-                        x: word_x,
-                        y: word_y,
-                        width: word_end_x - word_x,
-                        font_size: word_font_size,
-                    });
-                }
-                current_text = String::new();
-                word_x = ch.x;
-                word_y = ch.y;
-                word_font_size = ch.font_size;
-            }
+        if i > 0 && is_apart(&chars[i - 1], ch) {
+            words.push(std::mem::replace(&mut word, empty_word_at(ch)));
         }
 
-        // Treat space as word boundary
         if ch.unicode == " " {
-            if !current_text.is_empty() {
-                words.push(TextWord {
-                    text: current_text.trim().to_string(),
-                    x: word_x,
-                    y: word_y,
-                    width: word_end_x - word_x,
-                    font_size: word_font_size,
-                });
-                current_text = String::new();
-                word_x = ch.x + ch.width;
-                word_y = ch.y;
-                word_font_size = ch.font_size;
+            if !word.text.is_empty() {
+                let mut next = empty_word_at(ch);
+                next.x += ch.width;
+                words.push(std::mem::replace(&mut word, next));
             }
-        } else {
-            current_text.push_str(&ch.unicode);
-            word_end_x = ch.x + ch.width;
+            continue;
         }
-    }
 
-    // Flush last word
-    if !current_text.is_empty() {
-        words.push(TextWord {
-            text: current_text.trim().to_string(),
-            x: word_x,
-            y: word_y,
-            width: word_end_x - word_x,
-            font_size: word_font_size,
-        });
+        let mode = ch.writing_mode;
+        if mode == WritingMode::Vertical && word.text.is_empty() {
+            word = empty_word_at(ch);
+        }
+        word.text.push_str(&ch.unicode);
+        word.width = mode.along(ch.x, ch.y) + ch.width - mode.along(word.x, word.y);
     }
+    words.push(word);
 
-    // Remove empty words
+    for word in &mut words {
+        word.text = word.text.trim().to_string();
+    }
     words.retain(|w| !w.text.is_empty());
     words
 }
 
-/// Group words into lines (same baseline, sorted left to right).
-fn group_into_lines(words: &[TextWord]) -> Vec<TextLine> {
-    if words.is_empty() {
-        return Vec::new();
+fn empty_word_at(ch: &TextChar) -> TextWord {
+    TextWord {
+        text: String::new(),
+        x: ch.x,
+        y: ch.y,
+        width: 0.0,
+        font_size: ch.font_size,
+        writing_mode: ch.writing_mode,
     }
+}
 
-    // Sort words by Y descending (top to bottom), then X ascending
-    let mut sorted: Vec<&TextWord> = words.iter().collect();
-    sorted.sort_by(|a, b| {
-        let y_cmp = b.y.partial_cmp(&a.y).unwrap_or(std::cmp::Ordering::Equal);
-        if y_cmp == std::cmp::Ordering::Equal {
-            a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal)
-        } else {
-            y_cmp
-        }
+fn is_apart(prev: &TextChar, ch: &TextChar) -> bool {
+    let mode = prev.writing_mode;
+    let prev_end = mode.along(prev.x, prev.y) + prev.width;
+    let gap = (mode.along(ch.x, ch.y) - prev_end).abs();
+    let offset = (mode.across(ch.x, ch.y) - mode.across(prev.x, prev.y)).abs();
+
+    ch.writing_mode != mode || gap > prev.font_size * 0.3 || offset > prev.font_size * 0.5
+}
+
+fn group_into_lines(words: &[TextWord]) -> Vec<TextLine> {
+    let (vertical, horizontal): (Vec<&TextWord>, Vec<&TextWord>) = words
+        .iter()
+        .partition(|w| w.writing_mode == WritingMode::Vertical);
+    let mut lines = lines_of_one_mode(horizontal);
+    lines.extend(lines_of_one_mode(vertical));
+    lines
+}
+
+fn lines_of_one_mode(mut words: Vec<&TextWord>) -> Vec<TextLine> {
+    let along = |w: &TextWord| w.writing_mode.along(w.x, w.y);
+    let across = |w: &TextWord| w.writing_mode.across(w.x, w.y);
+    words.sort_by(|a, b| {
+        across(a)
+            .partial_cmp(&across(b))
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| along(a).partial_cmp(&along(b)).unwrap_or(Ordering::Equal))
     });
 
     let mut lines: Vec<TextLine> = Vec::new();
-    let mut current_line_words: Vec<TextWord> = Vec::new();
-    let mut line_y = sorted[0].y;
+    let mut current: Vec<TextWord> = Vec::new();
 
-    for word in sorted {
-        let y_threshold = word.font_size * 0.5;
-        if (word.y - line_y).abs() > y_threshold && !current_line_words.is_empty() {
-            // Flush current line
-            lines.push(build_line(std::mem::take(&mut current_line_words)));
-            line_y = word.y;
+    for word in words {
+        if let Some(first) = current.first()
+            && (across(word) - across(first)).abs() > word.font_size * 0.5
+        {
+            lines.push(build_line(std::mem::take(&mut current)));
         }
-        current_line_words.push(word.clone());
-        if current_line_words.len() == 1 {
-            line_y = word.y;
-        }
+        current.push(word.clone());
     }
-
-    if !current_line_words.is_empty() {
-        lines.push(build_line(current_line_words));
+    if !current.is_empty() {
+        lines.push(build_line(current));
     }
 
     lines
 }
 
 fn build_line(mut words: Vec<TextWord>) -> TextLine {
-    // Sort words left to right within the line
-    words.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+    let along = |w: &TextWord| w.writing_mode.along(w.x, w.y);
+    words.sort_by(|a, b| along(a).partial_cmp(&along(b)).unwrap_or(Ordering::Equal));
 
     let text = words
         .iter()
@@ -309,8 +328,17 @@ fn build_line(mut words: Vec<TextWord>) -> TextLine {
 
     let x = words.first().map(|w| w.x).unwrap_or(0.0);
     let y = words.first().map(|w| w.y).unwrap_or(0.0);
+    let writing_mode = words
+        .first()
+        .map_or(WritingMode::Horizontal, |w| w.writing_mode);
 
-    TextLine { text, x, y, words }
+    TextLine {
+        text,
+        x,
+        y,
+        words,
+        writing_mode,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -629,6 +657,7 @@ mod tests {
                 font_size: 12.0,
                 font_name: "F1".into(),
                 width: 7.0,
+                writing_mode: WritingMode::Horizontal,
             },
             TextChar {
                 unicode: "i".into(),
@@ -637,6 +666,7 @@ mod tests {
                 font_size: 12.0,
                 font_name: "F1".into(),
                 width: 3.0,
+                writing_mode: WritingMode::Horizontal,
             },
             TextChar {
                 unicode: " ".into(),
@@ -645,6 +675,7 @@ mod tests {
                 font_size: 12.0,
                 font_name: "F1".into(),
                 width: 3.0,
+                writing_mode: WritingMode::Horizontal,
             },
             TextChar {
                 unicode: "A".into(),
@@ -653,6 +684,7 @@ mod tests {
                 font_size: 12.0,
                 font_name: "F1".into(),
                 width: 7.0,
+                writing_mode: WritingMode::Horizontal,
             },
         ];
 
@@ -671,6 +703,7 @@ mod tests {
                 y: 720.0,
                 width: 30.0,
                 font_size: 12.0,
+                writing_mode: WritingMode::Horizontal,
             },
             TextWord {
                 text: "World".into(),
@@ -678,6 +711,7 @@ mod tests {
                 y: 720.0,
                 width: 30.0,
                 font_size: 12.0,
+                writing_mode: WritingMode::Horizontal,
             },
             TextWord {
                 text: "Next".into(),
@@ -685,6 +719,7 @@ mod tests {
                 y: 700.0,
                 width: 24.0,
                 font_size: 12.0,
+                writing_mode: WritingMode::Horizontal,
             },
         ];
 

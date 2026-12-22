@@ -797,7 +797,7 @@ pub fn search_regex(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::TextChar;
+    use crate::text::{TextChar, WritingMode};
 
     fn make_page_text(text: &str, page_index: usize) -> PageText {
         let mut x = 72.0;
@@ -811,6 +811,7 @@ mod tests {
                     font_size: 12.0,
                     font_name: "F1".into(),
                     width: 7.0,
+                    writing_mode: WritingMode::Horizontal,
                 };
                 x += 7.0;
                 ch

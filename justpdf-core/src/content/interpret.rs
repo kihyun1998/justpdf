@@ -450,7 +450,7 @@ impl Default for TextState {
 }
 
 impl TextState {
-    fn is_vertical(&self) -> bool {
+    pub(crate) fn is_vertical(&self) -> bool {
         self.font.as_ref().is_some_and(|f| f.vertical.is_some())
     }
 
@@ -552,6 +552,7 @@ pub(crate) struct Glyph<'a> {
     pub(crate) font: Option<&'a ResolvedFont>,
     /// Glyph width in glyph space (1/1000 text space units).
     pub(crate) width: f64,
+    pub(crate) advance: f64,
     pub(crate) displacement: f64,
     /// Text rendering matrix at the glyph's origin (glyph space × Tfs, Th,
     /// Ts, then Tm and the CTM).
@@ -923,13 +924,11 @@ impl Interpreter {
             ];
 
             // Glyph displacement (§9.4.4): word spacing applies to code 32.
-            let glyph_advance = vertical.map_or(w0, |v| v.w1y);
-            let advance = (glyph_advance / 1000.0 * tfs + tc) * displacement_scale;
-            let displacement = if code == 32 {
-                advance + tw * displacement_scale
-            } else {
-                advance
-            };
+            let advance = vertical.map_or(w0, |v| v.w1y);
+            let mut displacement = (advance / 1000.0 * tfs + tc) * displacement_scale;
+            if code == 32 {
+                displacement += tw * displacement_scale;
+            }
 
             visitor.glyph(
                 &Glyph {
@@ -941,6 +940,7 @@ impl Interpreter {
                     cid,
                     font,
                     width: w0,
+                    advance,
                     displacement,
                     trm,
                     quad,

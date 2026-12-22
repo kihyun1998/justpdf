@@ -1,25 +1,30 @@
 # Reading order
 
 ## What it is
-Takes the lines [Text extraction](text-extraction.md) built for a page, splits them into columns, groups each column's lines into blocks, joins hyphenated line ends, and returns the blocks in reading order (`detect_columns_and_reorder`). The blocks are `PageText::blocks`, which plain text and every [Text output format](text-output-formats.md) print.
+Takes the lines [Text extraction](text-extraction.md) built for a page and returns blocks in reading order (`detect_columns_and_reorder`): horizontal lines are split into columns, grouped into blocks and their hyphenated ends joined; vertical columns are grouped right to left; the two sequences are merged. The blocks are `PageText::blocks`, which plain text and every [Text output format](text-output-formats.md) print.
 
 ## Governing decisions
-**None.**
+No decision record. The rules for vertical columns and mixed pages were settled in #323's triage (maintainer, 2026-10-22), against the sources under Reference behaviour.
 
 ## Design model
-From reading the source (`text/layout.rs`) and its unit tests; no record or comparison sets these numbers.
+From reading the source (`text/layout.rs`) and its unit tests; no record or comparison sets these numbers. Columns, assigning lines and hyphens are rules for horizontal lines only.
 - **Columns** (`detect_column_boundaries`): the line start positions (`TextLine::x`) are sorted and merged within 5 pt. A gap between consecutive starts wider than `(spread × 0.15).max(30.0)` starts a new column, where `spread` is the distance from the leftmost to the rightmost line start — not the page width, though the code names it `page_width`. A column's right edge is the furthest word end of the lines starting in it. Several columns are kept only if each has at least two lines starting in it; otherwise the page is one column.
 - **Assigning lines**: each line goes to the column whose centre is nearest its start x (`find_column_for_line`); columns are read left to right, lines in each top to bottom.
-- **Blocks** (`group_into_blocks_with_dehyphenation`): a new block starts where the baseline gap to the previous line exceeds twice the font size of that line's first word (the code calls it the average; it is one word's size).
+- **Blocks** (`split_at_wide_gaps`, `is_far`): a new block starts where the distance to the previous line, between baselines or, for vertical columns, along x, exceeds twice the font size of that line's first word.
 - **Hyphens** (`build_block_dehyphenated`): a line ending in `-` loses its trailing hyphens and is appended to the *previous* output line with a space; the next line still starts a new output line. So the two halves of the word are not joined, and the hyphen is gone (measured 2026-10-30, probe: lines `The exam-`, `ple works` give `"The exam\nple works"`; with `First line` before them, `"First line The exam\nple works"`). A hyphen that belongs to the word (`well-` / `known`) is dropped the same way.
+- **Vertical columns** (`group_vertical_columns`, #323) are ordered right to left, by `TextLine::x`. They are split by the rule under Blocks, and hyphens stay. *Measured* 2026-12-22 at 10 pt: columns 15 pt apart are one block, 30 pt apart two.
+- **Pages with both writing modes** (`merge_by_top_edge`, #323): the horizontal and the vertical block sequences are built apart, then merged by taking whichever next block has the higher top edge, so neither sequence's own order changes: title, vertical body, page number (*measured* 2026-12-22). A block's top edge is the highest `y + font size` of its words; on equal edges the horizontal block comes first. Those two are technical calls made on #323: the triage says only "top edge".
 - `reading_order_sort` (public) sorts words top to bottom and left to right with a half-font-size tolerance; nothing outside the unit tests calls it. Its comparator is not transitive (the tolerance), which `sort_by` does not require of callers but may report by panicking on recent Rust versions (inferred, not run).
 - **Bounds on input**: column detection is O(lines × columns); the line count is whatever extraction produced. No input is bounded here.
 
 ## Code
-- `justpdf-core/src/text/layout.rs` — `detect_columns_and_reorder`, `ColumnBound`, `detect_column_boundaries`, `find_max_x_for_cluster`, `find_column_for_line`, `group_into_blocks_with_dehyphenation`, `build_block_dehyphenated`, `reading_order_sort`
+- `justpdf-core/src/text/layout.rs` — `detect_columns_and_reorder`, `merge_by_top_edge`, `top_edge`, `group_horizontal_lines`, `group_vertical_columns`, `dehyphenated_blocks`, `split_at_wide_gaps`, `is_far`, `ColumnBound`, `detect_column_boundaries`, `find_max_x_for_cluster`, `find_column_for_line`, `group_into_blocks_with_dehyphenation`, `build_block_dehyphenated`, `reading_order_sort`
 
 ## Reference behaviour
-**None.** No comparison with MuPDF's structured-text block building (`stext-device.c`) or pdf.js is recorded.
+No comparison of output is recorded. The order of vertical columns was decided against these, read in the source at master on 2026-12-22 (inferred, #323):
+- poppler `TextOutputDev.cc` (596a1bb) sorts them right to left: `TextLine::secondaryCmp` puts the larger base, there an x, first. justpdf follows it.
+- MuPDF `source/fitz/stext-device.c` (2053410) leaves lines in content-stream order; its page segmentation is an option.
+- pdf.js `src/core/evaluator.js` (fee7cd0) returns items in content-stream order.
 
 ## Cross-cutting invariants
 **None.**

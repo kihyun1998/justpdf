@@ -1,10 +1,53 @@
 //! Advanced layout analysis: multi-column detection, reading order, dehyphenation.
 
-use super::{TextBlock, TextLine, TextWord};
+use super::{TextBlock, TextLine, TextWord, WritingMode};
 
 /// Detect columns in a set of lines and reorder them for correct reading order.
-/// Returns blocks grouped by column, in reading order (left-to-right, top-to-bottom).
+/// Returns horizontal lines in blocks grouped by column (left-to-right,
+/// top-to-bottom) and vertical columns in blocks read right to left. On a page
+/// with both, the block with the higher top edge comes first where neither
+/// sequence's own order says otherwise.
 pub fn detect_columns_and_reorder(lines: &[TextLine]) -> Vec<TextBlock> {
+    let (vertical, horizontal): (Vec<&TextLine>, Vec<&TextLine>) = lines
+        .iter()
+        .partition(|l| l.writing_mode == WritingMode::Vertical);
+    merge_by_top_edge(
+        group_horizontal_lines(&horizontal),
+        group_vertical_columns(vertical),
+    )
+}
+
+fn merge_by_top_edge(horizontal: Vec<TextBlock>, vertical: Vec<TextBlock>) -> Vec<TextBlock> {
+    let with_top_edge = |block: TextBlock| (top_edge(&block), block);
+    let mut horizontal = horizontal.into_iter().map(with_top_edge).peekable();
+    let mut vertical = vertical.into_iter().map(with_top_edge).peekable();
+
+    let mut merged = Vec::new();
+    while let (Some((h, _)), Some((v, _))) = (horizontal.peek(), vertical.peek()) {
+        merged.extend(if v > h {
+            vertical.next()
+        } else {
+            horizontal.next()
+        });
+    }
+    merged
+        .into_iter()
+        .chain(horizontal)
+        .chain(vertical)
+        .map(|(_, block)| block)
+        .collect()
+}
+
+fn top_edge(block: &TextBlock) -> f64 {
+    block
+        .lines
+        .iter()
+        .flat_map(|l| &l.words)
+        .map(|w| w.y + w.font_size)
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+fn group_horizontal_lines(lines: &[&TextLine]) -> Vec<TextBlock> {
     if lines.is_empty() {
         return Vec::new();
     }
@@ -14,13 +57,13 @@ pub fn detect_columns_and_reorder(lines: &[TextLine]) -> Vec<TextBlock> {
 
     if columns.len() <= 1 {
         // Single column: just group into blocks by vertical spacing
-        return group_into_blocks_with_dehyphenation(lines);
+        return dehyphenated_blocks(lines);
     }
 
     // Multi-column: assign each line to a column, then process each column
     let mut column_lines: Vec<Vec<&TextLine>> = vec![Vec::new(); columns.len()];
 
-    for line in lines {
+    for &line in lines {
         let col_idx = find_column_for_line(line, &columns);
         column_lines[col_idx].push(line);
     }
@@ -36,9 +79,7 @@ pub fn detect_columns_and_reorder(lines: &[TextLine]) -> Vec<TextBlock> {
         if col.is_empty() {
             continue;
         }
-        let owned_lines: Vec<TextLine> = col.iter().map(|l| (*l).clone()).collect();
-        let mut col_blocks = group_into_blocks_with_dehyphenation(&owned_lines);
-        blocks.append(&mut col_blocks);
+        blocks.extend(dehyphenated_blocks(col));
     }
 
     blocks
@@ -52,7 +93,7 @@ struct ColumnBound {
 }
 
 /// Detect column boundaries from line X positions using gap analysis.
-fn detect_column_boundaries(lines: &[TextLine]) -> Vec<ColumnBound> {
+fn detect_column_boundaries(lines: &[&TextLine]) -> Vec<ColumnBound> {
     if lines.is_empty() {
         return vec![];
     }
@@ -122,7 +163,7 @@ fn detect_column_boundaries(lines: &[TextLine]) -> Vec<ColumnBound> {
     columns
 }
 
-fn find_max_x_for_cluster(lines: &[TextLine], cluster_x_min: f64, cluster_x_max: f64) -> f64 {
+fn find_max_x_for_cluster(lines: &[&TextLine], cluster_x_min: f64, cluster_x_max: f64) -> f64 {
     lines
         .iter()
         .filter(|l| l.x >= cluster_x_min - 5.0 && l.x <= cluster_x_max + 5.0)
@@ -149,32 +190,40 @@ fn find_column_for_line(line: &TextLine, columns: &[ColumnBound]) -> usize {
 
 /// Group lines into blocks with dehyphenation applied.
 pub fn group_into_blocks_with_dehyphenation(lines: &[TextLine]) -> Vec<TextBlock> {
-    if lines.is_empty() {
-        return Vec::new();
-    }
+    dehyphenated_blocks(&lines.iter().collect::<Vec<_>>())
+}
 
-    let mut blocks: Vec<TextBlock> = Vec::new();
-    let mut current_lines: Vec<TextLine> = vec![lines[0].clone()];
+fn dehyphenated_blocks(lines: &[&TextLine]) -> Vec<TextBlock> {
+    split_at_wide_gaps(lines)
+        .map(build_block_dehyphenated)
+        .collect()
+}
 
-    for i in 1..lines.len() {
-        let prev = &lines[i - 1];
-        let curr = &lines[i];
+fn group_vertical_columns(mut columns: Vec<&TextLine>) -> Vec<TextBlock> {
+    columns.sort_by(|a, b| b.x.partial_cmp(&a.x).unwrap_or(std::cmp::Ordering::Equal));
+    split_at_wide_gaps(&columns)
+        .map(|lines| TextBlock {
+            text: lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            lines,
+        })
+        .collect()
+}
 
-        let avg_font_size = prev.words.first().map(|w| w.font_size).unwrap_or(12.0);
-        let line_gap = (prev.y - curr.y).abs();
-        let block_threshold = avg_font_size * 2.0;
+fn split_at_wide_gaps(lines: &[&TextLine]) -> impl Iterator<Item = Vec<TextLine>> {
+    lines
+        .chunk_by(|prev, line| !is_far(prev, line))
+        .map(|block| block.iter().map(|&line| line.clone()).collect())
+}
 
-        if line_gap > block_threshold {
-            blocks.push(build_block_dehyphenated(std::mem::take(&mut current_lines)));
-        }
-        current_lines.push(curr.clone());
-    }
-
-    if !current_lines.is_empty() {
-        blocks.push(build_block_dehyphenated(current_lines));
-    }
-
-    blocks
+fn is_far(prev: &TextLine, line: &TextLine) -> bool {
+    let mode = prev.writing_mode;
+    let gap = (mode.across(prev.x, prev.y) - mode.across(line.x, line.y)).abs();
+    let font_size = prev.words.first().map_or(12.0, |w| w.font_size);
+    gap > font_size * 2.0
 }
 
 fn build_block_dehyphenated(lines: Vec<TextLine>) -> TextBlock {
@@ -243,6 +292,7 @@ mod tests {
             y,
             width,
             font_size,
+            writing_mode: WritingMode::Horizontal,
         }
     }
 
@@ -252,6 +302,7 @@ mod tests {
             words,
             x,
             y,
+            writing_mode: WritingMode::Horizontal,
         }
     }
 
@@ -387,6 +438,24 @@ mod tests {
         assert_eq!(words[0].text, "A");
         assert_eq!(words[1].text, "B");
         assert_eq!(words[2].text, "C");
+    }
+
+    #[test]
+    fn vertical_columns_given_in_any_order_come_back_right_to_left() {
+        let column = |text: &str, x: f64| {
+            let mut word = make_word(text, x, 700.0, 10.0, 10.0);
+            word.writing_mode = WritingMode::Vertical;
+            let mut line = make_line(text, vec![word], x, 700.0);
+            line.writing_mode = WritingMode::Vertical;
+            line
+        };
+        let blocks = detect_columns_and_reorder(&[
+            column("b", 285.0),
+            column("c", 270.0),
+            column("a", 300.0),
+        ]);
+        let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(texts, ["a\nb\nc"]);
     }
 
     #[test]

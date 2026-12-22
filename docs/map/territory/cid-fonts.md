@@ -44,7 +44,7 @@ Status: from reading the source and the tests, plus the maintainer's judgement o
 - `justpdf-core/tests/cid_cmap.rs` — `a_code_advances_by_the_width_of_the_cid_the_cmap_maps_it_to`, `mixed_one_and_two_byte_codes_split_by_the_codespace`, `identity_h_is_unchanged`
 - `justpdf-core/tests/cid_widths.rs` — `both_w_forms_place_the_glyphs`, `an_indirect_width_inside_a_w_list_is_read`, `a_non_number_in_a_w_list_keeps_the_widths_after_it_in_place`, `a_direct_descendant_font_is_read`
 - `justpdf-core/tests/vertical_writing.rs` — both `/W2` forms, `/DW2`, `/WMode` in an embedded CMap, spacing and `TJ`, at text extraction, against coordinates worked out by hand
-- `justpdf-core/tests/common/type0.rs` — `type0_chars`, `cid_font`, `stream`, `round`: the one-page Type0 document the three files above extract from
+- `justpdf-core/tests/common/type0.rs` — `type0_chars`, `type0_page`, `cid_font`, `stream`, `round`: the one-page Type0 document the three files above extract from
 - `justpdf-render/tests/render_cid_cmap.rs` — `a_raster_box_is_as_wide_as_the_mapped_cids_width`, `an_svg_placeholder_is_as_wide_as_the_mapped_cids_width`, `the_raster_glyph_comes_from_cid_to_gid_map_at_the_mapped_cid`
 - `justpdf-render/tests/render_cid_widths.rs` — `a_raster_box_is_as_wide_as_w`, `raster_glyphs_advance_by_both_w_forms`, `an_svg_placeholder_is_as_wide_as_w`
 - `scripts/make-cid-cff-fixture.py` — builds the CID-keyed CFF fixtures (`cid-test.cff`, `cid-test-half.cff`) that test CID → GID through a CFF charset ([CFF parser](cff.md))
@@ -71,6 +71,6 @@ Measured: the tests in `cid_cmap.rs`, `cid_widths.rs`, `render_cid_cmap.rs` and 
 ## Known holes / open
 - Predefined CMaps other than Identity (`UniJIS-UCS2-H`, `90ms-RKSJ-H`, …) fall back to Identity-H. Tracked: #306.
 - A Type0 font without ToUnicode extracts raw bytes; there is no CID → Unicode step through the character collection. Tracked: #328.
-- What is left of vertical writing is under the holes of [Text extraction](text-extraction.md), [Render interpreter](render-interpreter.md) and [SVG renderer](svg-renderer.md).
+- What is left of vertical writing is under the holes of [Text extraction](text-extraction.md), [Text search](text-search.md), [Render interpreter](render-interpreter.md) and [SVG renderer](svg-renderer.md).
 - Word spacing (Tw) is added to any code 32, also a two-byte one. Tracked: #314.
 - A malformed range entry in `/W` drops every entry after it (inferred).

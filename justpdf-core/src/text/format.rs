@@ -1,6 +1,6 @@
 //! Output formats for extracted text: plain text, HTML, JSON, Markdown.
 
-use super::PageText;
+use super::{PageText, WritingMode};
 
 /// Output format enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +133,9 @@ fn format_json(page: &PageText) -> String {
                 ));
                 json.push_str(&format!("          \"x\": {:.2},\n", line.x));
                 json.push_str(&format!("          \"y\": {:.2},\n", line.y));
+                if line.writing_mode == WritingMode::Vertical {
+                    json.push_str("          \"writing_mode\": \"vertical\",\n");
+                }
 
                 // Words
                 json.push_str("          \"words\": [\n");
@@ -144,6 +147,9 @@ fn format_json(page: &PageText) -> String {
                     ));
                     json.push_str(&format!("              \"x\": {:.2},\n", word.x));
                     json.push_str(&format!("              \"y\": {:.2},\n", word.y));
+                    if word.writing_mode == WritingMode::Vertical {
+                        json.push_str("              \"writing_mode\": \"vertical\",\n");
+                    }
                     json.push_str(&format!("              \"width\": {:.2},\n", word.width));
                     json.push_str(&format!(
                         "              \"font_size\": {:.2}\n",
@@ -262,6 +268,7 @@ mod tests {
                     font_size: 12.0,
                     font_name: "F1".into(),
                     width: 7.0,
+                    writing_mode: WritingMode::Horizontal,
                 },
                 TextChar {
                     unicode: "i".into(),
@@ -270,6 +277,7 @@ mod tests {
                     font_size: 12.0,
                     font_name: "F1".into(),
                     width: 3.0,
+                    writing_mode: WritingMode::Horizontal,
                 },
             ],
             lines: vec![TextLine {
@@ -281,6 +289,7 @@ mod tests {
                         y: 720.0,
                         width: 10.0,
                         font_size: 12.0,
+                        writing_mode: WritingMode::Horizontal,
                     },
                     TextWord {
                         text: "there".into(),
@@ -288,10 +297,12 @@ mod tests {
                         y: 720.0,
                         width: 28.0,
                         font_size: 12.0,
+                        writing_mode: WritingMode::Horizontal,
                     },
                 ],
                 x: 72.0,
                 y: 720.0,
+                writing_mode: WritingMode::Horizontal,
             }],
             blocks: vec![TextBlock {
                 text: "Hi there".into(),
@@ -304,6 +315,7 @@ mod tests {
                             y: 720.0,
                             width: 10.0,
                             font_size: 12.0,
+                            writing_mode: WritingMode::Horizontal,
                         },
                         TextWord {
                             text: "there".into(),
@@ -311,10 +323,12 @@ mod tests {
                             y: 720.0,
                             width: 28.0,
                             font_size: 12.0,
+                            writing_mode: WritingMode::Horizontal,
                         },
                     ],
                     x: 72.0,
                     y: 720.0,
+                    writing_mode: WritingMode::Horizontal,
                 }],
             }],
         }
@@ -349,6 +363,7 @@ mod tests {
                     words: Vec::new(),
                     x: 0.0,
                     y: 0.0,
+                    writing_mode: WritingMode::Horizontal,
                 }],
             }],
         };
