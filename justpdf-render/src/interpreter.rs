@@ -66,6 +66,7 @@ pub struct RenderInterpreter<'a> {
     stream_start: StreamStart,
     /// Current path being constructed.
     path_builder: Option<PathBuilder>,
+    pending_clip: Option<FillRule>,
     /// Form XObject recursion depth limit.
     xobject_depth: u32,
     /// The `state_stack` depth `Q` cannot pop below: that on entry to the
@@ -101,6 +102,7 @@ impl<'a> RenderInterpreter<'a> {
             page_transform,
             stream_start: StreamStart::of(&GraphicsState::default()),
             path_builder: None,
+            pending_clip: None,
             xobject_depth: 0,
             state_floor: 0,
             combined_mask: None,
@@ -503,7 +505,7 @@ impl<'a> RenderInterpreter<'a> {
                     "BMC" | "BDC" => self.oc_skip_depth += 1,
                     "EMC" => self.oc_skip_depth -= 1,
                     "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
-                        self.path_builder = None
+                        self.paint_path(None, false)
                     }
                     "Do" | "BI" | "sh" => {}
                     _ => self.execute_op(op)?,
@@ -645,11 +647,7 @@ impl<'a> RenderInterpreter<'a> {
                     );
                 }
             }
-            "h" => {
-                if let Some(pb) = &mut self.path_builder {
-                    pb.close();
-                }
-            }
+            "h" => self.close_path(),
             "re" => {
                 // Rectangle: x y width height
                 if operands.len() >= 4 {
@@ -667,60 +665,28 @@ impl<'a> RenderInterpreter<'a> {
             }
 
             // --- Path painting ---
-            "S" => {
-                // Stroke
-                self.stroke_current_path();
-            }
+            "S" => self.paint_path(None, true),
             "s" => {
-                // Close and stroke
-                if let Some(pb) = &mut self.path_builder {
-                    pb.close();
-                }
-                self.stroke_current_path();
+                self.close_path();
+                self.paint_path(None, true);
             }
-            "f" | "F" => {
-                // Fill (non-zero winding)
-                self.fill_current_path(FillRule::Winding);
-            }
-            "f*" => {
-                // Fill (even-odd)
-                self.fill_current_path(FillRule::EvenOdd);
-            }
-            "B" => {
-                // Fill and stroke (non-zero)
-                self.fill_current_path_keep(FillRule::Winding);
-                self.stroke_current_path();
-            }
-            "B*" => {
-                self.fill_current_path_keep(FillRule::EvenOdd);
-                self.stroke_current_path();
-            }
+            "f" | "F" => self.paint_path(Some(FillRule::Winding), false),
+            "f*" => self.paint_path(Some(FillRule::EvenOdd), false),
+            "B" => self.paint_path(Some(FillRule::Winding), true),
+            "B*" => self.paint_path(Some(FillRule::EvenOdd), true),
             "b" => {
-                if let Some(pb) = &mut self.path_builder {
-                    pb.close();
-                }
-                self.fill_current_path_keep(FillRule::Winding);
-                self.stroke_current_path();
+                self.close_path();
+                self.paint_path(Some(FillRule::Winding), true);
             }
             "b*" => {
-                if let Some(pb) = &mut self.path_builder {
-                    pb.close();
-                }
-                self.fill_current_path_keep(FillRule::EvenOdd);
-                self.stroke_current_path();
+                self.close_path();
+                self.paint_path(Some(FillRule::EvenOdd), true);
             }
-            "n" => {
-                // End path without fill/stroke (used for clipping)
-                self.path_builder = None;
-            }
+            "n" => self.paint_path(None, false),
 
             // --- Clipping ---
-            "W" => {
-                self.apply_clip(FillRule::Winding);
-            }
-            "W*" => {
-                self.apply_clip(FillRule::EvenOdd);
-            }
+            "W" => self.pending_clip = Some(FillRule::Winding),
+            "W*" => self.pending_clip = Some(FillRule::EvenOdd),
 
             // --- Color operators ---
             "CS" => {
@@ -1004,84 +970,62 @@ impl<'a> RenderInterpreter<'a> {
         self.state.blend_mode.to_skia()
     }
 
-    fn fill_current_path(&mut self, rule: FillRule) {
-        if let Some(pb) = self.path_builder.take()
-            && let Some(path) = pb.finish()
-        {
-            // Check for pattern fill
-            if self.state.fill_pattern.is_some() && self.try_fill_with_pattern(&path, rule) {
-                return;
-            }
-            let transform = self.effective_transform();
-            let color = self.state.fill_color_rgba();
-            let bm = self.blend_mode();
-            let mask = self.draw_mask();
-            self.device.fill_path(
-                &path,
-                rule,
-                transform,
-                color,
-                bm,
-                mask.as_ref().map(SharedMask::mask),
-            );
+    fn close_path(&mut self) {
+        if let Some(pb) = &mut self.path_builder {
+            pb.close();
         }
     }
 
-    fn fill_current_path_keep(&mut self, rule: FillRule) {
-        if let Some(pb) = &self.path_builder {
-            let pb_clone = pb.clone();
-            if let Some(path) = pb_clone.finish() {
-                // Check for pattern fill
-                if self.state.fill_pattern.is_some() && self.try_fill_with_pattern(&path, rule) {
-                    return;
-                }
-                let transform = self.effective_transform();
-                let color = self.state.fill_color_rgba();
-                let bm = self.blend_mode();
-                let mask = self.draw_mask();
-                self.device.fill_path(
-                    &path,
-                    rule,
-                    transform,
-                    color,
-                    bm,
-                    mask.as_ref().map(SharedMask::mask),
-                );
-            }
+    fn paint_path(&mut self, fill: Option<FillRule>, stroke: bool) {
+        let clip = self.pending_clip.take();
+        let Some(path) = self.path_builder.take().and_then(PathBuilder::finish) else {
+            return;
+        };
+        if let Some(rule) = fill {
+            self.fill_path(&path, rule);
+        }
+        if stroke {
+            self.stroke_path(&path);
+        }
+        if let Some(rule) = clip {
+            self.intersect_clip(&path, rule, self.effective_transform());
         }
     }
 
-    fn stroke_current_path(&mut self) {
-        if let Some(pb) = self.path_builder.take()
-            && let Some(path) = pb.finish()
-        {
-            // Check for pattern stroke
-            if self.state.stroke_pattern.is_some() && self.try_stroke_with_pattern(&path) {
-                return;
-            }
-            let transform = self.effective_transform();
-            let color = self.state.stroke_color_rgba();
-            let bm = self.blend_mode();
-            let mask = self.draw_mask();
-            self.device.stroke_path(
-                &path,
-                transform,
-                color,
-                &self.state,
-                bm,
-                mask.as_ref().map(SharedMask::mask),
-            );
+    fn fill_path(&mut self, path: &tiny_skia::Path, rule: FillRule) {
+        if self.state.fill_pattern.is_some() && self.try_fill_with_pattern(path, rule) {
+            return;
         }
+        let transform = self.effective_transform();
+        let color = self.state.fill_color_rgba();
+        let bm = self.blend_mode();
+        let mask = self.draw_mask();
+        self.device.fill_path(
+            path,
+            rule,
+            transform,
+            color,
+            bm,
+            mask.as_ref().map(SharedMask::mask),
+        );
     }
 
-    fn apply_clip(&mut self, rule: FillRule) {
-        if let Some(pb) = &self.path_builder {
-            let pb_clone = pb.clone();
-            if let Some(path) = pb_clone.finish() {
-                let transform = self.effective_transform();
-                self.intersect_clip(&path, rule, transform);
-            }
+    fn stroke_path(&mut self, path: &tiny_skia::Path) {
+        if self.state.stroke_pattern.is_some() && self.try_stroke_with_pattern(path) {
+            return;
         }
+        let transform = self.effective_transform();
+        let color = self.state.stroke_color_rgba();
+        let bm = self.blend_mode();
+        let mask = self.draw_mask();
+        self.device.stroke_path(
+            path,
+            transform,
+            color,
+            &self.state,
+            bm,
+            mask.as_ref().map(SharedMask::mask),
+        );
     }
 
     /// Intersect the current clip with `path`, or make `path` the clip when
@@ -1875,15 +1819,16 @@ impl<'a> RenderInterpreter<'a> {
     }
 
     /// Runs `f` as a nested content stream: on a copy of the graphics state
-    /// with no current path and no hidden optional-content section open,
-    /// where `Q` cannot pop below the state on entry.
+    /// with no current path, pending clip or hidden optional-content section
+    /// open, where `Q` cannot pop below the state on entry.
     /// Afterwards the stack is unwound to its depth on entry and the caller's
-    /// state and path are restored, whatever `f` returned.
+    /// state, path and pending clip are restored, whatever `f` returned.
     fn nested_stream<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let depth = self.state_stack.len();
         self.state_stack.push(self.state.clone());
         let floor = std::mem::replace(&mut self.state_floor, depth + 1);
         let path = self.path_builder.take();
+        let pending_clip = self.pending_clip.take();
         let oc_skip = std::mem::replace(&mut self.oc_skip_depth, 0);
         let stream_start = self.stream_start;
         let out = f(self);
@@ -1895,6 +1840,7 @@ impl<'a> RenderInterpreter<'a> {
         }
         self.state_floor = floor;
         self.path_builder = path;
+        self.pending_clip = pending_clip;
         out
     }
 

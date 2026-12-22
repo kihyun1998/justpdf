@@ -45,6 +45,7 @@ pub struct SvgRenderer<'a> {
     page_transform: Matrix,
     /// Current path being constructed (SVG path data string).
     path_data: Option<String>,
+    pending_clip: Option<&'static str>,
     /// Collected SVG elements (body content).
     elements: Vec<String>,
     /// Collected SVG defs (clip paths, gradients, etc.).
@@ -87,6 +88,7 @@ impl<'a> SvgRenderer<'a> {
             resources: ResourceScopes::default(),
             page_transform,
             path_data: None,
+            pending_clip: None,
             elements: Vec::new(),
             defs: Vec::new(),
             id_counter: 0,
@@ -285,7 +287,9 @@ impl<'a> SvgRenderer<'a> {
                 match op.operator_str() {
                     "BMC" | "BDC" => self.oc_skip_depth += 1,
                     "EMC" => self.oc_skip_depth -= 1,
-                    "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => self.path_data = None,
+                    "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                        self.paint_path(None, false)
+                    }
                     "Do" | "BI" | "sh" => {}
                     _ => self.execute_op(op)?,
                 }
@@ -429,11 +433,7 @@ impl<'a> SvgRenderer<'a> {
                     );
                 }
             }
-            "h" => {
-                if let Some(pd) = &mut self.path_data {
-                    pd.push_str("Z ");
-                }
-            }
+            "h" => self.close_path(),
             "re" => {
                 if operands.len() >= 4 {
                     let x = f(operands, 0);
@@ -457,50 +457,28 @@ impl<'a> SvgRenderer<'a> {
             }
 
             // --- Path painting ---
-            "S" => {
-                self.stroke_current_path();
-            }
+            "S" => self.paint_path(None, true),
             "s" => {
-                if let Some(pd) = &mut self.path_data {
-                    pd.push_str("Z ");
-                }
-                self.stroke_current_path();
+                self.close_path();
+                self.paint_path(None, true);
             }
-            "f" | "F" => {
-                self.fill_current_path("nonzero");
-            }
-            "f*" => {
-                self.fill_current_path("evenodd");
-            }
-            "B" => {
-                self.fill_and_stroke_path("nonzero");
-            }
-            "B*" => {
-                self.fill_and_stroke_path("evenodd");
-            }
+            "f" | "F" => self.paint_path(Some("nonzero"), false),
+            "f*" => self.paint_path(Some("evenodd"), false),
+            "B" => self.paint_path(Some("nonzero"), true),
+            "B*" => self.paint_path(Some("evenodd"), true),
             "b" => {
-                if let Some(pd) = &mut self.path_data {
-                    pd.push_str("Z ");
-                }
-                self.fill_and_stroke_path("nonzero");
+                self.close_path();
+                self.paint_path(Some("nonzero"), true);
             }
             "b*" => {
-                if let Some(pd) = &mut self.path_data {
-                    pd.push_str("Z ");
-                }
-                self.fill_and_stroke_path("evenodd");
+                self.close_path();
+                self.paint_path(Some("evenodd"), true);
             }
-            "n" => {
-                self.path_data = None;
-            }
+            "n" => self.paint_path(None, false),
 
             // --- Clipping ---
-            "W" => {
-                self.apply_clip("nonzero");
-            }
-            "W*" => {
-                self.apply_clip("evenodd");
-            }
+            "W" => self.pending_clip = Some("nonzero"),
+            "W*" => self.pending_clip = Some("evenodd"),
 
             // --- Color operators ---
             "CS" => {
@@ -828,6 +806,20 @@ impl<'a> SvgRenderer<'a> {
         format!(" style=\"mix-blend-mode:{}\"", bm)
     }
 
+    /// `element` under the clip and the blend mode in force. They go on a `<g>`
+    /// around it, since a `<clipPath>` is placed in the user space of the
+    /// element referring to it, that element's `transform` included (SVG 1.1
+    /// §14.3.5), and nothing inside a `clip-path` blends with what is outside
+    /// (CSS Masking 1, `clip-path`: a stacking context).
+    fn clipped(&self, element: String) -> String {
+        let clip = self.clip_attr();
+        let bm = self.blend_mode_attr();
+        if clip.is_empty() && bm.is_empty() {
+            return element;
+        }
+        format!("<g{clip}{bm}>{element}</g>")
+    }
+
     fn clip_attr(&self) -> String {
         match &self.active_clip_id {
             Some(id) => format!(" clip-path=\"url(#{})\"", id),
@@ -869,99 +861,103 @@ impl<'a> SvgRenderer<'a> {
         attrs
     }
 
-    fn fill_current_path(&mut self, fill_rule: &str) {
-        if let Some(pd) = self.path_data.take() {
-            let transform = self.svg_transform_attr();
-            let fill = self.fill_color_svg();
-            let opacity = self.opacity_attrs(true, false);
-            let clip = self.clip_attr();
-            let bm = self.blend_mode_attr();
-            let rule = if fill_rule == "evenodd" {
-                " fill-rule=\"evenodd\""
-            } else {
-                ""
-            };
-            self.elements.push(format!(
-                "<path d=\"{}\" fill=\"{}\"{} stroke=\"none\"{}{}{}{}/>",
-                pd.trim(),
-                fill,
-                rule,
-                transform,
-                opacity,
-                clip,
-                bm,
-            ));
+    fn close_path(&mut self) {
+        if let Some(pd) = &mut self.path_data {
+            pd.push_str("Z ");
         }
     }
 
-    fn stroke_current_path(&mut self) {
-        if let Some(pd) = self.path_data.take() {
-            let transform = self.svg_transform_attr();
-            let stroke = self.stroke_color_svg();
-            let opacity = self.opacity_attrs(false, true);
-            let clip = self.clip_attr();
-            let bm = self.blend_mode_attr();
-            let stroke_attrs = self.stroke_attrs();
-            self.elements.push(format!(
-                "<path d=\"{}\" fill=\"none\" stroke=\"{}\"{}{}{}{}{}/>",
-                pd.trim(),
-                stroke,
-                stroke_attrs,
-                transform,
-                opacity,
-                clip,
-                bm,
-            ));
+    fn paint_path(&mut self, fill_rule: Option<&str>, stroke: bool) {
+        let clip = self.pending_clip.take();
+        let Some(pd) = self.path_data.take() else {
+            return;
+        };
+        match (fill_rule, stroke) {
+            (Some(rule), true) => self.fill_and_stroke_path(&pd, rule),
+            (Some(rule), false) => self.fill_path(&pd, rule),
+            (None, true) => self.stroke_path(&pd),
+            (None, false) => {}
+        }
+        if let Some(rule) = clip {
+            self.apply_clip(&pd, rule);
         }
     }
 
-    fn fill_and_stroke_path(&mut self, fill_rule: &str) {
-        if let Some(pd) = self.path_data.take() {
-            let transform = self.svg_transform_attr();
-            let fill = self.fill_color_svg();
-            let stroke = self.stroke_color_svg();
-            let opacity = self.opacity_attrs(true, true);
-            let clip = self.clip_attr();
-            let bm = self.blend_mode_attr();
-            let stroke_attrs = self.stroke_attrs();
-            let rule = if fill_rule == "evenodd" {
-                " fill-rule=\"evenodd\""
-            } else {
-                ""
-            };
-            self.elements.push(format!(
-                "<path d=\"{}\" fill=\"{}\"{} stroke=\"{}\"{}{}{}{}{}/>",
-                pd.trim(),
-                fill,
-                rule,
-                stroke,
-                stroke_attrs,
-                transform,
-                opacity,
-                clip,
-                bm,
-            ));
-        }
+    fn fill_path(&mut self, pd: &str, fill_rule: &str) {
+        let transform = self.svg_transform_attr();
+        let fill = self.fill_color_svg();
+        let opacity = self.opacity_attrs(true, false);
+        let rule = if fill_rule == "evenodd" {
+            " fill-rule=\"evenodd\""
+        } else {
+            ""
+        };
+        self.elements.push(self.clipped(format!(
+            "<path d=\"{}\" fill=\"{}\"{} stroke=\"none\"{}{}/>",
+            pd.trim(),
+            fill,
+            rule,
+            transform,
+            opacity,
+        )));
     }
 
-    fn apply_clip(&mut self, clip_rule: &str) {
-        if let Some(pd) = self.path_data.clone() {
-            let clip_id = self.next_id("clip");
-            let transform = self.svg_transform_attr();
-            let rule = if clip_rule == "evenodd" {
-                " clip-rule=\"evenodd\""
-            } else {
-                ""
-            };
-            self.defs.push(format!(
-                "<clipPath id=\"{}\"><path d=\"{}\"{}{}/></clipPath>",
-                clip_id,
-                pd.trim(),
-                rule,
-                transform,
-            ));
-            self.active_clip_id = Some(clip_id);
-        }
+    fn stroke_path(&mut self, pd: &str) {
+        let transform = self.svg_transform_attr();
+        let stroke = self.stroke_color_svg();
+        let opacity = self.opacity_attrs(false, true);
+        let stroke_attrs = self.stroke_attrs();
+        self.elements.push(self.clipped(format!(
+            "<path d=\"{}\" fill=\"none\" stroke=\"{}\"{}{}{}/>",
+            pd.trim(),
+            stroke,
+            stroke_attrs,
+            transform,
+            opacity,
+        )));
+    }
+
+    fn fill_and_stroke_path(&mut self, pd: &str, fill_rule: &str) {
+        let transform = self.svg_transform_attr();
+        let fill = self.fill_color_svg();
+        let stroke = self.stroke_color_svg();
+        let opacity = self.opacity_attrs(true, true);
+        let stroke_attrs = self.stroke_attrs();
+        let rule = if fill_rule == "evenodd" {
+            " fill-rule=\"evenodd\""
+        } else {
+            ""
+        };
+        self.elements.push(self.clipped(format!(
+            "<path d=\"{}\" fill=\"{}\"{} stroke=\"{}\"{}{}{}/>",
+            pd.trim(),
+            fill,
+            rule,
+            stroke,
+            stroke_attrs,
+            transform,
+            opacity,
+        )));
+    }
+
+    fn apply_clip(&mut self, pd: &str, clip_rule: &str) {
+        let clip_id = self.next_id("clip");
+        let transform = self.svg_transform_attr();
+        let rule = if clip_rule == "evenodd" {
+            " clip-rule=\"evenodd\""
+        } else {
+            ""
+        };
+        let outer = self.clip_attr();
+        self.defs.push(format!(
+            "<clipPath id=\"{}\"{}><path d=\"{}\"{}{}/></clipPath>",
+            clip_id,
+            outer,
+            pd.trim(),
+            rule,
+            transform,
+        ));
+        self.active_clip_id = Some(clip_id);
     }
 
     // -----------------------------------------------------------------------
@@ -1039,8 +1035,6 @@ impl<'a> SvgRenderer<'a> {
 
                     let fill_color = self.fill_color_svg();
                     let opacity = self.opacity_attrs(true, false);
-                    let clip = self.clip_attr();
-                    let bm = self.blend_mode_attr();
 
                     // Extract effective font size from the matrix
                     let effective_size = trm.font_size_scale();
@@ -1050,11 +1044,11 @@ impl<'a> SvgRenderer<'a> {
                     let y = trm.f;
 
                     let escaped = xml_escape(&text);
-                    self.elements.push(format!(
-                        "<text x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{}\" fill=\"{}\"{}{}{}>{}</text>",
+                    self.elements.push(self.clipped(format!(
+                        "<text x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{}\" fill=\"{}\"{}>{}</text>",
                         fmt_f(x), fmt_f(y), xml_escape(&font_family), fmt_f(effective_size),
-                        fill_color, opacity, clip, bm, escaped,
-                    ));
+                        fill_color, opacity, escaped,
+                    )));
                 } else {
                     // Fallback: draw a rectangle placeholder
                     let glyph_width = w0 * font_size;
@@ -1067,7 +1061,6 @@ impl<'a> SvgRenderer<'a> {
 
                         let fill_color = self.fill_color_svg();
                         let opacity = self.opacity_attrs(true, false);
-                        let clip = self.clip_attr();
 
                         let rx = 0.0_f64;
                         let ry = text_rise - font_size * 0.2;
@@ -1086,12 +1079,12 @@ impl<'a> SvgRenderer<'a> {
                             fmt_f(ry + rh),
                         );
 
-                        self.elements.push(format!(
-                            "<path d=\"{}\" fill=\"{}\" stroke=\"none\" transform=\"matrix({},{},{},{},{},{})\"{}{}/>",
+                        self.elements.push(self.clipped(format!(
+                            "<path d=\"{}\" fill=\"{}\" stroke=\"none\" transform=\"matrix({},{},{},{},{},{})\"{}/>",
                             pd, fill_color,
                             fmt_f(trm.a), fmt_f(trm.b), fmt_f(trm.c), fmt_f(trm.d), fmt_f(trm.e), fmt_f(trm.f),
-                            opacity, clip,
-                        ));
+                            opacity,
+                        )));
                     }
                 }
             }
@@ -1220,17 +1213,15 @@ impl<'a> SvgRenderer<'a> {
         } else {
             String::new()
         };
-        let clip = self.clip_attr();
-        let bm = self.blend_mode_attr();
 
-        self.elements.push(format!(
-            "<image width=\"{}\" height=\"{}\" href=\"data:image/png;base64,{}\" transform=\"matrix({},{},{},{},{},{})\" preserveAspectRatio=\"none\"{}{}{}/>",
+        self.elements.push(self.clipped(format!(
+            "<image width=\"{}\" height=\"{}\" href=\"data:image/png;base64,{}\" transform=\"matrix({},{},{},{},{},{})\" preserveAspectRatio=\"none\"{}/>",
             w, h, b64,
             fmt_f(full_transform.a), fmt_f(full_transform.b),
             fmt_f(full_transform.c), fmt_f(full_transform.d),
             fmt_f(full_transform.e), fmt_f(full_transform.f),
-            opacity, clip, bm,
-        ));
+            opacity,
+        )));
 
         Ok(())
     }
@@ -1256,12 +1247,14 @@ impl<'a> SvgRenderer<'a> {
         let ops = parse_content_stream(data).map_err(RenderError::Core)?;
 
         // Run the form on a copy of the state, where Q cannot pop below it,
-        // with no hidden section open; afterwards unwind to the depth on
-        // entry and restore the caller's hidden section
+        // with no path, pending clip or hidden section open; afterwards unwind
+        // to the depth on entry and restore the caller's
         let depth = self.state_stack.len();
         self.state_stack.push(self.state.clone());
         self.clip_id_stack.push(self.active_clip_id.clone());
         let floor = std::mem::replace(&mut self.state_floor, depth + 1);
+        let path = self.path_data.take();
+        let pending_clip = self.pending_clip.take();
         let oc_skip = std::mem::replace(&mut self.oc_skip_depth, 0);
 
         if let Some(matrix_arr) = dict.get_array(b"Matrix")
@@ -1288,6 +1281,8 @@ impl<'a> SvgRenderer<'a> {
             self.active_clip_id = clip_id;
         }
         self.state_floor = floor;
+        self.path_data = path;
+        self.pending_clip = pending_clip;
         self.oc_skip_depth = oc_skip;
 
         Ok(())

@@ -2,6 +2,9 @@
 //! restores the clip saved by its `q`. The soft mask is a separate parameter
 //! (§11.6.5): it masks each draw once and never changes the clip (#50).
 
+mod common;
+
+use common::RED;
 use justpdf_core::PdfDocument;
 use justpdf_render::{RenderOptions, render_page_to_pixmap};
 
@@ -172,4 +175,71 @@ fn shading_with_sh_is_clipped_and_q_restores_it() {
     assert_eq!(rgb(&doc, 50, 100), [255, 0, 0]);
     assert_eq!(rgb(&doc, 120, 100), WHITE);
     assert_eq!(rgb(&doc, 175, 100), BLUE);
+}
+
+const FILL_PAGE: &str = "1 0 0 rg 0 0 200 200 re f";
+
+#[test]
+fn a_clip_applies_after_the_operator_that_paints_its_path() {
+    for (op, strokes) in [
+        ("S", true),
+        ("s", true),
+        ("B", true),
+        ("B*", true),
+        ("b", true),
+        ("b*", true),
+        ("f", false),
+        ("F", false),
+        ("f*", false),
+        ("n", false),
+    ] {
+        for clip in ["W", "W*"] {
+            let doc = page(
+                &format!("0 0 1 RG 0 1 0 rg 20 w 50 50 100 100 re {clip} {op} {FILL_PAGE}"),
+                "<< >>",
+                &[],
+            );
+            let outer_half = if strokes { BLUE } else { WHITE };
+            assert_eq!(rgb(&doc, 45, 100), outer_half, "{clip} {op}: outer half");
+            assert_eq!(rgb(&doc, 30, 100), WHITE, "{clip} {op}: outside the clip");
+            assert_eq!(rgb(&doc, 100, 100), RED, "{clip} {op}: inside the clip");
+        }
+    }
+}
+
+#[test]
+fn a_clip_takes_one_path_under_the_rule_of_its_operator() {
+    let nested = "20 20 160 160 re 60 60 80 80 re";
+    for (clip, hole) in [("W", RED), ("W*", WHITE)] {
+        let doc = page(
+            &format!("{nested} {clip} n 0 0 50 200 re n {FILL_PAGE}"),
+            "<< >>",
+            &[],
+        );
+        assert_eq!(rgb(&doc, 160, 100), RED, "{clip}: the ring");
+        assert_eq!(rgb(&doc, 100, 100), hole, "{clip}: the hole");
+        assert_eq!(rgb(&doc, 10, 100), WHITE, "{clip}: outside");
+    }
+}
+
+#[test]
+fn a_clip_waiting_for_its_operator_stays_in_its_content_stream() {
+    let with_form = |content: &str, form: &str| {
+        page(
+            &format!("{content} {FILL_PAGE}"),
+            "<< /XObject << /Fm 5 0 R >> >>",
+            &[("/Type /XObject /Subtype /Form /BBox [0 0 200 200]", form)],
+        )
+    };
+
+    let page_clip = with_form(
+        "50 50 100 100 re W /Fm Do n",
+        "0 0 10 10 re n 1 0 0 rg 160 160 20 20 re f",
+    );
+    assert_eq!(rgb(&page_clip, 170, 170), RED, "the form is not clipped");
+    assert_eq!(rgb(&page_clip, 100, 100), RED, "the page's clip");
+    assert_eq!(rgb(&page_clip, 5, 5), WHITE, "outside the page's clip");
+
+    let form_clip = with_form("/Fm Do 0 0 10 10 re n", "50 50 100 100 re W");
+    assert_eq!(rgb(&form_clip, 180, 180), RED, "the form's clip has ended");
 }

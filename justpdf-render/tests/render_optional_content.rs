@@ -428,7 +428,13 @@ fn a_colour_inside_hidden_content_still_applies() {
 
 #[test]
 fn a_clip_inside_hidden_content_still_applies() {
-    assert_hidden_like("0 0 50 100 re W n", "0 0 50 100 re W n", RED_FILL);
+    for op in ["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"] {
+        assert_hidden_like(
+            &format!("0 0 50 100 re W {op}"),
+            "0 0 50 100 re W n",
+            RED_FILL,
+        );
+    }
 }
 
 #[test]
