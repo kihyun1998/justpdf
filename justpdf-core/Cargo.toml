@@ -1,6 +1,6 @@
 [package]
 name = "justpdf-core"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Pure Rust PDF engine — parsing, writing, compression, text extraction, encryption, digital signatures"
@@ -22,8 +22,8 @@ flate2 = "1"
 jpeg-decoder = "0.3"
 ttf-parser = "0.25"
 png = "0.17"
-justjp2 = "0.1"
-justbig2 = "0.2"
+justjp2 = "0.2"
+justbig2 = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # Crypto (Phase 6)

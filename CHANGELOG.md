@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.5] - 2026-12-22 (justpdf-core)
+
+0.1.4 with its two image codecs replaced. Every version of justjp2 0.1 and of
+justbig2 up to 0.2 is yanked, so 0.1.4 no longer resolves in a new project.
+
+### Changed
+- justpdf-core depends on justbig2 0.3 and justjp2 0.2
+- **JPEG 2000 (`JPXDecode`) images decode**: justjp2 0.1 refused standard
+  codestreams. Each component is placed on the image's grid and scaled to
+  8 bits
+- **JBIG2**: a stream that breaks ITU-T T.88, or holds a region justbig2 does
+  not decode, is `StreamDecode` instead of an image with parts missing
+- A JPX or JBIG2 image whose decode would allocate more than `i32::MAX` bytes,
+  or whose size is 0 or needs an RGBA buffer longer than that, is
+  `StreamDecode`
+
 ## [0.1.4] - 2026-05-08 (justpdf-core)
 
 ### Fixed

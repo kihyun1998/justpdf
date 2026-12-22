@@ -103,6 +103,81 @@ pub enum ImageFormat {
     CcittFax,
 }
 
+/// The RGBA buffer length of an image, or `None` when a side is 0 or it would
+/// exceed `i32::MAX` bytes.
+fn rgba_len(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    (len <= i32::MAX as usize).then_some(len)
+}
+
+/// `StreamDecode` for an image `rgba_len` refuses.
+fn check_size(width: u32, height: u32) -> Result<()> {
+    match rgba_len(width, height) {
+        Some(_) => Ok(()),
+        None => Err(JustPdfError::StreamDecode {
+            filter: "image".into(),
+            detail: format!("image size {width} x {height} is empty or too large"),
+        }),
+    }
+}
+
+/// The most bytes one JPX decode may allocate: `i32::MAX`, the ceiling
+/// `rgba_len` puts on an image's RGBA buffer.
+const JPX_LIMIT: u64 = i32::MAX as u64;
+
+/// `JPX_LIMIT` for one JBIG2 decode, its `/JBIG2Globals` included.
+const JBIG2_LIMIT: usize = i32::MAX as usize;
+
+/// A decoded JPEG 2000 image as 8-bit samples, interleaved, one pixel for
+/// each point of its image area. A sub-sampled component repeats its sample
+/// over the grid points it covers (ITU-T T.800 B-1), the first one also
+/// over points left of or above its first sample. A signed sample is offset
+/// by `2^(precision−1)`, and a sample of `precision` bits is scaled from
+/// `0..=2^precision − 1` to `0..=255`, rounding. `StreamDecode` when the
+/// buffer would pass `JPX_LIMIT` bytes.
+fn jpx_samples(image: &justjp2::Image) -> Result<Vec<u8>> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let n = image.components.len();
+    let len = w
+        .checked_mul(h)
+        .and_then(|p| p.checked_mul(n))
+        .filter(|&len| len as u64 <= JPX_LIMIT)
+        .ok_or_else(|| JustPdfError::StreamDecode {
+            filter: "JPXDecode".into(),
+            detail: format!("{} x {} pixels of {n} components is too large", w, h),
+        })?;
+    let mut data = vec![0u8; len];
+    for (c, comp) in image.components.iter().enumerate() {
+        let index = |origin: u32, step: u32, first: u32, i: usize| {
+            let at = (u64::from(origin) + i as u64) / u64::from(step.max(1));
+            (at.max(u64::from(first)) - u64::from(first)) as usize
+        };
+        let columns: Vec<usize> = (0..w)
+            .map(|x| index(image.x0, comp.dx, comp.x0, x))
+            .collect();
+        let precision = comp.precision.clamp(1, 32);
+        let max = (1u64 << precision) - 1;
+        let offset = if comp.signed {
+            1i64 << (precision - 1)
+        } else {
+            0
+        };
+        for y in 0..h {
+            let row = index(image.y0, comp.dy, comp.y0, y) * comp.width as usize;
+            for (x, &col) in columns.iter().enumerate() {
+                let v = (i64::from(comp.data[row + col]) + offset).clamp(0, max as i64) as u64;
+                data[(y * w + x) * n + c] = ((v * 255 + max / 2) / max) as u8;
+            }
+        }
+    }
+    Ok(data)
+}
+
 /// Decode an image XObject's stream data.
 pub fn decode_image(raw_data: &[u8], dict: &PdfDict) -> Result<DecodedImage> {
     let info = image_info(dict).ok_or_else(|| JustPdfError::StreamDecode {
@@ -125,39 +200,32 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict) -> Result<DecodedImage> {
             })
         }
         Some(b"JPXDecode") => {
-            let jp2_image = justjp2::decode(raw_data).map_err(|e| JustPdfError::StreamDecode {
-                filter: "JPXDecode".into(),
-                detail: format!("JPEG2000 decode error: {e}"),
+            let jp2_image = justjp2::decode_with_limit(raw_data, JPX_LIMIT).map_err(|e| {
+                JustPdfError::StreamDecode {
+                    filter: "JPXDecode".into(),
+                    detail: format!("JPEG2000 decode error: {e}"),
+                }
             })?;
-            let num_comp = jp2_image.components.len() as u32;
-            if num_comp == 0 || jp2_image.components[0].data.is_empty() {
+            if jp2_image.components.is_empty()
+                || jp2_image.components.iter().any(|c| c.data.is_empty())
+            {
                 return Err(JustPdfError::StreamDecode {
                     filter: "JPXDecode".into(),
                     detail: "empty JPEG2000 image".into(),
                 });
             }
-            let w = jp2_image.width;
-            let h = jp2_image.height;
-            let pixel_count = (w * h) as usize;
-            // Interleave components into a flat pixel buffer, clamping i32→u8
-            let mut data = Vec::with_capacity(pixel_count * num_comp as usize);
-            for i in 0..pixel_count {
-                for comp in &jp2_image.components {
-                    let val = comp.data.get(i).copied().unwrap_or(0);
-                    data.push(val.clamp(0, 255) as u8);
-                }
-            }
+            check_size(jp2_image.width, jp2_image.height)?;
             Ok(DecodedImage {
-                width: w,
-                height: h,
-                components: num_comp,
+                width: jp2_image.width,
+                height: jp2_image.height,
+                components: jp2_image.components.len() as u32,
                 bpc: 8,
-                data,
+                data: jpx_samples(&jp2_image)?,
                 source_format: ImageFormat::Jpeg2000,
             })
         }
         Some(b"JBIG2Decode") => {
-            let pages = justbig2::decode_embedded(raw_data).map_err(|e| {
+            let pages = justbig2::decode_embedded_with_limit(raw_data, JBIG2_LIMIT).map_err(|e| {
                 JustPdfError::StreamDecode {
                     filter: "JBIG2Decode".into(),
                     detail: format!("JBIG2 decode error: {e}"),
@@ -174,7 +242,8 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict) -> Result<DecodedImage> {
             // JBIG2 convention: 1=black→0x00, 0=white→0xFF
             let w = page.width;
             let h = page.height;
-            let pixel_count = (w * h) as usize;
+            check_size(w, h)?;
+            let pixel_count = w as usize * h as usize;
             let mut data = Vec::with_capacity(pixel_count);
             for y in 0..h {
                 for x in 0..w {
