@@ -42,7 +42,8 @@ pub struct TextChar {
     /// Font name (resource name); empty for a font an ExtGState's `/Font`
     /// set through `gs`.
     pub font_name: String,
-    /// Character advance width in user space.
+    /// Width the font gives the character, in user space. In vertical writing
+    /// this is not the distance to the next character.
     pub width: f64,
 }
 
@@ -541,6 +542,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                vertical: None,
             },
         );
 
@@ -600,6 +602,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                vertical: None,
             },
         );
 
@@ -743,6 +746,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                vertical: None,
             },
         );
 
@@ -847,6 +851,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                vertical: None,
             },
         );
 

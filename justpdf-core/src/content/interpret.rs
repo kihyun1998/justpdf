@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use crate::content::{ContentOp, Operand, parse_content_stream};
 use crate::font::{
-    Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, descendant_font, parse_font_info,
-    resolve_font_entries, type0_encoding_cmap,
+    Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, descendant_font,
+    parse_font_info, resolve_font_entries, type0_encoding_cmap,
 };
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::ocg::{self, OCConfig};
@@ -122,6 +122,7 @@ pub(crate) struct ResolvedFont {
     pub(crate) cmap: Option<ToUnicodeCMap>,
     /// A Type0 font's encoding CMap, codes to CIDs.
     pub(crate) encoding: Option<EncodingCMap>,
+    pub(crate) vertical: Option<VerticalMetrics>,
 }
 
 impl ResolvedFont {
@@ -159,19 +160,25 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
     }
 
     let mut encoding = None;
+    let mut vertical = None;
     if font_dict.get_name(b"Subtype") == Some(b"Type0") {
-        resolve_type0_descendant(doc, &font_dict, &mut info);
-        encoding = Some(type0_encoding_cmap(
+        let descendant = resolve_type0_descendant(doc, &font_dict, &mut info);
+        let cmap = type0_encoding_cmap(
             &font_dict,
             |r| doc.resolve(r).ok(),
             |dict, data| doc.decode_stream(dict, data).ok(),
-        ));
+        );
+        if cmap.wmode() == 1 {
+            vertical = Some(VerticalMetrics::parse(&descendant));
+        }
+        encoding = Some(cmap);
     }
 
     ResolvedFont {
         info,
         cmap,
         encoding,
+        vertical,
     }
 }
 
@@ -196,9 +203,13 @@ fn resolve_to_unicode(doc: &PdfDocument, font_dict: &PdfDict) -> Option<ToUnicod
     }
 }
 
-fn resolve_type0_descendant(doc: &PdfDocument, font_dict: &PdfDict, info: &mut FontInfo) {
+fn resolve_type0_descendant(
+    doc: &PdfDocument,
+    font_dict: &PdfDict,
+    info: &mut FontInfo,
+) -> PdfDict {
     let Some(descendant) = descendant_font(font_dict, |r| doc.resolve(r).ok()) else {
-        return;
+        return PdfDict::new();
     };
     let descendant = resolve_font_entries(&descendant, |r| doc.resolve(r).ok());
     let descendant_info = parse_font_info(&descendant);
@@ -207,6 +218,7 @@ fn resolve_type0_descendant(doc: &PdfDocument, font_dict: &PdfDict, info: &mut F
         info.descriptor = descendant_info.descriptor;
     }
     info.encoding = Encoding::Identity;
+    descendant
 }
 
 // ---------------------------------------------------------------------------
@@ -438,12 +450,24 @@ impl Default for TextState {
 }
 
 impl TextState {
+    fn is_vertical(&self) -> bool {
+        self.font.as_ref().is_some_and(|f| f.vertical.is_some())
+    }
+
+    fn displacement_scale(&self) -> f64 {
+        if self.is_vertical() {
+            1.0
+        } else {
+            self.horiz_scaling
+        }
+    }
+
     pub(crate) fn tj_displacement(&self, adjustment: f64) -> f64 {
-        -adjustment / 1000.0 * self.font_size * self.horiz_scaling
+        -adjustment / 1000.0 * self.font_size * self.displacement_scale()
     }
 
     pub(crate) fn tj_adjustment(&self, displacement: f64) -> Option<f64> {
-        let adjustment = -displacement * 1000.0 / (self.font_size * self.horiz_scaling);
+        let adjustment = -displacement * 1000.0 / (self.font_size * self.displacement_scale());
         adjustment.is_finite().then_some(adjustment)
     }
 }
@@ -867,6 +891,7 @@ impl Interpreter {
         let tc = self.gs.text.char_spacing;
         let tw = self.gs.text.word_spacing;
         let th = self.gs.text.horiz_scaling;
+        let displacement_scale = self.gs.text.displacement_scale();
         let rise = self.gs.text.text_rise;
 
         let mut i = 0;
@@ -882,7 +907,13 @@ impl Interpreter {
             };
 
             let w0 = font.map(|f| f.char_width(cid)).unwrap_or(500.0);
-            let trm = self.text_rendering_matrix(tfs, th, rise);
+            let vertical = font
+                .and_then(|f| f.vertical.as_ref())
+                .map(|metrics| metrics.get(cid, w0));
+            let mut trm = self.text_rendering_matrix(tfs, th, rise);
+            if let Some(v) = vertical {
+                trm = Matrix::translate(-v.v_x / 1000.0, -v.v_y / 1000.0).concat(&trm);
+            }
             let (w, lo, hi) = (w0 / 1000.0, bottom / 1000.0, top / 1000.0);
             let quad = [
                 trm.transform_point(0.0, lo),
@@ -892,9 +923,10 @@ impl Interpreter {
             ];
 
             // Glyph displacement (§9.4.4): word spacing applies to code 32.
-            let advance = (w0 / 1000.0 * tfs + tc) * th;
+            let glyph_advance = vertical.map_or(w0, |v| v.w1y);
+            let advance = (glyph_advance / 1000.0 * tfs + tc) * displacement_scale;
             let displacement = if code == 32 {
-                advance + tw * th
+                advance + tw * displacement_scale
             } else {
                 advance
             };
@@ -917,7 +949,7 @@ impl Interpreter {
                 &self.gs,
             );
 
-            self.tm = Matrix::translate(displacement, 0.0).concat(&self.tm);
+            self.advance(displacement);
 
             i += byte_len;
         }
@@ -939,9 +971,17 @@ impl Interpreter {
                 Operand::Real(n) => *n,
                 _ => continue,
             };
-            let displacement = self.gs.text.tj_displacement(adjustment);
-            self.tm = Matrix::translate(displacement, 0.0).concat(&self.tm);
+            self.advance(self.gs.text.tj_displacement(adjustment));
         }
+    }
+
+    fn advance(&mut self, displacement: f64) {
+        let (tx, ty) = if self.gs.text.is_vertical() {
+            (0.0, displacement)
+        } else {
+            (displacement, 0.0)
+        };
+        self.tm = Matrix::translate(tx, ty).concat(&self.tm);
     }
 
     /// Trm = [Tfs×Th 0 0 Tfs 0 Ts] × Tm × CTM (§9.4.4).
@@ -1058,6 +1098,7 @@ mod tests {
             },
             cmap: None,
             encoding: None,
+            vertical: None,
         })
     }
 
@@ -1256,6 +1297,56 @@ mod tests {
         let rec = run(&ops, &mut res, InterpretOptions::default());
         let displacements: Vec<f64> = rec.glyphs.iter().map(|g| g.displacement).collect();
         assert_eq!(displacements, [(5.0 + 2.0) / 2.0, (5.0 + 2.0 + 3.0) / 2.0]);
+    }
+
+    fn vertical_font() -> Rc<ResolvedFont> {
+        let mut font = ResolvedFont::clone(&font(1000.0, None));
+        font.vertical = Some(VerticalMetrics::parse(&PdfDict::new()));
+        Rc::new(font)
+    }
+
+    #[test]
+    fn a_vertical_glyph_is_boxed_where_it_is_drawn_and_displaced_along_y() {
+        let mut res = resources(&[("F1", vertical_font())]);
+        let ops = vec![
+            op("BT", vec![]),
+            op("Tf", vec![name("F1"), int(10)]),
+            op("Td", vec![int(300), int(700)]),
+            op("Tj", vec![string("abc")]),
+            op("Tc", vec![int(2)]),
+            op("Tw", vec![int(3)]),
+            op("Tz", vec![int(50)]),
+            op("Tj", vec![string("d ")]),
+        ];
+        let rec = run(&ops, &mut res, InterpretOptions::default());
+
+        let origins: Vec<_> = rec.glyphs.iter().map(|g| g.trm_origin).collect();
+        for (origin, y) in origins.iter().zip([691.2, 681.2, 671.2]) {
+            assert_point(*origin, (295.0, y));
+        }
+        assert_quad(
+            rec.glyphs[0].quad,
+            [
+                (295.0, 688.7),
+                (305.0, 688.7),
+                (305.0, 701.2),
+                (295.0, 701.2),
+            ],
+        );
+        let displacements: Vec<f64> = rec.glyphs.iter().map(|g| g.displacement).collect();
+        assert_eq!(displacements, [-10.0, -10.0, -10.0, -8.0, -5.0]);
+    }
+
+    #[test]
+    fn a_vertical_tj_adjustment_does_not_take_horizontal_scaling() {
+        let state = TextState {
+            font: Some(vertical_font()),
+            font_size: 10.0,
+            horiz_scaling: 0.5,
+            ..TextState::default()
+        };
+        assert_eq!(state.tj_displacement(-700.0), 7.0);
+        assert_eq!(state.tj_adjustment(7.0), Some(-700.0));
     }
 
     #[test]

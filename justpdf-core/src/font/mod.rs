@@ -11,6 +11,7 @@ pub mod recovery;
 mod standard14;
 pub mod subset;
 pub mod type3;
+mod vertical_metrics;
 
 pub use cmap::ToUnicodeCMap;
 pub(crate) use encoder::FontEncoder;
@@ -33,6 +34,7 @@ pub use glyph_select::{
     truetype_glyph_candidates,
 };
 pub use standard14::{is_standard14, standard14_ascent_descent, standard14_widths};
+pub use vertical_metrics::{VerticalMetric, VerticalMetrics};
 
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 
@@ -254,9 +256,10 @@ pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
 
 /// A copy of the font dictionary `dict` whose indirect `/Widths` (and each
 /// indirect element of that array), `/FirstChar`, `/LastChar`, `/Encoding`,
-/// `/FontDescriptor`, and a CID font's `/W` (with the arrays and values
-/// inside it) and `/DW` are replaced by what `resolve` returns for them. A reference `resolve`
-/// returns `None` for is left as it is.
+/// `/FontDescriptor`, and a CID font's `/W` and `/W2` (with the arrays and
+/// values inside them), `/DW` and `/DW2` (with its elements) are replaced by
+/// what `resolve` returns for them. A reference `resolve` returns `None` for
+/// is left as it is.
 pub fn resolve_font_entries(
     dict: &PdfDict,
     mut resolve: impl FnMut(&IndirectRef) -> Option<PdfObject>,
@@ -269,6 +272,8 @@ pub fn resolve_font_entries(
         b"Encoding",
         b"W",
         b"DW",
+        b"W2",
+        b"DW2",
         b"FontDescriptor",
     ] {
         if let Some(PdfObject::Reference(r)) = resolved.get(key)
@@ -286,19 +291,23 @@ pub fn resolve_font_entries(
             })
             .collect()
     };
-    if let Some(PdfObject::Array(widths)) = resolved.get(b"Widths") {
-        let widths = resolve_elements(widths);
-        resolved.insert(b"Widths".to_vec(), PdfObject::Array(widths));
+    for key in [&b"Widths"[..], b"DW2"] {
+        if let Some(PdfObject::Array(values)) = resolved.get(key) {
+            let values = resolve_elements(values);
+            resolved.insert(key.to_vec(), PdfObject::Array(values));
+        }
     }
-    if let Some(PdfObject::Array(w)) = resolved.get(b"W") {
-        let w = resolve_elements(w)
-            .into_iter()
-            .map(|o| match o {
-                PdfObject::Array(list) => PdfObject::Array(resolve_elements(&list)),
-                other => other,
-            })
-            .collect();
-        resolved.insert(b"W".to_vec(), PdfObject::Array(w));
+    for key in [&b"W"[..], b"W2"] {
+        if let Some(PdfObject::Array(entries)) = resolved.get(key) {
+            let entries = resolve_elements(entries)
+                .into_iter()
+                .map(|o| match o {
+                    PdfObject::Array(list) => PdfObject::Array(resolve_elements(&list)),
+                    other => other,
+                })
+                .collect();
+            resolved.insert(key.to_vec(), PdfObject::Array(entries));
+        }
     }
     resolved
 }

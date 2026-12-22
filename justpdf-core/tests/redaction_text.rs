@@ -19,7 +19,7 @@ use redact::{assert_not_in_file, document, stream, with_redactions_applied};
 
 type Shown = Vec<(String, f64, f64)>;
 
-const FONTS: &str = "/Font << /F1 5 0 R /F2 7 0 R >>";
+const FONTS: &str = "/Font << /F1 5 0 R /F2 7 0 R /F3 14 0 R >>";
 
 const ZERO_WIDTH: u8 = b'z';
 
@@ -50,6 +50,12 @@ fn objects(content: &str, area: [f64; 4]) -> Vec<(u32, String)> {
             8,
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /DW 500 /CIDSystemInfo \
              << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                .into(),
+        ),
+        (
+            14,
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-V \
+             /DescendantFonts [8 0 R] >>"
                 .into(),
         ),
     ]
@@ -291,6 +297,45 @@ fn two_byte_codes_are_erased_whole() {
     );
     let xs: Vec<f64> = shown(&output).into_iter().map(|c| c.1).collect();
     assert_eq!(xs, [20.0, 30.0]);
+}
+
+#[test]
+fn only_the_vertical_glyph_in_the_area_goes_and_the_rest_keep_their_positions() {
+    let output = redacted(
+        "BT /F3 10 Tf 100 150 Td <C380C381C382> Tj ET",
+        [98.0, 132.0, 102.0, 136.0],
+    );
+    assert_shown(
+        &output,
+        &[
+            run("À", (97.5, 141.2), (0.0, 0.0)),
+            run("Â", (97.5, 121.2), (0.0, 0.0)),
+        ],
+    );
+}
+
+#[test]
+fn erased_vertical_glyphs_leave_their_unscaled_spacing_and_adjustments() {
+    let output = redacted(
+        "BT /F3 10 Tf 2 Tc 3 Tw 50 Tz 100 150 Td [<C380C381> 200 <0020C382> -300 <C383>] TJ ET",
+        [99.0, 124.0, 101.0, 132.0],
+    );
+    assert_shown(
+        &output,
+        &[
+            run("À", (98.75, 141.2), (0.0, 0.0)),
+            run("Ã", (98.75, 113.2), (0.0, 0.0)),
+        ],
+    );
+}
+
+#[test]
+fn vertical_text_at_size_zero_keeps_the_positions_its_spacing_gives() {
+    let output = redacted(
+        "BT /F3 0 Tf -7 Tc 50 Tz 100 150 Td <C380C381C382> Tj ET",
+        [98.0, 142.0, 102.0, 144.0],
+    );
+    assert_shown(&output, &[run("ÀÂ", (100.0, 150.0), (0.0, -14.0))]);
 }
 
 #[test]
