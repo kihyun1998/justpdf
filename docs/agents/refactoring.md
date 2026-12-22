@@ -17,3 +17,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - The `/W` and `/W2` readers (`parse_cid_widths`, `VerticalMetrics`) are not merged on the back of another change: it breaks the public `CIDWidthEntry` and can change the widths read from a malformed `/W` (#313).
 - Existing code is not deleted because every test passes without it; an input that needs it is looked for first, and gets a test: the tie-break of the line sort was taken out that way, and horizontal lines came out split differently (#323).
 - The text grouping code (`text/mod.rs`, `text/layout.rs`) is not tidied, nor its unused public `group_into_blocks_with_dehyphenation` removed, on the back of another change: a fix stays apart from a tidy-up (#323).
+- The integer branch of `fmt_f` in `svg_device.rs` stays: without it integers format about five times slower (#486).
