@@ -6,6 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use justpdf_core::embedded_file::add_embedded_file;
+use justpdf_core::writer::DocumentModifier;
+use justpdf_core::{PdfDocument, PdfObject};
+
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_justpdf"))
 }
@@ -310,4 +314,51 @@ fn non_verbose_omits_breakdown() {
         !stderr.contains("Images found:"),
         "no breakdown without --verbose, got: {stderr}"
     );
+}
+
+fn invoice(dir: &Path) -> PathBuf {
+    let doc = PdfDocument::open(&fixture()).unwrap();
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    let spec = add_embedded_file(&mut modifier, "invoice.xml", b"<invoice/>", None, None).unwrap();
+    let catalog_num = modifier.catalog_ref().obj_num;
+    let mut catalog = modifier
+        .find_object_pub(catalog_num)
+        .and_then(PdfObject::as_dict)
+        .unwrap()
+        .clone();
+    catalog.insert(
+        b"AF".to_vec(),
+        PdfObject::Array(vec![PdfObject::Reference(spec)]),
+    );
+    modifier.set_object(catalog_num, PdfObject::Dict(catalog));
+    let path = dir.join("invoice.pdf");
+    std::fs::write(&path, modifier.build().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn reports_the_standard_it_kept_the_document_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.pdf");
+    let input = invoice(dir.path());
+    for (input, preset, reported) in [
+        (&input, "extreme", 1),
+        (&input, "medium", 0),
+        (&fixture(), "extreme", 0),
+    ] {
+        let output = bin()
+            .arg("compress")
+            .arg(input)
+            .args(["--preset", preset, "-o"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines = stderr
+            .lines()
+            .filter(|line| *line == "Preserved for conformance: associated files")
+            .count();
+        assert_eq!(lines, reported, "{preset}: {stderr}");
+    }
 }

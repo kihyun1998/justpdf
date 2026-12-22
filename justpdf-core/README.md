@@ -51,7 +51,7 @@ std::fs::write("output.pdf", &compressed)?;
 - **PDF parsing & writing** — incremental updates, object streams, cross-reference streams
 - **Unicode text on pages** — caller-supplied TrueType fonts (`.ttf`, `.ttc` faces) embedded as subset Type0 fonts with fallback chains, so Korean, Japanese, Chinese and Cyrillic text draws and extracts back (no shaping or bidi yet)
 - **Text extraction** — Unicode, CJK, ToUnicode CMap support
-- **Compression engine** (the `extreme` preset also removes embedded files — #58) — JPEG re-encoding, image downscaling, font subsetting, stream dedup, Flate re-compression, unused-resource removal, metadata stripping, grayscale conversion, DPI-aware scaling
+- **Compression engine** (`high` strips metadata and `extreme` also embedded files and JavaScript, except what a declared PDF/A, PDF/UA or associated file needs) — JPEG re-encoding, image downscaling, font subsetting, stream dedup, Flate re-compression, unused-resource removal, metadata stripping, grayscale conversion, DPI-aware scaling
 - **4 compression presets** — `low`, `medium`, `high`, `extreme` + fully custom options (encrypted input must be decrypted first)
 - **Encryption & decryption** — RC4, AES-128, AES-256 (R2–R6)
 - **Digital signatures** — sign, detect, verify (PKCS#7/CMS; verification supports RSA with SHA-256/384/512)

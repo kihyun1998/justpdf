@@ -1,5 +1,7 @@
 #[path = "common/bytes.rs"]
 mod bytes;
+#[path = "common/file.rs"]
+mod file;
 #[path = "common/page.rs"]
 mod page;
 #[path = "common/pdf.rs"]
@@ -10,6 +12,7 @@ mod redact;
 mod signer;
 
 use bytes::contains;
+use file::{assert_not_in_file, stream};
 use justpdf_core::PdfDocument;
 use justpdf_core::annot::redact::apply_redactions;
 use justpdf_core::annot::{AnnotationType, get_annotations};
@@ -19,7 +22,7 @@ use justpdf_core::sign::{SigningOptions, sign_pdf};
 use justpdf_core::writer::object_stream::CompressedObjInfo;
 use justpdf_core::writer::{DocumentModifier, incremental_save, pack_object_streams};
 use page::page_content;
-use redact::{assert_not_in_file, stream, with_redactions_applied};
+use redact::with_redactions_applied;
 use signer::{CERT, KEY};
 
 const CONTENT: &str = "BT /F1 12 Tf 72 100 Td (Secret) Tj ET";

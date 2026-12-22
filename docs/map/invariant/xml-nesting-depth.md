@@ -13,6 +13,8 @@ Seven walkers in five format modules recurse over roxmltree nodes, and none call
 
 ZUGFeRD in `justpdf-special` parses with roxmltree too, but walks only with roxmltree's own iterators (`descendants`, `children`), which do not recurse (inferred). A new walker written as plain recursion, or a downgrade of roxmltree, reopens the abort for that format alone.
 
+Core reads the PDF/A and PDF/UA declaration out of XMP without roxmltree: `conformance.rs — each_property` scans tags left to right in one loop and builds no tree, so nesting costs it nothing (inferred, #58). It is outside the rule as long as it stays a scan.
+
 ## Territories it holds in
 - [SVG input](../territory/svg-input.md) — `parse_node`, `collect_text_content`.
 - [EPUB input](../territory/epub-input.md) — `extract_text_recursive`.

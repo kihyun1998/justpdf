@@ -29,7 +29,7 @@ From reading the source; no record governs it.
 
 ## Blast radius
 - [ZUGFeRD](zugferd.md) — `justpdf-special`'s invoice reader finds the XML by `FileSpec::filename` from `read_embedded_files` and reads it with `extract_file`; a change to the filename decoding or the MD5 refusal changes which invoices it finds.
-- [Compress stripping](compress-stripping.md) — `strip_extras` deletes the whole `EmbeddedFiles` tree, which takes a Factur-X/ZUGFeRD invoice with it (#58).
+- [Compress stripping](compress-stripping.md) — `strip_extras` deletes the whole `EmbeddedFiles` tree and the `/AF` references to embedded files; that note says when they stay (#58).
 - [Stream filters](stream-filters.md) — `extract_file` returns what `decode_stream` gives, within its decoded-size limit (#161).
 - [Sanitize](sanitize.md) — ADR 0005's attachments category removes this tree whole, plus `/AF` and FileAttachment annotations this module does not read (not built: #310).
 - [Facade](facade.md) — `Document::embedded_files` returns `FileSpec`, so a field change is a public API change.
@@ -40,4 +40,3 @@ From reading the source; no record governs it.
 - There is no depth limit: extreme depth without a cycle can overflow the stack (inferred). Tracked: #122
 - Name-tree values are resolved outside the visit budget. Tracked: #135
 - File names are written as BOM-less UTF-8, and non-BOM strings read as lossy UTF-8. Tracked: #33
-- `extreme` removes attachments, and `high` removes the PDF/A and Factur-X XMP (decided on #58: detect and preserve). Tracked: #58

@@ -4,6 +4,8 @@
 //! downscaling oversized images, and performing structural optimization
 //! (garbage collection, deduplication, object stream packing).
 
+mod strip;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::content::parse_content_stream;
@@ -15,6 +17,7 @@ use crate::parser::PdfDocument;
 use crate::writer::clean::merge_duplicates;
 use crate::writer::encode::{encode_flate, encode_flate_best};
 use crate::writer::modify::DocumentModifier;
+use strip::strip_non_essential;
 
 /// Compression options.
 #[derive(Debug, Clone)]
@@ -33,9 +36,22 @@ pub struct CompressOptions {
     pub font_subsetting: bool,
     /// Remove unused resources (fonts, images, ExtGState) from page Resources.
     pub remove_unused_resources: bool,
-    /// Remove metadata (XMP, StructTreeRoot, thumbnails, OutputIntents, etc).
+    /// Remove the catalog's XMP metadata, structure tree, output intents,
+    /// `/MarkInfo` and `/PieceInfo`, and the pages' thumbnails, `/PieceInfo`
+    /// and `/LastModified`. A document that declares PDF/A (`pdfaid:part` in
+    /// its XMP) or associated files (catalog `/AF`) keeps its XMP and output
+    /// intents; PDF/A level A keeps its structure tree and `/MarkInfo` too,
+    /// and PDF/UA (`pdfuaid:part`) keeps those two and its XMP. See
+    /// [`CompressStats::conformance_preserved`].
     pub strip_metadata: bool,
-    /// Remove embedded files, JavaScript, and other non-essential data.
+    /// Remove embedded files, with the `/AF` references to them, and
+    /// JavaScript. The files stay in a document that declares PDF/A or
+    /// associated files, a PDF/UA document keeps those of its structure
+    /// elements, and a FileAttachment annotation always keeps its file.
+    /// JavaScript goes from the name tree, `/OpenAction`, `/Next` chains, and
+    /// the actions of annotations, form fields, outline items and
+    /// presentation steps, whose other actions stay; the catalog's and the
+    /// pages' `/AA` go whole.
     pub strip_extras: bool,
     /// Convert color images to grayscale (extreme preset option).
     pub grayscale: bool,
@@ -79,7 +95,8 @@ impl CompressOptions {
         }
     }
 
-    /// Strong compression for web/email.
+    /// Strong compression for web/email. Also strips metadata
+    /// (`strip_metadata`), except what a declared standard needs.
     pub fn preset_high() -> Self {
         Self {
             jpeg_quality: Some(65),
@@ -96,7 +113,9 @@ impl CompressOptions {
         }
     }
 
-    /// Maximum compression, noticeable quality loss.
+    /// Maximum compression, noticeable quality loss. Also strips metadata,
+    /// embedded files and JavaScript (`strip_metadata`, `strip_extras`),
+    /// except what a declared standard needs.
     pub fn preset_extreme() -> Self {
         Self {
             jpeg_quality: Some(40),
@@ -139,8 +158,15 @@ pub struct CompressStats {
     pub streams_recompressed: usize,
     pub fonts_subsetted: usize,
     pub unused_resources_removed: usize,
+    /// Places `strip_metadata` and `strip_extras` removed something from: a
+    /// key, or a JavaScript action or embedded file reference in a list.
     pub metadata_items_stripped: usize,
     pub images_grayscaled: usize,
+    /// The standards the document declares for which `strip_metadata` or
+    /// `strip_extras` left something in place: `"PDF/A-3B"`, `"PDF/UA-1"`,
+    /// `"associated files"`, joined by `", "`. `None` when neither held
+    /// anything back.
+    pub conformance_preserved: Option<String>,
 }
 
 /// PDF analysis result (pre-compression preview).
@@ -1872,122 +1898,6 @@ fn remove_unused_names(subdict: &mut PdfDict, used: &HashSet<Vec<u8>>) -> usize 
         subdict.remove(name);
     }
     unused.len()
-}
-
-/// Strip metadata, structure trees, thumbnails, and other non-essential data.
-///
-/// What gets removed depends on the options:
-/// - `strip_metadata`: XMP metadata, StructTreeRoot, thumbnails, OutputIntents,
-///   PieceInfo, LastModified
-/// - `strip_extras`: embedded files, JavaScript/actions (in addition to above)
-fn strip_non_essential(
-    modifier: &mut DocumentModifier,
-    options: &CompressOptions,
-    stats: &mut CompressStats,
-) {
-    let catalog_obj_num = modifier.catalog_ref().obj_num;
-
-    // Get catalog dict
-    let catalog = match find_object_dict(catalog_obj_num, modifier) {
-        Some(d) => d,
-        None => return,
-    };
-
-    let mut new_catalog = catalog.clone();
-    let mut changed = false;
-
-    // Keys to remove from Catalog when strip_metadata is enabled
-    if options.strip_metadata {
-        let metadata_keys: &[&[u8]] = &[
-            b"Metadata",       // XMP metadata stream
-            b"StructTreeRoot", // Structure tree (accessibility)
-            b"OutputIntents",  // Output intent / ICC profiles
-            b"PieceInfo",      // App-specific data
-            b"MarkInfo",       // Marked content info (related to StructTreeRoot)
-        ];
-        for key in metadata_keys {
-            if new_catalog.remove(key).is_some() {
-                stats.metadata_items_stripped += 1;
-                changed = true;
-            }
-        }
-    }
-
-    // Keys to remove from Catalog when strip_extras is enabled
-    if options.strip_extras {
-        // Remove EmbeddedFiles and JavaScript from Names dict
-        if let Some(PdfObject::Reference(names_ref)) = new_catalog.get(b"Names") {
-            let names_obj_num = names_ref.obj_num;
-            if let Some(mut names_dict) = find_object_dict(names_obj_num, modifier) {
-                let extra_keys: &[&[u8]] = &[b"EmbeddedFiles", b"JavaScript"];
-                let mut names_changed = false;
-                for key in extra_keys {
-                    if names_dict.remove(key).is_some() {
-                        stats.metadata_items_stripped += 1;
-                        names_changed = true;
-                    }
-                }
-                if names_changed {
-                    modifier.set_object(names_obj_num, PdfObject::Dict(names_dict));
-                }
-            }
-        } else if let Some(PdfObject::Dict(names_dict)) = new_catalog.get(b"Names") {
-            let mut nd = names_dict.clone();
-            let extra_keys: &[&[u8]] = &[b"EmbeddedFiles", b"JavaScript"];
-            for key in extra_keys {
-                if nd.remove(key).is_some() {
-                    stats.metadata_items_stripped += 1;
-                    changed = true;
-                }
-            }
-            new_catalog.insert(b"Names".to_vec(), PdfObject::Dict(nd));
-        }
-    }
-
-    if changed {
-        modifier.set_object(catalog_obj_num, PdfObject::Dict(new_catalog));
-    }
-
-    // Strip page-level items: thumbnails (/Thumb) and page actions (/AA)
-    let mut page_updates: Vec<(u32, PdfDict)> = Vec::new();
-
-    for (obj_num, obj) in modifier.writer().objects.iter() {
-        if let PdfObject::Dict(dict) = obj {
-            if dict.get_name(b"Type") != Some(b"Page") {
-                continue;
-            }
-            let mut new_dict = dict.clone();
-            let mut page_changed = false;
-
-            if options.strip_metadata {
-                if new_dict.remove(b"Thumb").is_some() {
-                    stats.metadata_items_stripped += 1;
-                    page_changed = true;
-                }
-                if new_dict.remove(b"PieceInfo").is_some() {
-                    stats.metadata_items_stripped += 1;
-                    page_changed = true;
-                }
-                if new_dict.remove(b"LastModified").is_some() {
-                    stats.metadata_items_stripped += 1;
-                    page_changed = true;
-                }
-            }
-
-            if options.strip_extras && new_dict.remove(b"AA").is_some() {
-                stats.metadata_items_stripped += 1;
-                page_changed = true;
-            }
-
-            if page_changed {
-                page_updates.push((*obj_num, new_dict));
-            }
-        }
-    }
-
-    for (obj_num, dict) in page_updates {
-        modifier.set_object(obj_num, PdfObject::Dict(dict));
-    }
 }
 
 /// Deduplicate streams whose dictionary (without `/Length`) and data are both

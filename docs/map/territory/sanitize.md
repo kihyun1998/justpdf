@@ -32,7 +32,6 @@ All from ADR 0005 and the agent briefs on #310 (2026-10-10) and #321; none of it
 What does not exist:
 - the operation, its options and its report (the #310 brief: `sanitize(modifier, doc, &SanitizeOptions) -> Result<SanitizeReport>` in `justpdf-core`, shaped like `apply_redactions`);
 - a way to drop the trailer `/Info`: `DocumentModifier` holds `info_num` and only `set_info` changes it;
-- PDF/A and PDF/UA detection from XMP (`git grep pdfaid` finds nothing; #58 needs the same);
 - a call that marks a sanitized modifier for `incremental_save` to refuse (the redaction flag exists since #213: `mark_redactions_applied`; where the mark goes relative to reads and changes is in [Redaction](redaction.md)'s Blast radius);
 - a way for the interpreter to report path and image boxes and the crop box test (#321).
 
@@ -40,7 +39,8 @@ Where a first slice would start, on existing symbols:
 - `justpdf-core/src/annot/redact.rs — apply_redactions`: the `(modifier, doc)` shape the operation copies.
 - `justpdf-core/src/outline/builder.rs — remove_outlines`; `justpdf-core/src/outline/parse.rs — read_named_destinations` (names to rewrite into explicit arrays).
 - `justpdf-core/src/page_label.rs — read_page_labels`, `set_page_labels` (rewrite without `/P`).
-- `justpdf-core/src/writer/compress.rs — strip_non_essential` (private): already removes the catalog XMP, `/PieceInfo`, the `EmbeddedFiles` and `JavaScript` name trees and page `/AA` for compression's `strip_metadata`/`strip_extras`, without the PDF/A exception.
+- `justpdf-core/src/conformance.rs — declared_conformance` (crate-private, #58): the PDF/A and PDF/UA declaration of a decoded XMP packet.
+- `justpdf-core/src/writer/compress/strip.rs — strip_non_essential` (private): already removes the catalog XMP, `/PieceInfo`, embedded files and JavaScript, `/Next` chains included, for compression's `strip_metadata`/`strip_extras`. For a declared standard it keeps the whole XMP packet, where ADR 0005 keeps only the declarations.
 - `justpdf-core/src/writer/modify.rs — DocumentModifier::garbage_collect`, `DocumentModifier::set_info`, `incremental_save`.
 - For unseen content: `justpdf-core/src/content/interpret.rs — interpret`, `ContentVisitor`, `Glyph` (its `quad` and `hidden`), `TextState::render_mode`; `justpdf-core/src/ocg/parse.rs — is_ocg_visible`, `is_ocmd_visible`. The interpreter already reads `BDC /OC` and reports `Glyph::hidden` under the default configuration (a step past what #321's brief describes); it does not track clipping.
 
@@ -55,7 +55,7 @@ Where a first slice would start, on existing symbols:
 ## Blast radius
 - [Redaction](redaction.md) — ADR 0005 draws the line between the two by position; both refuse incremental save through one mechanism (#213), and the unseen-content categories filter page content through the interpreter redaction uses (#209).
 - [Content interpreter](content-interpreter.md) — glyph boxes, render mode and optional-content visibility for unseen content come from it; a change there changes what sanitize removes.
-- [Compress stripping](compress-stripping.md) — removes part of the same categories for file size, without the PDF/A exception (#58); the two must not disagree on what a category holds.
+- [Compress stripping](compress-stripping.md) — removes part of the same categories for file size, and keeps more of a document that declares a standard (#58); the two must not disagree on what a category holds.
 - [Outlines](outlines.md), [Page labels](page-labels.md), [Embedded files](embedded-files.md), [Actions](actions.md), [Annotations](annotations.md) — each holds a category's data; the forms those modules read are the forms sanitize must find.
 - [Document modifier](document-modifier.md) — `build` writes unlinked objects (#39), so removal depends on sanitize garbage-collecting; dropping `/Info` needs a new modifier operation.
 - [Incremental save](incremental-save.md) — must refuse a sanitized modifier (#213).
@@ -64,4 +64,3 @@ Where a first slice would start, on existing symbols:
 ## Known holes / open
 - The operation is not built. Tracked: #310 (unpainted text), #321 (unseen content in the page)
 - #310 waited on #213 (the no-incremental-save flag), which is built; #321 by #310 and #209 (per-glyph filtering through the shared interpreter).
-- PDF/A and PDF/UA detection is wanted by both sanitize and compression. Tracked: #58

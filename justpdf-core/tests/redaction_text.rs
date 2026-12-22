@@ -1,5 +1,7 @@
 #[path = "common/bytes.rs"]
 mod bytes;
+#[path = "common/file.rs"]
+mod file;
 #[path = "common/page.rs"]
 mod page;
 #[path = "common/pdf.rs"]
@@ -8,6 +10,7 @@ mod pdf;
 mod redact;
 
 use bytes::contains;
+use file::{assert_not_in_file, stream};
 use justpdf_core::PdfDocument;
 use justpdf_core::annot::redact::apply_redactions;
 use justpdf_core::object::{PdfDict, PdfObject};
@@ -15,7 +18,7 @@ use justpdf_core::page::collect_pages;
 use justpdf_core::text::extract_page_text;
 use justpdf_core::writer::DocumentModifier;
 use page::page_content;
-use redact::{assert_not_in_file, document, stream, with_redactions_applied};
+use redact::{document, with_redactions_applied};
 
 type Shown = Vec<(String, f64, f64)>;
 

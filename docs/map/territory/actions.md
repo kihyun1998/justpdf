@@ -30,7 +30,7 @@ From reading the source; no record governs it.
 ## Blast radius
 - [Annotations](annotations.md), [Outlines](outlines.md) — read `/A` by hand (`/A /URI` for links, `/A /D` for outline items), not through this parser; a rule about what an action means, fixed here, stays wrong in those two.
 - [Outlines](outlines.md) — owns `Destination`; its integer-page handling is what this module writes back for GoTo and GoToR.
-- [Compress stripping](compress-stripping.md) — removes JavaScript and actions for `strip_extras` with its own key list, not this model; the two disagree on what counts as an action.
+- [Compress stripping](compress-stripping.md) — removes JavaScript actions for `strip_extras` by where an action stands and its `/S`, not through this model. It resolves references and follows `/Next` through them, which this parser does not (#58).
 - [Sanitize](sanitize.md) — ADR 0005 removes JavaScript and external actions by type, including through `/Next` chains (#310's brief); the type set and the chain rule here are the ones it must match (not built: #310).
 
 ## Known holes / open

@@ -4,10 +4,11 @@
 An indirect object can have any number of referrers. Code that overwrites one with content cut down to what a page or a font needs must know every use of that object: the new content is built from the uses of all referrers, or, where one referrer is not understood, the object is left as it is.
 
 ## Why it is cross-cutting
-Each technique in `writer/compress.rs` cuts a different kind of object and collects uses its own way. They share the reference index (`object_referrers`, `collect_reference_targets`), not the decision.
+Each technique in `writer/compress.rs` and `writer/compress/strip.rs` cuts a different kind of object and collects uses its own way. They share the reference index (`object_referrers`, `collect_reference_targets`), not the decision.
 
 ## Territories it holds in
 - [Font subsetting](../territory/font-subsetting.md) — `subset_embedded_fonts` cuts a FontFile2 stream once, for all the fonts that reach it, and only where every object between them is referenced from inside that chain.
+- [Compress stripping](../territory/compress-stripping.md) — `ReferenceStripper::keep_group` removes JavaScript actions and embedded file references from an indirect array or dictionary in place. What it removes goes for every user alike, so no user has to be known; an action other users may share is copied before anything is appended to its `/Next`.
 - [Compress unused resources](../territory/compress-unused-resources.md) — `remove_unused_resources` prunes a `/Resources` object or subdictionary against the union of its users, and only where it followed every reference to it. Uses that make no reference are missed (below).
 
 ## Where it does not hold yet
@@ -23,4 +24,4 @@ Each technique in `writer/compress.rs` cuts a different kind of object and colle
 Found three times, once per kind of object: #117, #139 and #420.
 
 ## Where it will recur
-**Code that overwrites an existing indirect object with less than it held.** Command: `rg -n 'set_object\(' justpdf-core/src/writer/compress.rs`. Re-encoding a stream to the same content is not subject to this. For each other hit, ask which referrers were read to build the new content, and what happens when another one exists.
+**Code that overwrites an existing indirect object with less than it held.** Command: `rg -n 'set_object\(|objects\[i\]' justpdf-core/src/writer/compress.rs justpdf-core/src/writer/compress/strip.rs`. Re-encoding a stream to the same content is not subject to this. For each other hit, ask which referrers were read to build the new content, and what happens when another one exists.

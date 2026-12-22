@@ -71,7 +71,7 @@ const advanced = compress_advanced(
 
 ### `compress(data, preset, allow_invalidating_signatures?)`
 
-Compress with a preset (`"low"`, `"medium"`, `"high"`, `"extreme"`). `extreme` also removes embedded files, which breaks ZUGFeRD/Factur-X invoices (#58).
+Compress with a preset (`"low"`, `"medium"`, `"high"`, `"extreme"`). `high` also strips metadata, and `extreme` embedded files and JavaScript as well. What a declared standard needs stays: a PDF that declares PDF/A, or associated files (Factur-X/ZUGFeRD invoices), keeps its XMP, output intents and embedded files, PDF/A level A and PDF/UA keep the structure tree, and PDF/UA the files its structure elements name. `conformance_preserved` on the result says so. The declaration is read, not validated.
 
 Compressing rewrites the whole file, which invalidates its signatures. A PDF whose `/SigFlags` has AppendOnly set (`analyze(data).signatures_append_only`) is refused with an error string unless `allow_invalidating_signatures` is `true`; omitted, it is `false`. The same holds for `compress_custom` and `compress_advanced`.
 
@@ -105,7 +105,8 @@ Analyze a PDF without compressing. Returns `pages`, `images`, `total_image_bytes
 | `streams_recompressed` | Streams re-compressed |
 | `fonts_subsetted` | Fonts subsetted |
 | `unused_resources_removed` | Unused resources removed |
-| `metadata_items_stripped` | Metadata items stripped |
+| `metadata_items_stripped` | Places metadata, embedded files or JavaScript were removed from |
+| `conformance_preserved` | The declared standards stripping left something in place for, such as `"PDF/A-3B, associated files"`; `undefined` when it held nothing back |
 
 ## Repository
 

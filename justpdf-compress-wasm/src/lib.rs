@@ -25,6 +25,7 @@ pub struct CompressResult {
     unused_resources_removed: u32,
     metadata_items_stripped: u32,
     images_grayscaled: u32,
+    conformance_preserved: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -99,6 +100,14 @@ impl CompressResult {
         self.images_grayscaled
     }
 
+    /// The standards the PDF declares for which stripping left something in
+    /// place, such as `"PDF/A-3B, associated files"`; `undefined` when
+    /// stripping held nothing back.
+    #[wasm_bindgen(getter)]
+    pub fn conformance_preserved(&self) -> Option<String> {
+        self.conformance_preserved.clone()
+    }
+
     /// Compression ratio (0.0–1.0). Lower = more compression.
     #[wasm_bindgen(getter)]
     pub fn ratio(&self) -> f64 {
@@ -143,6 +152,7 @@ fn stats_to_result(output: Vec<u8>, stats: compress::CompressStats) -> CompressR
         unused_resources_removed: stats.unused_resources_removed as u32,
         metadata_items_stripped: stats.metadata_items_stripped as u32,
         images_grayscaled: stats.images_grayscaled as u32,
+        conformance_preserved: stats.conformance_preserved,
     }
 }
 
@@ -308,8 +318,12 @@ mod tests {
     use super::*;
 
     fn pdf(sig_flags: &str) -> Vec<u8> {
+        pdf_with_catalog(&format!("/AcroForm << /Fields [] {sig_flags} >>"))
+    }
+
+    fn pdf_with_catalog(entries: &str) -> Vec<u8> {
         let objects = [
-            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] {sig_flags} >> >>"),
+            format!("<< /Type /Catalog /Pages 2 0 R {entries} >>"),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_string(),
         ];
@@ -364,6 +378,19 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn compress_reports_the_conformance_it_preserved() {
+        let associated =
+            pdf_with_catalog("/AF [<< /Type /Filespec /F (a.xml) /EF << /F 4 0 R >> >>]");
+        let preserved = |preset| {
+            compress_preset(&associated, preset, None)
+                .unwrap()
+                .conformance_preserved()
+        };
+        assert_eq!(preserved("extreme").as_deref(), Some("associated files"));
+        assert_eq!(preserved("low"), None);
     }
 
     #[test]

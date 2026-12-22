@@ -55,6 +55,10 @@ impl PdfDict {
         self.0.keys()
     }
 
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut PdfObject> {
+        self.0.values_mut()
+    }
+
     /// Get a value as i64, returning None if not an integer.
     pub fn get_i64(&self, key: &[u8]) -> Option<i64> {
         match self.get(key) {

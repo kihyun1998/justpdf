@@ -8,6 +8,7 @@
 pub mod action;
 pub mod annot;
 pub mod color;
+mod conformance;
 pub mod content;
 pub mod crypto;
 pub mod embedded_file;

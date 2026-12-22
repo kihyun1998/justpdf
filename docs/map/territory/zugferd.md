@@ -24,10 +24,9 @@ Status: read from the source only.
 
 ## Blast radius
 - [Embedded files](embedded-files.md) — the only input path; this module assumes every invoice attachment is in the `/Names/EmbeddedFiles` tree and that `extract_file` returns the decoded bytes.
-- [Compress stripping](compress-stripping.md) — `high` removes the PDF/A + Factur-X XMP and `extreme` removes the EmbeddedFiles name tree while `/AF` keeps the XML in the file (measured on #58, 2026-10-07), so after `extreme` this module no longer finds an invoice that is still there.
+- [Compress stripping](compress-stripping.md) — decides whether the name tree this module reads is still there after `extreme`; an invoice in a document that note's rule does not cover is no longer found (#58).
 
 ## Known holes / open
 - No test runs the lookup on a PDF with an invoice attachment; the two document tests use an empty PDF.
 - Profile and issue-date detection are substring and last-wins guesses (Design model).
 - Files reachable only through `/AF` are not found.
-- Compression strips what an invoice needs; decided on #58 (maintainer, 2026-10-07): detect PDF/A, PDF/UA and `/AF`, keep what they depend on, and report it. Tracked: #58

@@ -15,6 +15,7 @@ The table in `dev/pdf-compress-wasm-design.md` §4 records what each preset turn
 - Each preset's values are pinned by `test_preset_low_identity`, `test_preset_medium_identity`, `test_preset_high_identity` and `test_preset_extreme_identity` (added in #6). Changing a preset's values breaks these tests first.
 - **No preset turns `grayscale` on** (`preset_*`, read at 88b2a08). Grayscale is reached only through WASM `compress_advanced`, CLI `--grayscale`, or options a caller builds.
 - `structural` and `compress_streams` are on in every preset.
+- `high` and `extreme` hold back from a document that declares PDF/A, PDF/UA or associated files; the values are the same, the strip stage decides ([Compress stripping](compress-stripping.md), #58).
 - Each surface exposes a different set of knobs (read at 88b2a08):
   - WASM `compress` takes a preset name. `compress_custom` takes quality and DPI, and fixes the rest to a combination no preset has: `skip_below_bytes` 5,000, subsetting and unused-resource removal on, stripping off. `compress_advanced` takes quality, DPI and the five on/off knobs; `structural`, `compress_streams` and `skip_below_bytes` 5,000 are fixed.
   - The CLI takes `--preset` plus one override per knob (`resolve_options`, `resolve_bool`). Only `remove_unused_resources` has no flag.
@@ -47,4 +48,3 @@ Checklist for changing a preset's name, its values or a default:
 - `remove_unused_resources` has no CLI flag. #11 asked for "all 10" knobs but listed 9; this gap was noted on the issue on 2026-09-23, and the issue was closed by merge without the flag (#11, 2026-09-23). Open question for the maintainer: was leaving it out intended?
 - No record decides why the defaults differ (CLI `medium`, example and web `high`). Open question for the maintainer.
 - WASM `compress_advanced` truncates `jpeg_quality: i32` with `as u8`, and nothing range-checks it. `image`'s JPEG encoder clamps to 1–100, so `compress_custom(…, 0, …)` encodes at quality 1. Decided on #57 (triage, 2026-10-07): 0 = off, 1–100 pass, anything else is a JS error, taken as a type wide enough to check; `None` plus downscaling stays q75 and the docs say so. Tracked: #57.
-- `extreme` removes the embedded-files name tree, which breaks ZUGFeRD/Factur-X invoices ([Compress stripping](compress-stripping.md)). Tracked: #58.

@@ -1,6 +1,6 @@
 # Aggregate — Compress
 
-**This note owns no detail.** How the techniques held in the single file `justpdf-core/src/writer/compress.rs` (4,667 lines, the largest `.rs` file in the repo — measured with `wc -l`, 2026-10-30) relate to each other and to the surfaces that expose them as a product.
+**This note owns no detail.** How the techniques, all but stripping (`writer/compress/strip.rs`), held in the single file `justpdf-core/src/writer/compress.rs` (4,667 lines, the largest `.rs` file in the repo — measured with `wc -l`, 2026-10-30) relate to each other and to the surfaces that expose them as a product.
 
 | Concept | Note |
 |---|---|
@@ -12,7 +12,7 @@
 | Flate for unfiltered streams, Flate recompression at the best level | [Compress stream recompression](compress-stream-recompression.md) |
 | Merging streams whose dictionary and data are equal | [Compress dedup](compress-dedup.md) |
 | Removing page resource entries the content does not name | [Compress unused resources](compress-unused-resources.md) |
-| Removing metadata, structure and extras from the catalog and pages | [Compress stripping](compress-stripping.md) |
+| Removing metadata, structure, embedded files and JavaScript, except what a declared standard needs | [Compress stripping](compress-stripping.md) |
 | The browser product and the CLI subcommand | [Compress WASM](compress-wasm.md), [CLI](cli.md) |
 
 ## Why they sit together

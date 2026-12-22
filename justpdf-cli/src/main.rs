@@ -205,13 +205,13 @@ struct CompressArgs {
     /// Disable font subsetting
     #[arg(long)]
     no_font_subsetting: bool,
-    /// Strip metadata (XMP, thumbnails, OutputIntents, ...)
+    /// Strip metadata (XMP, thumbnails, OutputIntents, ...), except what a declared PDF/A, PDF/UA or associated file needs
     #[arg(long, conflicts_with = "no_strip_metadata")]
     strip_metadata: bool,
     /// Keep metadata
     #[arg(long)]
     no_strip_metadata: bool,
-    /// Strip embedded files, JavaScript, and other extras
+    /// Strip JavaScript and embedded files; a PDF/A document or one with associated files keeps its files, a PDF/UA document those of its structure elements
     #[arg(long, conflicts_with = "no_strip_extras")]
     strip_extras: bool,
     /// Keep embedded files and extras
@@ -815,6 +815,9 @@ fn cmd_compress(args: &CompressArgs) -> Result<(), Box<dyn std::error::Error>> {
         format_size(stats.compressed_size as u64),
         reduction
     );
+    if let Some(preserved) = &stats.conformance_preserved {
+        eprintln!("Preserved for conformance: {preserved}");
+    }
     if args.verbose {
         print_compress_breakdown(&stats);
     }

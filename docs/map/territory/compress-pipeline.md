@@ -14,7 +14,7 @@
   4. font subsetting (`subset_embedded_fonts`), when `font_subsetting`;
   5. Flate for unfiltered streams (`compress_raw_streams`), then Flate recompression (`recompress_flate_streams`), when `compress_streams`;
   6. unused resources (`remove_unused_resources`), when `remove_unused_resources`;
-  7. stripping (`strip_non_essential`), when `strip_metadata` or `strip_extras`;
+  7. stripping (`strip_non_essential`, `writer/compress/strip.rs`), when `strip_metadata` or `strip_extras`;
   8. stream dedup (`dedup_streams`), when `structural`;
   9. GC (`DocumentModifier::garbage_collect`), when `structural`;
   10. `DocumentModifier::build`.
@@ -53,4 +53,4 @@ The page-enumeration fact every content-reading stage shares is stated in the [C
 - An object `DocumentModifier::from_document` cannot resolve is dropped without an error, so compress can write a file missing it and report success. Tracked: #97.
 - The output can be larger than the input, and the surfaces show it as a negative reduction (measured above). Open question for the maintainer: should `compress_pdf` return the input when it does not shrink?
 - just-pdf-web's sanity check compares `analyze()` image counts before and after compression (`compareSanity`, `src/features/compress/lib/sanity.ts`, d4410b8, 2026-10-06). Since dedup and GC lower `analyze_pdf`'s count on a correct output (measured above), that check reports a false failure on files with duplicate image streams. Open question for the maintainer: should `analyze_pdf` count drawn images, or should the web compare something else?
-- Unit tests live in `compress.rs`; outside it, core calls `compress_pdf` in `tests/image_decode.rs`, `tests/signed_rewrite.rs` and `tests/compress_image_dict.rs`, and the render crate in `tests/render_image_colour.rs` and `tests/render_compress.rs`. 128 tests under `writer::compress`, `font::subset` and `writer::clean` pass at 88b2a08 (measured, `cargo test -p justpdf-core --lib`, 2026-10-30).
+- Unit tests live in `compress.rs`; outside it, core calls `compress_pdf` in `tests/image_decode.rs`, `tests/signed_rewrite.rs`, `tests/compress_image_dict.rs` and `tests/compress_strip.rs`, and the render crate in `tests/render_image_colour.rs` and `tests/render_compress.rs`. 128 tests under `writer::compress`, `font::subset` and `writer::clean` pass at 88b2a08 (measured, `cargo test -p justpdf-core --lib`, 2026-10-30).
