@@ -1,10 +1,17 @@
+#[path = "common/bytes.rs"]
+mod bytes;
+#[path = "common/page.rs"]
+mod page;
+
 use std::path::Path;
 
+use bytes::contains;
 use justpdf_core::page::collect_pages;
 use justpdf_core::text;
 use justpdf_core::text::format::{self, OutputFormat};
 use justpdf_core::text::search;
 use justpdf_core::{IndirectRef, JustPdfError, PdfDocument, PdfObject};
+use page::page_content;
 
 fn fixture(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -974,21 +981,6 @@ fn test_redaction_apply() {
     );
 }
 
-/// The decoded content stream of the first page.
-fn first_page_content(bytes: Vec<u8>) -> Vec<u8> {
-    let doc = PdfDocument::from_bytes(bytes).unwrap();
-    let pages = collect_pages(&doc).unwrap();
-    let page = doc.resolve(&pages[0].page_ref).unwrap();
-    let contents = page.as_dict().unwrap().get(b"Contents").unwrap().clone();
-    let PdfObject::Reference(r) = contents else {
-        panic!("expected a content reference")
-    };
-    let PdfObject::Stream { dict, data } = doc.resolve(&r).unwrap() else {
-        panic!("expected a stream")
-    };
-    justpdf_core::stream::decode_stream(&data, &dict).unwrap()
-}
-
 #[test]
 fn test_redaction_keeps_content_outside_the_area_unchanged() {
     let mut doc = DocumentBuilder::new();
@@ -1002,9 +994,8 @@ fn test_redaction_keeps_content_outside_the_area_unchanged() {
     page.draw_inline_image(2, 1, 8, "DeviceGray", &[0x80, 0xFF]);
     doc.add_page(page);
     let bytes = doc.build().unwrap();
-    let original = parse_content_stream(&first_page_content(bytes.clone())).unwrap();
-
     let doc1 = PdfDocument::from_bytes(bytes).unwrap();
+    let original = parse_content_stream(&page_content(&doc1, 0)).unwrap();
     let pages = collect_pages(&doc1).unwrap();
     let mut modifier = DocumentModifier::from_document(&doc1).unwrap();
     let far_away = Rect {
@@ -1025,7 +1016,8 @@ fn test_redaction_keeps_content_outside_the_area_unchanged() {
     let mut modifier2 = DocumentModifier::from_document(&doc2).unwrap();
     let doc_for_apply = PdfDocument::from_bytes(with_redact).unwrap();
     annot::redact::apply_redactions(&mut modifier2, &doc_for_apply, 0).unwrap();
-    let redacted = parse_content_stream(&first_page_content(modifier2.build().unwrap())).unwrap();
+    let applied = PdfDocument::from_bytes(modifier2.build().unwrap()).unwrap();
+    let redacted = parse_content_stream(&page_content(&applied, 0)).unwrap();
 
     // Nothing lies in the area: the original operations come first, unchanged,
     // followed by the overlay.
@@ -1318,10 +1310,6 @@ fn metadata_fixture(name: &str) -> PdfDocument {
             .unwrap();
     doc.authenticate(b"user").unwrap();
     doc
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 #[test]

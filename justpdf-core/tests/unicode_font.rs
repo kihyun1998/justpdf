@@ -3,8 +3,12 @@
 //!
 //! Expected metrics are the fixtures' table values read with fontTools.
 
+#[path = "common/bytes.rs"]
+mod bytes;
+
 use std::collections::BTreeMap;
 
+use bytes::contains;
 use justpdf_core::font::{FontEmbedding, FontProgram};
 use justpdf_core::page::{PageInfo, collect_pages};
 use justpdf_core::text::extract_page_text_string;
@@ -508,10 +512,6 @@ fn symbol_in_a_chain_takes_only_the_characters_it_encodes() {
         "{content}"
     );
     assert_eq!(tf_names(&content), [h, s, h].map(|n| format!("/{n}")));
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// A one-page source document drawn with a standard font.

@@ -5,7 +5,6 @@ use crate::error::{JustPdfError, Result};
 use crate::object::{Number, PdfDict, PdfObject};
 use crate::page::{Rect, collect_pages};
 use crate::parser::PdfDocument;
-use crate::stream;
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
 
@@ -18,12 +17,23 @@ use super::types::AnnotColor;
 /// 2. Removes text/image content that falls within redaction rects
 /// 3. Draws overlay rectangles (black by default, or IC color)
 /// 4. Removes the Redact annotations
+/// 5. Removes the objects of the page's old `/Contents` from `modifier`,
+///    except those still reachable from the catalog or the document info
+///    dictionary, such as a stream another page shares. What is kept is
+///    checked again when `modifier` is written or packed, and removed if it
+///    is no longer reachable
 ///
-/// Once this has found a Redact annotation with a usable `/Rect` and read
-/// the page content, [`incremental_save`](crate::writer::incremental_save)
-/// refuses `modifier` with [`JustPdfError::RedactionsApplied`]: the original
-/// revision it keeps still holds what was erased. That includes a page with
-/// no content, where nothing is erased. A full save ([`DocumentModifier::build`],
+/// Returns [`JustPdfError::AnnotationError`] when a Redact annotation on the
+/// page has no `/Rect`, or one that is not an array of four numbers, and when
+/// objects of `modifier` were packed into object streams, by
+/// [`DocumentModifier::pack_object_streams`] or
+/// [`pack_object_streams`](crate::writer::pack_object_streams).
+///
+/// Once this has found a Redact annotation and read the page content,
+/// [`incremental_save`](crate::writer::incremental_save) refuses `modifier`
+/// with [`JustPdfError::RedactionsApplied`]: the original revision it keeps
+/// still holds what was erased. That includes a page with no content, where
+/// nothing is erased. A full save ([`DocumentModifier::build`],
 /// [`DocumentModifier::save`]) is unaffected. A page without Redact
 /// annotations, and an `Err` from this, leave `modifier` as it was.
 pub fn apply_redactions(
@@ -31,6 +41,12 @@ pub fn apply_redactions(
     doc: &PdfDocument,
     page_index: usize,
 ) -> Result<()> {
+    if modifier.has_packed_objects() {
+        return Err(JustPdfError::AnnotationError {
+            detail: "redactions must be applied before pack_object_streams".into(),
+        });
+    }
+
     let pages = collect_pages(doc)?;
     let page = pages
         .get(page_index)
@@ -60,7 +76,7 @@ pub fn apply_redactions(
     let mut redact_rects: Vec<RedactInfo> = Vec::new();
     let mut remaining_annots: Vec<PdfObject> = Vec::new();
 
-    for item in &annots_arr {
+    for (index, item) in annots_arr.iter().enumerate() {
         let annot_dict = match item {
             PdfObject::Reference(r) => {
                 let r = r.clone();
@@ -85,10 +101,18 @@ pub fn apply_redactions(
             continue;
         }
 
-        let rect = match annot_dict.get_array(b"Rect").and_then(Rect::from_pdf_array) {
-            Some(r) => r,
-            None => continue,
-        };
+        let rect = match resolve_entry(doc, annot_dict.get(b"Rect"))? {
+            PdfObject::Null => Err("has no /Rect"),
+            obj => obj
+                .as_array()
+                .and_then(Rect::from_pdf_array)
+                .ok_or("has a /Rect that is not an array of four numbers"),
+        }
+        .map_err(|problem| JustPdfError::AnnotationError {
+            detail: format!(
+                "the Redact annotation at index {index} of /Annots on page {page_index} {problem}"
+            ),
+        })?;
 
         let color = annot_dict
             .get_array(b"IC")
@@ -112,68 +136,69 @@ pub fn apply_redactions(
     }
 
     // Get and filter the content stream
-    let content_data = get_page_content_data(doc, &page_dict)?;
-    let ops = parse_content_stream(&content_data).map_err(|e| JustPdfError::AnnotationError {
+    let content = get_page_content(doc, &page_dict)?;
+    let ops = parse_content_stream(&content).map_err(|e| JustPdfError::AnnotationError {
         detail: format!("failed to parse content stream: {e}"),
     })?;
     modifier.mark_redactions_applied();
 
-    if !content_data.is_empty() {
-        let filtered_ops = filter_content_ops(&ops, &redact_rects);
-        let mut new_content = write_content(&filtered_ops);
+    let filtered_ops = filter_content_ops(&ops, &redact_rects);
+    let mut new_content = write_content(&filtered_ops);
 
-        // Add overlay rectangles
-        let mut overlay = String::from("q\n");
-        for info in &redact_rects {
-            // Fill color
-            match &info.color {
-                AnnotColor::Gray(g) => {
-                    let _ = writeln!(overlay, "{} g", Number(*g));
-                }
-                AnnotColor::Rgb(r, g, b) => {
-                    let _ = writeln!(overlay, "{} {} {} rg", Number(*r), Number(*g), Number(*b));
-                }
-                AnnotColor::Cmyk(c, m, y, k) => {
-                    let _ = writeln!(
-                        overlay,
-                        "{} {} {} {} k",
-                        Number(*c),
-                        Number(*m),
-                        Number(*y),
-                        Number(*k)
-                    );
-                }
+    // Add overlay rectangles
+    let mut overlay = String::from("q\n");
+    for info in &redact_rects {
+        // Fill color
+        match &info.color {
+            AnnotColor::Gray(g) => {
+                let _ = writeln!(overlay, "{} g", Number(*g));
             }
-            let _ = writeln!(
-                overlay,
-                "{} {} {} {} re\nf",
-                Number(info.rect.llx),
-                Number(info.rect.lly),
-                Number(info.rect.width()),
-                Number(info.rect.height())
-            );
+            AnnotColor::Rgb(r, g, b) => {
+                let _ = writeln!(overlay, "{} {} {} rg", Number(*r), Number(*g), Number(*b));
+            }
+            AnnotColor::Cmyk(c, m, y, k) => {
+                let _ = writeln!(
+                    overlay,
+                    "{} {} {} {} k",
+                    Number(*c),
+                    Number(*m),
+                    Number(*y),
+                    Number(*k)
+                );
+            }
         }
-        overlay.push_str("Q\n");
-        new_content.extend_from_slice(overlay.as_bytes());
+        let _ = writeln!(
+            overlay,
+            "{} {} {} {} re\nf",
+            Number(info.rect.llx),
+            Number(info.rect.lly),
+            Number(info.rect.width()),
+            Number(info.rect.height())
+        );
+    }
+    overlay.push_str("Q\n");
+    new_content.extend_from_slice(overlay.as_bytes());
 
-        // Replace page content stream
-        let (stream_dict, stream_data) = make_stream(&new_content, true);
-        let content_ref = modifier.add_object(PdfObject::Stream {
-            dict: stream_dict,
-            data: stream_data,
-        });
+    // Replace page content stream
+    let (stream_dict, stream_data) = make_stream(&new_content, true);
+    let content_ref = modifier.add_object(PdfObject::Stream {
+        dict: stream_dict,
+        data: stream_data,
+    });
 
-        let mut updated_page = page_dict.clone();
-        updated_page.insert(b"Contents".to_vec(), PdfObject::Reference(content_ref));
+    let mut updated_page = page_dict.clone();
+    updated_page.insert(b"Contents".to_vec(), PdfObject::Reference(content_ref));
 
-        // Update annotations (remove redact annots)
-        if remaining_annots.is_empty() {
-            updated_page.remove(b"Annots");
-        } else {
-            updated_page.insert(b"Annots".to_vec(), PdfObject::Array(remaining_annots));
-        }
+    // Update annotations (remove redact annots)
+    if remaining_annots.is_empty() {
+        updated_page.remove(b"Annots");
+    } else {
+        updated_page.insert(b"Annots".to_vec(), PdfObject::Array(remaining_annots));
+    }
 
-        modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
+    modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
+    if let Some(contents) = page_dict.get(b"Contents") {
+        modifier.remove_replaced_content(contents);
     }
 
     Ok(())
@@ -322,38 +347,27 @@ fn rects_overlap(a: &Rect, b: &Rect) -> bool {
     a.llx < b.urx && a.urx > b.llx && a.lly < b.ury && a.ury > b.lly
 }
 
-/// Get raw content stream data from page dict.
-fn get_page_content_data(doc: &PdfDocument, page_dict: &PdfDict) -> Result<Vec<u8>> {
-    let contents = match page_dict.get(b"Contents") {
-        Some(obj) => obj.clone(),
-        None => return Ok(Vec::new()),
-    };
-
-    match contents {
-        PdfObject::Reference(r) => {
-            let resolved = doc.resolve(&r)?;
-            match resolved {
-                PdfObject::Stream { dict, data } => stream::decode_stream(&data, &dict),
-                _ => Ok(Vec::new()),
-            }
-        }
-        PdfObject::Array(arr) => {
-            let mut all_data = Vec::new();
-            for item in &arr {
-                if let PdfObject::Reference(r) = item {
-                    let resolved = doc.resolve(r)?;
-                    if let PdfObject::Stream { dict, data } = resolved {
-                        let decoded = stream::decode_stream(&data, &dict)?;
-                        all_data.extend_from_slice(&decoded);
-                        all_data.push(b'\n');
-                    }
-                }
-            }
-            Ok(all_data)
-        }
-        PdfObject::Stream { dict, data } => stream::decode_stream(&data, &dict),
-        _ => Ok(Vec::new()),
+fn resolve_entry(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfObject> {
+    match entry {
+        Some(PdfObject::Reference(r)) => doc.resolve(r),
+        Some(obj) => Ok(obj.clone()),
+        None => Ok(PdfObject::Null),
     }
+}
+
+fn get_page_content(doc: &PdfDocument, page_dict: &PdfDict) -> Result<Vec<u8>> {
+    let streams = match resolve_entry(doc, page_dict.get(b"Contents"))? {
+        PdfObject::Array(items) => items,
+        single => vec![single],
+    };
+    let mut content = Vec::new();
+    for item in &streams {
+        if let PdfObject::Stream { dict, data } = resolve_entry(doc, Some(item))? {
+            content.extend_from_slice(&doc.decode_stream(&dict, &data)?);
+            content.push(b'\n');
+        }
+    }
+    Ok(content)
 }
 
 #[cfg(test)]

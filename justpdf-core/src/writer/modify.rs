@@ -32,6 +32,8 @@ pub struct DocumentModifier {
     fonts: FontRegistry,
     signed_rewrite: SignedRewrite,
     redactions_applied: bool,
+    replaced_content: HashSet<u32>,
+    source_object_streams: HashSet<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +96,7 @@ impl DocumentModifier {
             .map(|r| (r.obj_num, r.gen_num))
             .collect();
         writer.next_obj_num = max_obj + 1;
+        let source_object_streams = object_stream_numbers(&writer.objects).collect();
 
         Ok(Self {
             writer,
@@ -107,6 +110,8 @@ impl DocumentModifier {
             fonts: FontRegistry::new(),
             signed_rewrite: SignedRewrite::of(doc, false),
             redactions_applied: false,
+            replaced_content: HashSet::new(),
+            source_object_streams,
         })
     }
 
@@ -287,31 +292,61 @@ impl DocumentModifier {
     /// Traverses all objects reachable from the catalog (and info dict),
     /// then removes any objects that are not reachable.
     pub fn garbage_collect(&mut self) {
-        let mut reachable = std::collections::HashSet::new();
-
-        // Mark catalog and info as roots
-        reachable.insert(self.catalog_num);
-        if let Some(info_num) = self.info_num {
-            reachable.insert(info_num);
-        }
-
-        // Iteratively mark all reachable objects
-        let mut work: Vec<u32> = reachable.iter().copied().collect();
-        while let Some(obj_num) = work.pop() {
-            if let Some(obj) = self.find_object(obj_num).cloned() {
-                let refs = collect_references(&obj);
-                for r in refs {
-                    if reachable.insert(r) {
-                        work.push(r);
-                    }
-                }
-            }
-        }
-
-        // Remove unreachable objects
+        let reachable = self.reachable_objects();
         self.writer
             .objects
             .retain(|(num, _)| reachable.contains(num));
+    }
+
+    pub(crate) fn remove_replaced_content(&mut self, contents: &PdfObject) {
+        let mut replaced = HashSet::new();
+        let objects = self.objects_by_number();
+        let mut pending = vec![contents];
+        while let Some(item) = pending.pop() {
+            match item {
+                PdfObject::Reference(r) if replaced.insert(r.obj_num) => {
+                    pending.extend(objects.get(&r.obj_num).copied());
+                }
+                PdfObject::Array(items) => pending.extend(items),
+                _ => {}
+            }
+        }
+        self.replaced_content.extend(replaced);
+        self.drop_unreachable_replaced_content();
+    }
+
+    fn drop_unreachable_replaced_content(&mut self) {
+        if self.replaced_content.is_empty() || self.has_packed_objects() {
+            return;
+        }
+        let reachable = self.reachable_objects();
+        self.writer
+            .objects
+            .retain(|(num, _)| !self.replaced_content.contains(num) || reachable.contains(num));
+        self.replaced_content.retain(|num| reachable.contains(num));
+    }
+
+    fn objects_by_number(&self) -> HashMap<u32, &PdfObject> {
+        let mut objects = HashMap::with_capacity(self.writer.objects.len());
+        for (num, obj) in &self.writer.objects {
+            objects.entry(*num).or_insert(obj);
+        }
+        objects
+    }
+
+    fn reachable_objects(&self) -> HashSet<u32> {
+        let objects = self.objects_by_number();
+        let mut reachable = HashSet::new();
+        let mut pending = vec![self.catalog_num];
+        pending.extend(self.info_num);
+        while let Some(num) = pending.pop() {
+            if reachable.insert(num)
+                && let Some(obj) = objects.get(&num)
+            {
+                collect_references(obj, &mut pending);
+            }
+        }
+        reachable
     }
 
     /// Encrypt the document written by `build` with `config`.
@@ -336,6 +371,11 @@ impl DocumentModifier {
         self.encryption = Encryption::Source;
     }
 
+    pub(crate) fn has_packed_objects(&self) -> bool {
+        object_stream_numbers(&self.writer.objects)
+            .any(|num| !self.source_object_streams.contains(&num))
+    }
+
     pub(crate) fn mark_redactions_applied(&mut self) {
         self.redactions_applied = true;
     }
@@ -353,6 +393,7 @@ impl DocumentModifier {
     /// `allow_invalidating_signatures` was not called.
     pub fn build(mut self) -> Result<Vec<u8>> {
         self.signed_rewrite.check()?;
+        self.drop_unreachable_replaced_content();
         self.write_fonts();
         let config = match std::mem::replace(&mut self.encryption, Encryption::None) {
             Encryption::New(config) => config,
@@ -413,11 +454,14 @@ impl DocumentModifier {
     /// at most `max_objects_per_stream` per stream, each container at a newly
     /// allocated object number. Returns the compressed-object entries for
     /// [`Self::build_with_xref_stream`], or an error, with the writer
-    /// unchanged, when `max_objects_per_stream` is 0.
+    /// unchanged, when `max_objects_per_stream` is 0. Apply redactions before
+    /// packing: [`apply_redactions`](crate::annot::redact::apply_redactions)
+    /// refuses a packed modifier.
     pub fn pack_object_streams(
         &mut self,
         max_objects_per_stream: usize,
     ) -> Result<Vec<crate::writer::object_stream::CompressedObjInfo>> {
+        self.drop_unreachable_replaced_content();
         self.write_fonts();
         let catalog_num = self.catalog_num;
         let pages_num = match self.find_object(catalog_num) {
@@ -457,6 +501,7 @@ impl DocumentModifier {
         compressed: &[crate::writer::object_stream::CompressedObjInfo],
     ) -> Result<Vec<u8>> {
         self.signed_rewrite.check()?;
+        self.drop_unreachable_replaced_content();
         self.write_fonts();
         let encrypted = match self.encryption {
             Encryption::None => false,
@@ -530,31 +575,32 @@ fn source_encrypt_dict(doc: &PdfDocument) -> Option<PdfDict> {
     }
 }
 
-/// Collect all indirect reference object numbers from a PdfObject recursively.
-fn collect_references(obj: &PdfObject) -> Vec<u32> {
-    let mut refs = Vec::new();
-    collect_references_inner(obj, &mut refs);
-    refs
+fn object_stream_numbers(objects: &[(u32, PdfObject)]) -> impl Iterator<Item = u32> + '_ {
+    objects.iter().filter_map(|(num, obj)| match obj {
+        PdfObject::Stream { dict, .. } if dict.get_name(b"Type") == Some(b"ObjStm") => Some(*num),
+        _ => None,
+    })
 }
 
-fn collect_references_inner(obj: &PdfObject, refs: &mut Vec<u32>) {
+/// Collect all indirect reference object numbers from a PdfObject recursively.
+fn collect_references(obj: &PdfObject, refs: &mut Vec<u32>) {
     match obj {
         PdfObject::Reference(r) => {
             refs.push(r.obj_num);
         }
         PdfObject::Dict(d) => {
             for (_, val) in d.iter() {
-                collect_references_inner(val, refs);
+                collect_references(val, refs);
             }
         }
         PdfObject::Array(arr) => {
             for item in arr {
-                collect_references_inner(item, refs);
+                collect_references(item, refs);
             }
         }
         PdfObject::Stream { dict, .. } => {
             for (_, val) in dict.iter() {
-                collect_references_inner(val, refs);
+                collect_references(val, refs);
             }
         }
         _ => {}
@@ -1518,9 +1564,12 @@ mod tests {
         let bytes = create_test_pdf("GC Test", 1);
         let doc = PdfDocument::from_bytes(bytes).unwrap();
         let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        modifier.set_info(b"Title", "GC Test");
+        let info_num = modifier.info_num.unwrap();
 
         // Run GC first to establish baseline (some objects from parsing may be unreachable)
         modifier.garbage_collect();
+        assert!(modifier.find_object(info_num).is_some());
         let count_baseline = modifier.writer.objects.len();
 
         // Add unreachable (orphan) objects
