@@ -18,3 +18,5 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - Existing code is not deleted because every test passes without it; an input that needs it is looked for first, and gets a test: the tie-break of the line sort was taken out that way, and horizontal lines came out split differently (#323).
 - The text grouping code (`text/mod.rs`, `text/layout.rs`) is not tidied, nor its unused public `group_into_blocks_with_dehyphenation` removed, on the back of another change: a fix stays apart from a tidy-up (#323).
 - The integer branch of `fmt_f` in `svg_device.rs` stays: without it integers format about five times slower (#486).
+- The `/Names` step of `strip_non_essential` (`writer/compress/strip.rs`) is not merged with `prune_object`: a malformed file whose `/Names` is a stream would keep its JavaScript tree (#58).
+- A duplicate or detour older than the change is not tidied on the back of it, since that edits files outside its scope: `stream` in `tests/common/type0.rs`, and the clones in `rewrite_references_in_dict` of `writer/clean.rs` (#58).
