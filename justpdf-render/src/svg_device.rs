@@ -13,7 +13,7 @@ use justpdf_core::font::{
 use justpdf_core::image;
 use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::ocg::OCConfig;
-use justpdf_core::page::PageInfo;
+use justpdf_core::page::{PageInfo, Rect};
 
 use crate::error::{RenderError, Result};
 use crate::graphics_state::{FontKey, GraphicsState, LineCap, LineJoin, Matrix, PdfBlendMode};
@@ -441,18 +441,7 @@ impl<'a> SvgRenderer<'a> {
                     let w = f(operands, 2);
                     let h = f(operands, 3);
                     let pd = self.path_data.get_or_insert_with(String::new);
-                    let _ = write!(
-                        pd,
-                        "M{} {} L{} {} L{} {} L{} {} Z ",
-                        fmt_f(x),
-                        fmt_f(y),
-                        fmt_f(x + w),
-                        fmt_f(y),
-                        fmt_f(x + w),
-                        fmt_f(y + h),
-                        fmt_f(x),
-                        fmt_f(y + h),
-                    );
+                    pd.push_str(&rect_path(x, y, x + w, y + h));
                 }
             }
 
@@ -737,16 +726,7 @@ impl<'a> SvgRenderer<'a> {
     }
 
     fn svg_transform_attr(&self) -> String {
-        let m = self.effective_transform();
-        format!(
-            " transform=\"matrix({},{},{},{},{},{})\"",
-            fmt_f(m.a),
-            fmt_f(m.b),
-            fmt_f(m.c),
-            fmt_f(m.d),
-            fmt_f(m.e),
-            fmt_f(m.f)
-        )
+        transform_attr(&self.effective_transform())
     }
 
     fn fill_color_svg(&self) -> String {
@@ -879,7 +859,7 @@ impl<'a> SvgRenderer<'a> {
             (None, false) => {}
         }
         if let Some(rule) = clip {
-            self.apply_clip(&pd, rule);
+            self.apply_clip(&pd, rule, &self.svg_transform_attr());
         }
     }
 
@@ -940,9 +920,8 @@ impl<'a> SvgRenderer<'a> {
         )));
     }
 
-    fn apply_clip(&mut self, pd: &str, clip_rule: &str) {
+    fn apply_clip(&mut self, pd: &str, clip_rule: &str, transform: &str) {
         let clip_id = self.next_id("clip");
-        let transform = self.svg_transform_attr();
         let rule = if clip_rule == "evenodd" {
             " clip-rule=\"evenodd\""
         } else {
@@ -1067,22 +1046,13 @@ impl<'a> SvgRenderer<'a> {
                         let rw = glyph_width;
                         let rh = font_size * 0.8;
 
-                        let pd = format!(
-                            "M{} {} L{} {} L{} {} L{} {} Z",
-                            fmt_f(rx),
-                            fmt_f(ry),
-                            fmt_f(rx + rw),
-                            fmt_f(ry),
-                            fmt_f(rx + rw),
-                            fmt_f(ry + rh),
-                            fmt_f(rx),
-                            fmt_f(ry + rh),
-                        );
+                        let pd = rect_path(rx, ry, rx + rw, ry + rh);
 
                         self.elements.push(self.clipped(format!(
-                            "<path d=\"{}\" fill=\"{}\" stroke=\"none\" transform=\"matrix({},{},{},{},{},{})\"{}/>",
-                            pd, fill_color,
-                            fmt_f(trm.a), fmt_f(trm.b), fmt_f(trm.c), fmt_f(trm.d), fmt_f(trm.e), fmt_f(trm.f),
+                            "<path d=\"{}\" fill=\"{}\" stroke=\"none\"{}{}/>",
+                            pd.trim(),
+                            fill_color,
+                            transform_attr(&trm),
                             opacity,
                         )));
                     }
@@ -1215,11 +1185,9 @@ impl<'a> SvgRenderer<'a> {
         };
 
         self.elements.push(self.clipped(format!(
-            "<image width=\"{}\" height=\"{}\" href=\"data:image/png;base64,{}\" transform=\"matrix({},{},{},{},{},{})\" preserveAspectRatio=\"none\"{}/>",
+            "<image width=\"{}\" height=\"{}\" href=\"data:image/png;base64,{}\"{} preserveAspectRatio=\"none\"{}/>",
             w, h, b64,
-            fmt_f(full_transform.a), fmt_f(full_transform.b),
-            fmt_f(full_transform.c), fmt_f(full_transform.d),
-            fmt_f(full_transform.e), fmt_f(full_transform.f),
+            transform_attr(&full_transform),
             opacity,
         )));
 
@@ -1269,6 +1237,12 @@ impl<'a> SvgRenderer<'a> {
                 f: matrix_arr[5].as_f64().unwrap_or(0.0),
             };
             self.state.ctm = m.concat(&self.state.ctm);
+        }
+        if let Some(bbox) = dict.get_array(b"BBox").and_then(Rect::from_pdf_array) {
+            let to_page = self.effective_transform();
+            let corners = rect_corners(bbox.llx, bbox.lly, bbox.urx, bbox.ury)
+                .map(|(x, y)| to_page.transform_point(x, y));
+            self.apply_clip(&quad_path(corners), "nonzero", "");
         }
         let _ = self.execute_ops(&ops);
 
@@ -1363,15 +1337,49 @@ fn f(operands: &[Operand], idx: usize) -> f64 {
     operands.get(idx).and_then(|o| o.as_f64()).unwrap_or(0.0)
 }
 
+fn rect_path(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    quad_path(rect_corners(x0, y0, x1, y1))
+}
+
+fn rect_corners(x0: f64, y0: f64, x1: f64, y1: f64) -> [(f64, f64); 4] {
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+}
+
+fn quad_path(corners: [(f64, f64); 4]) -> String {
+    let [a, b, c, d] = corners.map(|(x, y)| format!("{} {}", fmt_f(x), fmt_f(y)));
+    format!("M{a} L{b} L{c} L{d} Z ")
+}
+
 /// Format a float compactly (avoid trailing zeros).
 fn fmt_f(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 {
         format!("{}", v.round() as i64)
     } else {
-        format!("{:.4}", v)
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string()
+        fmt_decimals(v, 4)
+    }
+}
+
+fn fmt_decimals(v: f64, decimals: usize) -> String {
+    let fixed = format!("{v:.decimals$}");
+    match fixed.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".to_string(),
+        short => short.to_string(),
+    }
+}
+
+fn transform_attr(m: &Matrix) -> String {
+    let [a, b] = fmt_unit_vector([m.a, m.b]);
+    let [c, d] = fmt_unit_vector([m.c, m.d]);
+    let [e, f] = [m.e, m.f].map(fmt_f);
+    format!(" transform=\"matrix({a},{b},{c},{d},{e},{f})\"")
+}
+
+fn fmt_unit_vector([x, y]: [f64; 2]) -> [String; 2] {
+    let decimals = 8.0 - x.abs().max(y.abs()).log10().floor();
+    if decimals.is_finite() && decimals > 4.0 {
+        [x, y].map(|v| fmt_decimals(v, decimals as usize))
+    } else {
+        [x, y].map(fmt_f)
     }
 }
 

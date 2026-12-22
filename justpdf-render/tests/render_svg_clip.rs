@@ -3,7 +3,8 @@
 
 mod common;
 
-use common::{Obj, Plain, Stream, page};
+use common::{Obj, Plain, Stream, page, page_with_forms};
+use justpdf_core::PdfDocument;
 use justpdf_render::render_page_to_svg;
 use roxmltree::{Document, Node};
 
@@ -67,19 +68,22 @@ fn clip_path<'a>(node: Node<'a, 'a>) -> Option<Node<'a, 'a>> {
     Some(found.unwrap_or_else(|| panic!("no clipPath {id}")))
 }
 
-fn clip_path_box(node: Node, space: Matrix) -> Rect {
+fn clip_path_corners(node: Node, space: Matrix) -> Vec<[f64; 2]> {
     let path = node.first_element_child().unwrap();
     let to_root = path
         .attribute("transform")
         .map_or(space, |t| compose(space, numbers(t).try_into().unwrap()));
-    let corners = numbers(path.attribute("d").unwrap());
-    let own = corners
+    numbers(path.attribute("d").unwrap())
         .chunks(2)
         .map(|p| apply(to_root, [p[0], p[1]]))
-        .fold(
-            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
-            |r: Rect, [x, y]| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)],
-        );
+        .collect()
+}
+
+fn clip_path_box(node: Node, space: Matrix) -> Rect {
+    let own = clip_path_corners(node, space).into_iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |r: Rect, [x, y]| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)],
+    );
     match clip_path(node) {
         Some(outer) => intersect(own, clip_path_box(outer, space)),
         None => own,
@@ -94,7 +98,11 @@ fn drawn<'a>(svg: &'a Document<'a>) -> Vec<Node<'a, 'a>> {
 }
 
 fn clips_of(resources: &str, content: &str, rest: Vec<Obj>) -> Vec<(String, Option<Rect>)> {
-    let svg = render_page_to_svg(&page(resources, content, rest), 0).unwrap();
+    clips_in(&page(resources, content, rest))
+}
+
+fn clips_in(doc: &PdfDocument) -> Vec<(String, Option<Rect>)> {
+    let svg = render_page_to_svg(doc, 0).unwrap();
     let svg = Document::parse(&svg).unwrap();
     drawn(&svg)
         .into_iter()
@@ -110,10 +118,11 @@ fn clips_of(resources: &str, content: &str, rest: Vec<Obj>) -> Vec<(String, Opti
 }
 
 fn path_clips(content: &str) -> Vec<Option<Rect>> {
-    clips_of("<< >>", content, vec![])
-        .into_iter()
-        .map(|(_, clip)| clip)
-        .collect()
+    form_clips(content, &[])
+}
+
+fn boxes(clips: Vec<(String, Option<Rect>)>) -> Vec<Option<Rect>> {
+    clips.into_iter().map(|(_, clip)| clip).collect()
 }
 
 #[test]
@@ -148,6 +157,12 @@ fn objects(form: &str) -> Vec<Obj<'_>> {
     ]
 }
 
+fn form_clips(content: &str, forms: &[(&str, &str)]) -> Vec<Option<Rect>> {
+    boxes(clips_in(&page_with_forms(content, forms)))
+}
+
+const FILL_PAGE: &str = "0 0 100 100 re f";
+
 #[test]
 fn every_kind_of_element_is_clipped_in_page_space() {
     let clips = clips_of(
@@ -164,9 +179,11 @@ fn every_kind_of_element_is_clipped_in_page_space() {
         drawn,
         ["path", "path", "path", "text", "path", "image", "path"]
     );
-    for (name, clip) in &clips {
+    let (form, page) = clips.split_last().unwrap();
+    for (name, clip) in page {
         assert_eq!(*clip, Some([0.0, 0.0, 100.0, 30.0]), "{name} in {clips:?}");
     }
+    assert_eq!(form.1, Some([22.5, 12.5, 100.0, 30.0]), "the form's box");
 }
 
 #[test]
@@ -212,19 +229,143 @@ fn a_forms_clip_narrows_the_pages_and_ends_with_the_form() {
 }
 
 #[test]
+fn a_form_is_clipped_to_its_bbox() {
+    assert_eq!(
+        form_clips("/F0 Do", &[("/BBox [0 0 20 20]", FILL_PAGE)]),
+        [Some([0.0, 0.0, 20.0, 20.0])]
+    );
+}
+
+#[test]
+fn a_forms_box_goes_through_its_matrix_and_the_ctm() {
+    assert_eq!(
+        form_clips(
+            "2 0 0 2 10 0 cm /F0 Do",
+            &[("/BBox [0 0 20 10] /Matrix [1 0 0 1 5 8]", FILL_PAGE)]
+        ),
+        [Some([20.0, 16.0, 60.0, 36.0])]
+    );
+}
+
+#[test]
+fn a_nested_form_is_clipped_to_both_boxes() {
+    assert_eq!(
+        form_clips(
+            "/F0 Do",
+            &[
+                ("/BBox [0 0 60 60]", "/F1 Do 0 0 100 100 re f"),
+                ("/BBox [40 40 100 100]", FILL_PAGE),
+            ]
+        ),
+        [Some([40.0, 40.0, 60.0, 60.0]), Some([0.0, 0.0, 60.0, 60.0])]
+    );
+}
+
+#[test]
+fn a_forms_box_narrows_the_clip_in_force_and_ends_with_the_form() {
+    assert_eq!(
+        form_clips(
+            "/F0 Do 0 0 100 100 re f 0 0 50 100 re W n /F0 Do 0 0 100 100 re f",
+            &[("/BBox [30 30 80 80]", FILL_PAGE)]
+        ),
+        [
+            Some([30.0, 30.0, 80.0, 80.0]),
+            None,
+            Some([30.0, 30.0, 50.0, 80.0]),
+            Some([0.0, 0.0, 50.0, 100.0]),
+        ]
+    );
+}
+
+fn assert_covers_the_page(clips: &[Option<Rect>], scale: f64) {
+    let [Some(clip)] = clips else {
+        panic!("{clips:?} at {scale}")
+    };
+    for (edge, expected) in clip.iter().zip([0.0, 0.0, 100.0, 100.0]) {
+        assert!((edge - expected).abs() < 0.001, "{clip:?} at {scale}");
+    }
+}
+
+#[test]
+fn a_clip_drawn_at_a_small_scale_stays_in_place() {
+    for (scale, side) in [
+        (0.0283465, 3527.7724),
+        (0.00124, 80645.1613),
+        (0.00014, 714285.7143),
+        (0.00004, 2500000.0),
+    ] {
+        let clip = format!("{scale} 0 0 {scale} 0 0 cm 0 0 {side} {side} re W n {FILL_PAGE}");
+        assert_covers_the_page(&path_clips(&clip), scale);
+    }
+}
+
+#[test]
+fn a_forms_box_stays_in_place_at_any_scale() {
+    for (scale, side) in [
+        (0.0283465, 3527.7724),
+        (0.00004, 2500000.0),
+        (30000.0, 0.0033333333),
+        (2500000.0, 0.00004),
+    ] {
+        let clips = form_clips(
+            &format!("{scale} 0 0 {scale} 0 0 cm /F0 Do"),
+            &[(&format!("/BBox [0 0 {side} {side}]"), FILL_PAGE)],
+        );
+        assert_covers_the_page(&clips, scale);
+    }
+}
+
+#[test]
+fn a_rotated_and_skewed_forms_box_keeps_its_corners() {
+    let doc = page_with_forms(
+        "1 0 0.5 1 0 0 cm /F0 Do",
+        &[(
+            "/BBox [0 0 40 20] /Matrix [0.8 0.6 -0.6 0.8 40 20]",
+            FILL_PAGE,
+        )],
+    );
+    let svg = render_page_to_svg(&doc, 0).unwrap();
+    let svg = Document::parse(&svg).unwrap();
+    let clipped = svg
+        .descendants()
+        .find(|n| n.has_attribute("clip-path"))
+        .unwrap();
+    let corners = clip_path_corners(clip_path(clipped).unwrap(), user_space(clipped));
+    let expected = [[50.0, 20.0], [94.0, 44.0], [90.0, 60.0], [46.0, 36.0]];
+    assert_eq!(corners.len(), expected.len());
+    for ([x, y], [ex, ey]) in corners.into_iter().zip(expected) {
+        assert!((x - ex).abs() < 0.001, "{x} is not {ex}");
+        assert!((100.0 - y - ey).abs() < 0.001, "{} is not {ey}", 100.0 - y);
+    }
+}
+
+#[test]
+fn a_form_without_a_readable_bbox_is_not_clipped() {
+    for entry in ["", "/BBox [0 0 20]", "/BBox [0 0 20 /X]", "/BBox 20"] {
+        assert_eq!(
+            form_clips("/F0 Do", &[(entry, FILL_PAGE)]),
+            [None],
+            "{entry}"
+        );
+    }
+}
+
+#[test]
 fn a_clip_waiting_for_its_operator_stays_in_its_content_stream() {
     let clips = |content: &str, form: &str| -> Vec<Option<Rect>> {
-        clips_of(RESOURCES, content, objects(form))
-            .into_iter()
-            .map(|(_, clip)| clip)
-            .collect()
+        boxes(clips_of(RESOURCES, content, objects(form)))
     };
     assert_eq!(
         clips(
             "0 0 100 30 re W /Fm Do f 0 0 100 100 re f",
             "0 0 10 10 re f 0 0 10 10 re f"
         ),
-        [None, None, None, Some([0.0, 0.0, 100.0, 30.0])],
+        [
+            Some([5.0, 5.0, 205.0, 205.0]),
+            Some([5.0, 5.0, 205.0, 205.0]),
+            None,
+            Some([0.0, 0.0, 100.0, 30.0])
+        ],
         "the page's clip"
     );
     assert_eq!(

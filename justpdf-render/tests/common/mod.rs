@@ -61,6 +61,27 @@ pub fn page(resources: &str, content: &str, rest: Vec<Obj>) -> PdfDocument {
     pdf(&objects)
 }
 
+/// A [`page`] whose resources, and those of every form, name the forms `/F0`,
+/// `/F1`, … given as (dictionary entries, content).
+pub fn page_with_forms(content: &str, forms: &[(&str, &str)]) -> PdfDocument {
+    let names: String = (0..forms.len())
+        .map(|i| format!("/F{i} {} 0 R ", i + 5))
+        .collect();
+    let resources = format!("<< /XObject << {names}>> >>");
+    let dicts: Vec<String> = forms
+        .iter()
+        .map(|(entries, _)| {
+            format!("/Type /XObject /Subtype /Form {entries} /Resources {resources}")
+        })
+        .collect();
+    let objects = dicts
+        .iter()
+        .zip(forms)
+        .map(|(dict, (_, body))| Stream(dict, body))
+        .collect();
+    page(&resources, content, objects)
+}
+
 pub fn pixels(doc: &PdfDocument, page: usize) -> Vec<u8> {
     render_page_to_pixmap(doc, page, &RenderOptions::default())
         .unwrap()

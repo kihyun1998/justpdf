@@ -196,5 +196,6 @@ fn form_drawn_twice_by_its_parent_is_not_a_cycle() {
 #[test]
 fn svg_form_drawing_itself_stops_at_the_first_repeat() {
     let svg = render_page_to_svg(&self_drawing_form(), 0).unwrap();
-    assert_eq!(svg.matches("<path").count(), 1, "{svg}");
+    let (_, drawn) = svg.split_once("</defs>").unwrap();
+    assert_eq!(drawn.matches("<path").count(), 1, "{svg}");
 }
