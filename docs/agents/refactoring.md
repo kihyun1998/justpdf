@@ -14,3 +14,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - The page-dictionary loops of `writer/compress.rs` are not merged on the back of another change: six sites collect different things from the page (#420).
 - The three SVG path writers of `svg_device.rs` are not merged on the back of another change: a fix to the output stays apart from a tidy-up of the code that writes it (#417, #418).
 - The two blocks of `writer/compress.rs` that collect image streams, and the two functions that resolve an entry (`image::resolved`, `resolve_entry` of `annot/redact.rs`), are not merged on the back of another change: a fix stays apart from a tidy-up, and `redact.rs` is being changed by other work (#421).
+- The `/W` and `/W2` readers (`parse_cid_widths`, `VerticalMetrics`) are not merged on the back of another change: it breaks the public `CIDWidthEntry` and can change the widths read from a malformed `/W` (#313).
