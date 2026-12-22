@@ -8,3 +8,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - A test builds the smallest input that reaches the path it pins; a condition that needs a large input is pinned by its own test: a CCITT unit test built 98 KB of EOLs to read 12 bits (#471).
 - State every mode keeps per line is kept by the loop the modes share, not copied into each mode's closure: CCITT decoding first wrote `after_eol` and the `start_line` call three times (#473).
 - A rule a helper can derive from the parameters it already takes is derived there, not passed in by each caller: `start_line` first took `align` from three call sites (#473).
+- The reference collectors of `modify.rs`, `linearize.rs`, `clean.rs` and `compress.rs` are not merged on the back of another change; merging them is an issue of its own: it widens the change to four modules (#39).
