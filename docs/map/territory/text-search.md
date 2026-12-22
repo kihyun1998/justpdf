@@ -31,7 +31,7 @@ From reading the source (`text/search.rs`); no record.
 - [Published docs](published-docs.md) — `docs/src/text-extraction.md` shows `doc.search` and `search_case_insensitive`.
 
 ## Known holes / open
-- The box of a match in vertical writing is too wide or too narrow where the glyph's width and its advance down the page differ (measured, above). Not tracked by an issue.
+- The box of a match in vertical writing is too wide or too narrow where the glyph's width and its advance down the page differ (measured, above). Tracked: #493.
 - Exact search rounds both ends of a match down to a char index, so a match ending inside a `TextChar` of several characters (a ligature extracted as `ffi`) is cut short in `char_end` and the quad while `matched_text` is the exact substring, and one starting and ending inside the same glyph is dropped (inferred, 2026-10-30; case-insensitive search rounds the end up instead). Tracked: #435
 - The regex path's `(?i)` folds each character to the first character of its lowercase (`c.to_lowercase().next()` in `SimpleRegex`), while plain case-insensitive search uses the whole lowercase: `İ` matches `i` there and not here (inferred, 2026-10-30).
 - Unsupported regex syntax (groups, anchors) is matched literally instead of being rejected (measured, above).
