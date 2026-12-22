@@ -9,3 +9,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - State every mode keeps per line is kept by the loop the modes share, not copied into each mode's closure: CCITT decoding first wrote `after_eol` and the `start_line` call three times (#473).
 - A rule a helper can derive from the parameters it already takes is derived there, not passed in by each caller: `start_line` first took `align` from three call sites (#473).
 - The reference collectors of `modify.rs`, `linearize.rs`, `clean.rs` and `compress.rs` are not merged on the back of another change; merging them is an issue of its own: it widens the change to four modules (#39).
+- A file that several open issues add to is split in one change decided with them, not at the first: `annot/redact.rs` waits for #210, #211 and #214 (#209).
