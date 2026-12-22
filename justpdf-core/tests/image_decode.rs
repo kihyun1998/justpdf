@@ -11,6 +11,7 @@ use timeout::within_10s;
 use std::io::Write;
 
 use justpdf_core::PdfDocument;
+use justpdf_core::error::JustPdfError;
 use justpdf_core::image::decode_image;
 use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 
@@ -125,19 +126,7 @@ fn a_raw_image_behind_two_filters_decodes() {
 
 /// An embedded JBIG2 stream for a blank 8×8 page: page information, end of page.
 fn blank_jbig2_page() -> Vec<u8> {
-    let mut b = Vec::new();
-    b.extend_from_slice(&0u32.to_be_bytes());
-    b.extend_from_slice(&[48, 0x00, 1]);
-    b.extend_from_slice(&19u32.to_be_bytes());
-    b.extend_from_slice(&8u32.to_be_bytes());
-    b.extend_from_slice(&8u32.to_be_bytes());
-    b.extend_from_slice(&[0; 8]);
-    b.push(0);
-    b.extend_from_slice(&0u16.to_be_bytes());
-    b.extend_from_slice(&1u32.to_be_bytes());
-    b.extend_from_slice(&[49, 0x00, 1]);
-    b.extend_from_slice(&0u32.to_be_bytes());
-    b
+    [jbig2_page_info(8, 8), jbig2_segment(1, 49, &[])].concat()
 }
 
 fn jbig2_dict(globals: Option<u32>) -> PdfDict {
@@ -163,6 +152,65 @@ fn a_jbig2_page_without_globals_decodes() {
     let img = decode_image(&blank_jbig2_page(), &jbig2_dict(None), &doc).unwrap();
     assert_eq!((img.width, img.height), (8, 8));
     assert!(img.data.iter().all(|&p| p == 0xFF));
+}
+
+/// An embedded JBIG2 segment on page 1.
+fn jbig2_segment(number: u32, seg_type: u8, data: &[u8]) -> Vec<u8> {
+    let mut b = number.to_be_bytes().to_vec();
+    b.extend_from_slice(&[seg_type, 0x00, 1]);
+    b.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    b.extend_from_slice(data);
+    b
+}
+
+fn jbig2_page_info(width: u32, height: u32) -> Vec<u8> {
+    let mut data = [width.to_be_bytes(), height.to_be_bytes()].concat();
+    data.extend_from_slice(&[0; 11]);
+    jbig2_segment(0, 48, &data)
+}
+
+/// The width and height of a 1-bit bitmap of 2,500,000,000 bytes: more than
+/// `i32::MAX`, fewer than `u32::MAX`.
+const PAST_THE_LIMIT: (u32, u32) = (200_000, 100_000);
+
+fn assert_refused_by_the_jbig2_limit(data: Vec<u8>, globals: Option<Vec<u8>>) {
+    let err = within_10s("decoding an oversized JBIG2 image", move || {
+        let doc = doc_with(globals.as_deref());
+        let dict = jbig2_dict(globals.is_some().then_some(4));
+        decode_image(&data, &dict, &doc).unwrap_err()
+    });
+    match err {
+        JustPdfError::StreamDecode { filter, detail } => {
+            assert_eq!(filter, "JBIG2Decode");
+            assert!(detail.contains("allocation limit exceeded"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_jbig2_page_past_the_limit_is_refused_before_it_allocates() {
+    let (width, height) = PAST_THE_LIMIT;
+    assert_refused_by_the_jbig2_limit(jbig2_page_info(width, height), None);
+}
+
+#[test]
+fn a_jbig2_page_with_globals_past_the_limit_is_refused_before_it_allocates() {
+    let (width, height) = PAST_THE_LIMIT;
+    let globals = stream_obj("", &[]);
+    assert_refused_by_the_jbig2_limit(jbig2_page_info(width, height), Some(globals));
+}
+
+#[test]
+fn a_jbig2_region_past_the_limit_is_refused_before_it_allocates() {
+    let (width, height) = PAST_THE_LIMIT;
+    let template_0_at_pixels = [3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE];
+    let mut region = [width.to_be_bytes(), height.to_be_bytes()].concat();
+    region.extend_from_slice(&[0; 10]);
+    region.extend_from_slice(&template_0_at_pixels);
+    region.extend_from_slice(&[0; 8]);
+    let data = [jbig2_page_info(8, 8), jbig2_segment(1, 38, &region)].concat();
+    assert_refused_by_the_jbig2_limit(data, None);
 }
 
 #[test]

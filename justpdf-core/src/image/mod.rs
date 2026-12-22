@@ -308,6 +308,9 @@ fn check_size(width: u32, height: u32) -> Result<()> {
 /// `rgba_len` puts on an image's RGBA buffer.
 const JPX_LIMIT: u64 = i32::MAX as u64;
 
+/// `JPX_LIMIT` for one JBIG2 decode, its `/JBIG2Globals` included.
+const JBIG2_LIMIT: usize = i32::MAX as usize;
+
 /// A decoded JPEG 2000 image as 8-bit samples, interleaved, one pixel for
 /// each point of its image area. A sub-sampled component repeats its sample
 /// over the grid points it covers (ITU-T T.800 B-1), the first one also
@@ -448,8 +451,12 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
         Some(b"JBIG2Decode") => {
             let codec_input = stream::decode_within(raw_data, dict, limit)?;
             let pages = match jbig2_globals(dict, doc)? {
-                Some(globals) => justbig2::decode_embedded_with_globals(&codec_input, &globals),
-                None => justbig2::decode_embedded(&codec_input),
+                Some(globals) => justbig2::decode_embedded_with_globals_and_limit(
+                    &codec_input,
+                    &globals,
+                    JBIG2_LIMIT,
+                ),
+                None => justbig2::decode_embedded_with_limit(&codec_input, JBIG2_LIMIT),
             }
             .map_err(|e| JustPdfError::StreamDecode {
                 filter: "JBIG2Decode".into(),
