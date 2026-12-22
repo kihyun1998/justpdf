@@ -292,7 +292,8 @@ pub(crate) fn write_xref_stream_with_generations(
         .map(|c| c.objstm_num as usize)
         .max()
         .unwrap_or(0);
-    let w2 = bytes_needed(max_offset.max(max_objstm_num) as u64);
+    let xref_offset = buf.len();
+    let w2 = bytes_needed(max_offset.max(max_objstm_num).max(xref_offset) as u64);
     let w1 = 1u8;
     let max_index = compressed.iter().map(|c| c.index).max().unwrap_or(0);
     let max_gen = generations.values().copied().max().unwrap_or(0);
@@ -322,7 +323,7 @@ pub(crate) fn write_xref_stream_with_generations(
         } else if obj_num == xref_stm_obj_num {
             // The xref stream itself: type=1, offset = current buf position
             stream_data.push(1u8);
-            write_field(&mut stream_data, buf.len() as u64, w2);
+            write_field(&mut stream_data, xref_offset as u64, w2);
             write_field(&mut stream_data, 0, w3);
         } else {
             // Free entry
@@ -351,8 +352,6 @@ pub(crate) fn write_xref_stream_with_generations(
         dict.insert(b"Info".to_vec(), PdfObject::Reference(info.clone()));
     }
     dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
-
-    let xref_offset = buf.len();
 
     // Write as an indirect object
     writeln!(buf, "{} 0 obj", xref_stm_obj_num)?;
@@ -637,6 +636,30 @@ mod tests {
         assert!(text.contains("/Root 1 0 R"));
         assert!(text.contains("startxref"));
         assert!(text.contains("%%EOF"));
+    }
+
+    #[test]
+    fn an_xref_stream_past_the_width_of_every_other_offset_keeps_its_own() {
+        let mut buf = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        buf.resize(256, b'\n');
+        let catalog_ref = IndirectRef {
+            obj_num: 1,
+            gen_num: 0,
+        };
+
+        write_xref_stream(&mut buf, &[(1, 9)], &[], &catalog_ref, None, 2).unwrap();
+
+        let doc = crate::parser::PdfDocument::from_bytes(buf).unwrap();
+        let xref_stream = doc
+            .resolve(&IndirectRef {
+                obj_num: 2,
+                gen_num: 0,
+            })
+            .unwrap();
+        assert!(
+            matches!(&xref_stream, PdfObject::Stream { dict, .. } if dict.get_name(b"Type") == Some(b"XRef")),
+            "{xref_stream:?}"
+        );
     }
 
     #[test]
