@@ -883,6 +883,7 @@ dependencies = [
  "image",
  "justpdf-core",
  "rayon",
+ "roxmltree",
  "tiny-skia",
 ]
 

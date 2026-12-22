@@ -761,7 +761,7 @@ impl<'a> SvgRenderer<'a> {
     fn svg_transform_attr(&self) -> String {
         let m = self.effective_transform();
         format!(
-            "transform=\"matrix({},{},{},{},{},{})\"",
+            " transform=\"matrix({},{},{},{},{},{})\"",
             fmt_f(m.a),
             fmt_f(m.b),
             fmt_f(m.c),
@@ -882,7 +882,7 @@ impl<'a> SvgRenderer<'a> {
                 ""
             };
             self.elements.push(format!(
-                "<path d=\"{}\" fill=\"{}\"{} stroke=\"none\" {}{}{}{}/>",
+                "<path d=\"{}\" fill=\"{}\"{} stroke=\"none\"{}{}{}{}/>",
                 pd.trim(),
                 fill,
                 rule,
@@ -954,7 +954,7 @@ impl<'a> SvgRenderer<'a> {
                 ""
             };
             self.defs.push(format!(
-                "<clipPath id=\"{}\"><path d=\"{}\"{}  {}/></clipPath>",
+                "<clipPath id=\"{}\"><path d=\"{}\"{}{}/></clipPath>",
                 clip_id,
                 pd.trim(),
                 rule,

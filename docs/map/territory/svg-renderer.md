@@ -13,6 +13,7 @@ Read from the source and the issues cited; no record states it.
 - **Every page starts with a white `<rect>`** the page's size (`build_svg`); there is no background option.
 - Resource names resolve through the same scope stack as the raster side (`ResourceScopes`) — [resource name scope](../invariant/resource-scope.md).
 - A Form XObject is skipped when a running form (`running_forms`) is met again, and when `xobject_depth > 10` — [Content stream recursion](../invariant/content-stream-recursion.md).
+- **Each helper that builds attributes returns them led by a space** (`svg_transform_attr`, `stroke_attrs`, `opacity_attrs`, `clip_attr`, `blend_mode_attr`), so an element's format string joins them with no separator of its own. Until #417 `svg_transform_attr` had no leading space and every stroked path was malformed XML (`stroke-miterlimit="10"transform=…`; measured 2026-12-22, roxmltree 0.21.2: "expected a whitespace not 't'"). Pinned by `tests/render_svg_xml.rs`, the only test that reads the output with an XML parser.
 - **Text becomes `<text>` elements, not glyph outlines** (`render_text_string`). The character is the ToUnicode mapping of the code; without ToUnicode, the code itself when it is below 128. A code with neither draws a rectangle placeholder `/Widths` wide. The element carries a position, a `font-family` from `/BaseFont` and a size taken from the matrix's y scale, so rotated or skewed text is drawn upright (inferred, `render_text_string`). A simple font's `/Encoding` is not read for this. Tracked: #297
 - Its `resolve_xobject` passes image streams raw to `decode_image`, as the raster side does (#229). Until #229 it decoded every non-DCT image first, and a Flate image XObject produced no `<image>` element (measured 2026-10-06, #229).
 - **An image is drawn as decoded colour only** (`render_image`): an image's own `/SMask` or `/Mask` is not applied, and an `/ImageMask` stencil goes through the same path instead of painting the fill colour (inferred, `render_image` has no mask branch).
@@ -26,8 +27,8 @@ Read from the source and the issues cited; no record states it.
 - What bounds the input: the same as the raster interpreter's content (nothing in the renderer), and each image is embedded as a base64 PNG of its full decoded size, with no cap (inferred, `render_image`).
 
 ## Code
-- `justpdf-render/src/svg_device.rs` — `SvgRenderer`, `SvgRenderer::new`, `SvgRenderer::render_page`, `build_svg`, `execute_ops`, `execute_op`, `select_font`, `select_font_ref`, `resolve_font`, `get_page_content`, `concat_content_streams`, `apply_clip`, `stroke_attrs`, `fill_current_path`, `stroke_current_path`, `fill_and_stroke_path`, `do_xobject`, `resolve_xobject`, `render_image`, `render_form_xobject`, `apply_extgstate`, `image_to_rgba`, `colour_space`, `render_text_string`
-- Tests calling `render_page_to_svg` (command: `rg -l render_page_to_svg justpdf-render/tests`): `render_cid_cmap.rs`, `render_cid_widths.rs`, `render_colour_spaces.rs`, `render_extgstate_font.rs`, `render_font_widths.rs`, `render_image_colour.rs`, `render_images.rs`, `render_optional_content.rs`, `render_recursion.rs`, `render_resources.rs`, `render_rotation.rs`, `render_stream_floor.rs`, `render_test.rs`
+- `justpdf-render/src/svg_device.rs` — `SvgRenderer`, `SvgRenderer::new`, `SvgRenderer::render_page`, `build_svg`, `execute_ops`, `execute_op`, `select_font`, `select_font_ref`, `resolve_font`, `get_page_content`, `concat_content_streams`, `apply_clip`, `svg_transform_attr`, `stroke_attrs`, `fill_current_path`, `stroke_current_path`, `fill_and_stroke_path`, `do_xobject`, `resolve_xobject`, `render_image`, `render_form_xobject`, `apply_extgstate`, `image_to_rgba`, `colour_space`, `render_text_string`
+- Tests calling `render_page_to_svg` (command: `rg -l render_page_to_svg justpdf-render/tests`): `render_cid_cmap.rs`, `render_cid_widths.rs`, `render_colour_spaces.rs`, `render_extgstate_font.rs`, `render_font_widths.rs`, `render_image_colour.rs`, `render_images.rs`, `render_optional_content.rs`, `render_recursion.rs`, `render_resources.rs`, `render_rotation.rs`, `render_stream_floor.rs`, `render_svg_xml.rs`, `render_test.rs`
 
 ## Reference behaviour
 **None.**
@@ -49,7 +50,6 @@ Read from the source and the issues cited; no record states it.
 - [CLI](cli.md) — `render -F svg` and `convert` hand this output to users as a file.
 
 ## Known holes / open
-- **Every stroked path is malformed XML**: `stroke_current_path` and `fill_and_stroke_path` write `stroke_attrs` and the `transform` attribute with no space between them (`stroke-miterlimit="10"transform=…`). A page with `20 w … re S` gave an SVG that Python's `xml.dom.minidom` rejects as "not well-formed (invalid token)" (measured 2026-10-30 at `88b2a08`). Tracked: #417.
 - Nested clips are not intersected, and `W` clips its own painting operator (measured, above). Tracked: #418.
 - A Form XObject drawn by `Do` is not clipped to its `/BBox` (inferred, `render_form_xobject`). The raster renderer clips it since #365.
 - Shadings, inline images, soft masks, transparency groups, image masks and annotations are not drawn (above).
