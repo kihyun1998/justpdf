@@ -35,7 +35,7 @@ From reading the source and the unit tests in `content/mod.rs`; nothing in a rec
 - [Redaction](redaction.md) — parses, filters, and writes back with `write_content`; it relies on the inverse property, so an operation that does not read back the same changes the page beyond the erased glyphs.
 - [Compress grayscale](compress-grayscale.md) — rewrites colour operators and writes each operation back with `ContentOp::write_to`; same reliance on the inverse.
 - [Form appearance](form-appearance.md) — parses a `/DA` string and writes it back with `write_content` (`FieldFont::select_at`, then decoded lossily as UTF-8), so a non-UTF-8 operand there is altered.
-- [Compress images](compress-images.md), [Compress unused resources](compress-unused-resources.md), [Font subsetting](font-subsetting.md) — read operations to collect the CTM, resource names and shown codes; each treats a parse error as "skip this stream", an arm that cannot run today (above), so making the parser return errors changes what each of them keeps.
+- [Compress images](compress-images.md), [Compress unused resources](compress-unused-resources.md), [Font subsetting](font-subsetting.md) — read operations to collect the CTM, resource names and shown codes; each treats a parse error as "skip this page", an arm that cannot run today (above), so making the parser return errors changes what each of them keeps.
 - [CID fonts](cid-fonts.md) — an embedded CMap stream is parsed with this lexer (`font/encoding_cmap.rs`); CMap syntax that the content grammar reads differently changes code-to-CID mapping.
 - When adding an `Operand` variant, update `Operand::write_to` (the `match` makes a missing variant a compile error) and `optional_content::operand_to_pdf_object` in `justpdf-render`.
 

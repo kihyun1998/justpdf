@@ -61,6 +61,12 @@ pub fn page(resources: &str, content: &str, rest: Vec<Obj>) -> PdfDocument {
     pdf(&objects)
 }
 
+pub fn pixels(doc: &PdfDocument, page: usize) -> Vec<u8> {
+    render_page_to_pixmap(doc, page, &RenderOptions::default())
+        .unwrap()
+        .data
+}
+
 /// RGB of device pixel (x, y) at 72 dpi; y counts down from the top.
 pub fn rgb(doc: &PdfDocument, x: u32, y: u32) -> [u8; 3] {
     let px = render_page_to_pixmap(doc, 0, &RenderOptions::default()).unwrap();

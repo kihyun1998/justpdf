@@ -63,6 +63,7 @@ Keeps only the glyphs the document actually uses from an embedded TrueType font 
 ## Cross-cutting invariants
 - [Font resolution](../invariant/font-resolution.md) — the renderer and text extraction each interpret the subset result in their own way.
 - [Page content assembly](../invariant/page-content-assembly.md) — `subset_embedded_fonts` matches `/Contents` as a reference or a direct array, missing an indirect array (#138).
+- [Shared object rewrite](../invariant/shared-object-rewrite.md) — `subset_embedded_fonts` overwrites FontFile2 streams several fonts may reach.
 - [Resource scope](../invariant/resource-scope.md) — collection resolves `Tf` names in the page's own `/Font` only and does not enter forms; the safety guard keeps every font reachable from elsewhere whole (#68).
 
 ## Blast radius

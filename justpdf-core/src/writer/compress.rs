@@ -1707,13 +1707,22 @@ fn get_stream_decoded_data(obj_num: u32, modifier: &DocumentModifier) -> Option<
     }
 }
 
-/// Remove unused resources from page Resource dictionaries.
-///
-/// Parses each page's content streams to find actually used resource names
-/// (Tf for fonts, Do for XObjects, gs for ExtGState), then removes any
-/// entries in the Resources dict that are not referenced.
+type UsedNames = BTreeMap<&'static [u8], HashSet<Vec<u8>>>;
+
+#[derive(Default)]
+struct DictUses<N> {
+    references: usize,
+    names: N,
+}
+
 fn remove_unused_resources(modifier: &mut DocumentModifier, stats: &mut CompressStats) {
-    // Collect page obj_nums and their data
+    let referrers = object_referrers(modifier);
+    let every_use_is_known = |obj_num: u32, known_references: usize| {
+        referrers
+            .get(&obj_num)
+            .is_some_and(|refs| refs.len() == known_references)
+    };
+
     let mut pages: Vec<(u32, PdfDict)> = Vec::new();
     for (obj_num, obj) in modifier.writer().objects.iter() {
         if let PdfObject::Dict(dict) = obj
@@ -1723,225 +1732,152 @@ fn remove_unused_resources(modifier: &mut DocumentModifier, stats: &mut Compress
         }
     }
 
-    for (page_obj_num, page_dict) in pages {
-        // Get content stream obj_nums
-        let content_obj_nums = match page_dict.get(b"Contents") {
-            Some(PdfObject::Reference(r)) => vec![r.obj_num],
-            Some(PdfObject::Array(arr)) => arr
-                .iter()
-                .filter_map(|o| {
-                    if let PdfObject::Reference(r) = o {
-                        Some(r.obj_num)
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-            _ => continue,
-        };
+    let mut resources_objs: BTreeMap<u32, DictUses<UsedNames>> = BTreeMap::new();
+    let mut subdict_objs: BTreeMap<u32, DictUses<HashSet<Vec<u8>>>> = BTreeMap::new();
 
-        // Decode and concatenate content streams
-        let mut stream_data = Vec::new();
-        for &obj_num in &content_obj_nums {
-            if let Some(data) = get_stream_decoded_data(obj_num, modifier) {
-                stream_data.extend_from_slice(&data);
-                stream_data.push(b'\n');
-            }
-        }
-
-        if stream_data.is_empty() {
+    for (page_obj_num, mut page) in pages {
+        let Some(used) = page_used_names(&page, modifier) else {
             continue;
-        }
-
-        // Parse content stream to collect used resource names
-        let ops = match parse_content_stream(&stream_data) {
-            Ok(ops) => ops,
-            Err(_) => continue,
         };
-
-        let mut used_fonts: HashSet<Vec<u8>> = HashSet::new();
-        let mut used_xobjects: HashSet<Vec<u8>> = HashSet::new();
-        let mut used_extgstate: HashSet<Vec<u8>> = HashSet::new();
-
-        for op in &ops {
-            match op.operator.as_slice() {
-                b"Tf" => {
-                    if let Some(name) = op.operands.first().and_then(|o| o.as_name()) {
-                        used_fonts.insert(name.to_vec());
-                    }
-                }
-                b"Do" => {
-                    if let Some(name) = op.operands.first().and_then(|o| o.as_name()) {
-                        used_xobjects.insert(name.to_vec());
-                    }
-                }
-                b"gs" => {
-                    if let Some(name) = op.operands.first().and_then(|o| o.as_name()) {
-                        used_extgstate.insert(name.to_vec());
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // Recurse into Form XObjects to collect their resource usage too
-        let xobject_map = extract_xobject_map(&page_dict, modifier);
-        let mut form_xobjects_to_check: Vec<Vec<u8>> = used_xobjects.iter().cloned().collect();
-        let mut checked: HashSet<Vec<u8>> = HashSet::new();
-
-        while let Some(xobj_name) = form_xobjects_to_check.pop() {
-            if !checked.insert(xobj_name.clone()) {
-                continue;
-            }
-            if let Some(&xobj_obj_num) = xobject_map.get(&xobj_name)
-                && let Some(PdfObject::Stream { dict, data }) =
-                    modifier.find_object_pub(xobj_obj_num).cloned()
-            {
-                // Only process Form XObjects (not images)
-                if dict.get_name(b"Subtype") != Some(b"Form") {
-                    continue;
-                }
-                // Decode and parse the Form XObject's content stream
-                if let Ok(form_data) = crate::stream::decode_stream(&data, &dict)
-                    && let Ok(form_ops) = parse_content_stream(&form_data)
-                {
-                    for op in &form_ops {
-                        match op.operator.as_slice() {
-                            b"Tf" => {
-                                if let Some(n) = op.operands.first().and_then(|o| o.as_name()) {
-                                    used_fonts.insert(n.to_vec());
-                                }
-                            }
-                            b"Do" => {
-                                if let Some(n) = op.operands.first().and_then(|o| o.as_name()) {
-                                    used_xobjects.insert(n.to_vec());
-                                    form_xobjects_to_check.push(n.to_vec());
-                                }
-                            }
-                            b"gs" => {
-                                if let Some(n) = op.operands.first().and_then(|o| o.as_name()) {
-                                    used_extgstate.insert(n.to_vec());
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+        match page.get(b"Resources") {
+            Some(PdfObject::Dict(resources)) => {
+                let mut resources = resources.clone();
+                let removed = prune_resources(&mut resources, &used, &mut subdict_objs);
+                if removed > 0 {
+                    stats.unused_resources_removed += removed;
+                    page.insert(b"Resources".to_vec(), PdfObject::Dict(resources));
+                    modifier.set_object(page_obj_num, PdfObject::Dict(page));
                 }
             }
+            Some(PdfObject::Reference(r)) => {
+                let uses = resources_objs.entry(r.obj_num).or_default();
+                uses.references += 1;
+                for (key, names) in used {
+                    uses.names.entry(key).or_default().extend(names);
+                }
+            }
+            _ => {}
         }
+    }
 
-        // Get resources dict (resolve if indirect)
-        let (resources_obj_num, resources_dict) = match page_dict.get(b"Resources") {
-            Some(PdfObject::Dict(d)) => (None, d.clone()),
-            Some(PdfObject::Reference(r)) => match find_object_dict(r.obj_num, modifier) {
-                Some(d) => (Some(r.obj_num), d),
-                None => continue,
-            },
-            _ => continue,
-        };
-
-        let mut modified = false;
-        let mut new_resources = resources_dict.clone();
-
-        // Clean Font sub-dict
-        if let Some(cleaned) =
-            clean_resource_subdict(&resources_dict, b"Font", &used_fonts, modifier)
-        {
-            let removed = count_removed(&resources_dict, b"Font", &cleaned, modifier);
-            stats.unused_resources_removed += removed;
-            new_resources.insert(b"Font".to_vec(), cleaned);
-            modified = true;
+    for (obj_num, uses) in resources_objs {
+        if every_use_is_known(obj_num, uses.references) {
+            stats.unused_resources_removed += prune_object(modifier, obj_num, |resources| {
+                prune_resources(resources, &uses.names, &mut subdict_objs)
+            });
         }
+    }
 
-        // Clean XObject sub-dict
-        if let Some(cleaned) =
-            clean_resource_subdict(&resources_dict, b"XObject", &used_xobjects, modifier)
-        {
-            let removed = count_removed(&resources_dict, b"XObject", &cleaned, modifier);
-            stats.unused_resources_removed += removed;
-            new_resources.insert(b"XObject".to_vec(), cleaned);
-            modified = true;
-        }
-
-        // Clean ExtGState sub-dict
-        if let Some(cleaned) =
-            clean_resource_subdict(&resources_dict, b"ExtGState", &used_extgstate, modifier)
-        {
-            let removed = count_removed(&resources_dict, b"ExtGState", &cleaned, modifier);
-            stats.unused_resources_removed += removed;
-            new_resources.insert(b"ExtGState".to_vec(), cleaned);
-            modified = true;
-        }
-
-        if !modified {
-            continue;
-        }
-
-        // Update the resources
-        if let Some(res_obj_num) = resources_obj_num {
-            // Resources is a separate object
-            modifier.set_object(res_obj_num, PdfObject::Dict(new_resources));
-        } else {
-            // Resources is inline in the page dict — update the page
-            let mut new_page = page_dict.clone();
-            new_page.insert(b"Resources".to_vec(), PdfObject::Dict(new_resources));
-            modifier.set_object(page_obj_num, PdfObject::Dict(new_page));
+    for (obj_num, uses) in subdict_objs {
+        if every_use_is_known(obj_num, uses.references) {
+            stats.unused_resources_removed += prune_object(modifier, obj_num, |subdict| {
+                remove_unused_names(subdict, &uses.names)
+            });
         }
     }
 }
 
-/// Clean a resource sub-dictionary by removing entries not in `used_names`.
-/// Returns the new PdfObject for the sub-dict, or None if nothing changed.
-fn clean_resource_subdict(
-    resources: &PdfDict,
-    key: &[u8],
-    used_names: &HashSet<Vec<u8>>,
-    modifier: &DocumentModifier,
-) -> Option<PdfObject> {
-    let subdict = match resources.get(key) {
-        Some(PdfObject::Dict(d)) => d.clone(),
-        Some(PdfObject::Reference(r)) => find_object_dict(r.obj_num, modifier)?,
-        _ => return None,
-    };
-
-    let original_count = subdict.len();
-    if original_count == 0 {
-        return None;
-    }
-
-    let mut new_dict = PdfDict::new();
-    for (name, value) in subdict.iter() {
-        if used_names.contains(name) {
-            new_dict.insert(name.clone(), value.clone());
-        }
-    }
-
-    if new_dict.len() == original_count {
-        return None; // nothing removed
-    }
-
-    Some(PdfObject::Dict(new_dict))
-}
-
-/// Count how many entries were removed from a resource sub-dict.
-fn count_removed(
-    resources: &PdfDict,
-    key: &[u8],
-    new_value: &PdfObject,
-    modifier: &DocumentModifier,
+fn prune_object(
+    modifier: &mut DocumentModifier,
+    obj_num: u32,
+    prune: impl FnOnce(&mut PdfDict) -> usize,
 ) -> usize {
-    let old_count = match resources.get(key) {
-        Some(PdfObject::Dict(d)) => d.len(),
-        Some(PdfObject::Reference(r)) => find_object_dict(r.obj_num, modifier)
-            .map(|d| d.len())
-            .unwrap_or(0),
-        _ => 0,
+    let Some(PdfObject::Dict(mut dict)) = modifier.find_object_pub(obj_num).cloned() else {
+        return 0;
     };
-    let new_count = match new_value {
-        PdfObject::Dict(d) => d.len(),
-        _ => 0,
+    let removed = prune(&mut dict);
+    if removed > 0 {
+        modifier.set_object(obj_num, PdfObject::Dict(dict));
+    }
+    removed
+}
+
+fn page_used_names(page: &PdfDict, modifier: &DocumentModifier) -> Option<UsedNames> {
+    let xobjects = extract_xobject_map(page, modifier);
+    let mut used: UsedNames = [&b"Font"[..], b"XObject", b"ExtGState"]
+        .map(|key| (key, HashSet::new()))
+        .into();
+    let mut forms: Vec<u32> = Vec::new();
+    let mut content = page_content(page, modifier)?;
+    loop {
+        for op in parse_content_stream(&content).ok()? {
+            let key: &[u8] = match op.operator.as_slice() {
+                b"Tf" => b"Font",
+                b"Do" => b"XObject",
+                b"gs" => b"ExtGState",
+                _ => continue,
+            };
+            let Some(name) = op.operands.first().and_then(|o| o.as_name()) else {
+                continue;
+            };
+            let first_use = used.entry(key).or_default().insert(name.to_vec());
+            if first_use
+                && key == b"XObject"
+                && let Some(&obj_num) = xobjects.get(name)
+                && let Some(PdfObject::Stream { dict, .. }) = modifier.find_object_pub(obj_num)
+                && dict.get_name(b"Subtype") == Some(b"Form")
+            {
+                forms.push(obj_num);
+            }
+        }
+        let Some(form) = forms.pop() else {
+            return Some(used);
+        };
+        content = get_stream_decoded_data(form, modifier)?;
+    }
+}
+
+fn page_content(page: &PdfDict, modifier: &DocumentModifier) -> Option<Vec<u8>> {
+    let streams = match page.get(b"Contents") {
+        None | Some(PdfObject::Null) => &[],
+        Some(PdfObject::Array(streams)) => streams.as_slice(),
+        Some(stream) => std::slice::from_ref(stream),
     };
-    old_count.saturating_sub(new_count)
+    let mut content = Vec::new();
+    for stream in streams {
+        content.extend(get_stream_decoded_data(
+            stream.as_reference()?.obj_num,
+            modifier,
+        )?);
+        content.push(b'\n');
+    }
+    Some(content)
+}
+
+fn prune_resources(
+    resources: &mut PdfDict,
+    used: &UsedNames,
+    subdict_objs: &mut BTreeMap<u32, DictUses<HashSet<Vec<u8>>>>,
+) -> usize {
+    let mut removed = 0;
+    for (&key, names) in used {
+        match resources.get(key) {
+            Some(PdfObject::Dict(subdict)) => {
+                let mut subdict = subdict.clone();
+                removed += remove_unused_names(&mut subdict, names);
+                resources.insert(key.to_vec(), PdfObject::Dict(subdict));
+            }
+            Some(PdfObject::Reference(r)) => {
+                let uses = subdict_objs.entry(r.obj_num).or_default();
+                uses.references += 1;
+                uses.names.extend(names.iter().cloned());
+            }
+            _ => {}
+        }
+    }
+    removed
+}
+
+fn remove_unused_names(subdict: &mut PdfDict, used: &HashSet<Vec<u8>>) -> usize {
+    let unused: Vec<Vec<u8>> = subdict
+        .keys()
+        .filter(|name| !used.contains(*name))
+        .cloned()
+        .collect();
+    for name in &unused {
+        subdict.remove(name);
+    }
+    unused.len()
 }
 
 /// Strip metadata, structure trees, thumbnails, and other non-essential data.
@@ -3827,6 +3763,370 @@ mod tests {
         // Image should still be there
         let analysis = analyze_pdf(&compressed).unwrap();
         assert!(analysis.images >= 1);
+    }
+
+    fn object(source: &str) -> PdfObject {
+        crate::object::parse_object(&mut crate::tokenizer::Tokenizer::new(source.as_bytes()))
+            .unwrap()
+    }
+
+    fn stream(dict: &str, content: &str) -> PdfObject {
+        let PdfObject::Dict(mut dict) = object(dict) else {
+            panic!("not a dictionary: {dict}")
+        };
+        dict.insert(b"Length".to_vec(), PdfObject::Integer(content.len() as i64));
+        PdfObject::Stream {
+            dict,
+            data: content.as_bytes().to_vec(),
+        }
+    }
+
+    fn pdf_with_pages(pages: &[(&str, &str)], others: Vec<(u32, PdfObject)>) -> Vec<u8> {
+        let numbers = 1..=pages.len() as u32;
+        let kids: String = numbers
+            .clone()
+            .map(|n| format!("{} 0 R ", 10 + n))
+            .collect();
+        let mut objects = BTreeMap::from([
+            (1, object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (
+                2,
+                object(&format!(
+                    "<< /Type /Pages /Kids [{kids}] /Count {} >>",
+                    pages.len()
+                )),
+            ),
+        ]);
+        for (num, base_font) in [(5, "Helvetica"), (6, "Courier"), (7, "Times-Roman")] {
+            objects.insert(
+                num,
+                object(&format!(
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} >>"
+                )),
+            );
+        }
+        for (n, (entries, content)) in numbers.zip(pages) {
+            objects.insert(
+                10 + n,
+                object(&format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] \
+                     /Contents {} 0 R {entries} >>",
+                    20 + n
+                )),
+            );
+            objects.insert(20 + n, stream("<< >>", content));
+        }
+        objects.extend(others);
+        let objects: Vec<(u32, PdfObject)> = objects.into_iter().collect();
+        let catalog = IndirectRef {
+            obj_num: 1,
+            gen_num: 0,
+        };
+        crate::writer::serialize::serialize_pdf(&objects, (1, 7), &catalog, None).unwrap()
+    }
+
+    const THREE_FONTS: &str = "<< /F1 5 0 R /F2 6 0 R /F3 7 0 R >>";
+    const DIRECT_FONTS: &str = "<< /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >>";
+    const INDIRECT_FONTS: &str = "<< /Font 4 0 R >>";
+    const DRAW_F1: &str = "BT /F1 12 Tf 10 50 Td (A) Tj ET";
+    const DRAW_F2: &str = "BT /F2 12 Tf 10 50 Td (A) Tj ET";
+
+    fn remove_unused(pdf: &[u8]) -> (PdfDocument, usize) {
+        let (compressed, stats) = compress_pdf(pdf, &CompressOptions::preset_medium()).unwrap();
+        (
+            PdfDocument::from_bytes(compressed).unwrap(),
+            stats.unused_resources_removed,
+        )
+    }
+
+    fn names_at(doc: &PdfDocument, obj_num: u32, path: &[&str]) -> Vec<String> {
+        let follow = |obj: &PdfObject| match obj {
+            PdfObject::Reference(r) => doc.resolve(r).unwrap(),
+            direct => direct.clone(),
+        };
+        let entries = |obj: PdfObject| match obj {
+            PdfObject::Dict(dict) | PdfObject::Stream { dict, .. } => dict,
+            other => panic!("no dictionary in object {obj_num} on {path:?}: {other:?}"),
+        };
+        let start = PdfObject::Reference(IndirectRef {
+            obj_num,
+            gen_num: 0,
+        });
+        let dict = path.iter().fold(entries(follow(&start)), |dict, key| {
+            entries(follow(dict.get(key.as_bytes()).unwrap()))
+        });
+        dict.iter()
+            .map(|(name, value)| {
+                assert!(!follow(value).is_null(), "{name:?} leads to no object");
+                String::from_utf8(name.clone()).unwrap()
+            })
+            .collect()
+    }
+
+    const PAGE_FONTS: &[&str] = &["Resources", "Font"];
+
+    #[test]
+    fn test_unused_resources_shared_by_two_pages_keep_what_either_uses() {
+        let pdf = pdf_with_pages(
+            &[("/Resources 8 0 R", DRAW_F1), ("/Resources 8 0 R", DRAW_F2)],
+            vec![(8, object(DIRECT_FONTS))],
+        );
+
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 11, PAGE_FONTS), ["F1", "F2"]);
+        assert_eq!(names_at(&doc, 12, PAGE_FONTS), ["F1", "F2"]);
+        assert_eq!(removed, 1);
+    }
+
+    #[test]
+    fn test_unused_resources_font_dictionary_shared_by_two_resources_is_pruned_once() {
+        let pdf = pdf_with_pages(
+            &[("/Resources 8 0 R", DRAW_F1), ("/Resources 9 0 R", DRAW_F2)],
+            vec![
+                (4, object(THREE_FONTS)),
+                (8, object(INDIRECT_FONTS)),
+                (9, object(INDIRECT_FONTS)),
+            ],
+        );
+
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 11, PAGE_FONTS), ["F1", "F2"]);
+        assert_eq!(names_at(&doc, 12, PAGE_FONTS), ["F1", "F2"]);
+        assert_eq!(removed, 1);
+    }
+
+    #[test]
+    fn test_unused_resources_in_a_page_are_pruned_to_what_that_page_uses() {
+        let resources = "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >>";
+        let pdf = pdf_with_pages(&[(resources, DRAW_F1), (resources, DRAW_F2)], vec![]);
+
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 11, PAGE_FONTS), ["F1"]);
+        assert_eq!(names_at(&doc, 12, PAGE_FONTS), ["F2"]);
+        assert_eq!(removed, 2);
+    }
+
+    #[test]
+    fn test_unused_resources_of_every_kind_are_pruned_to_the_union() {
+        let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] >>";
+        let pdf = pdf_with_pages(
+            &[
+                ("/Resources 8 0 R", "/G1 gs /X1 Do"),
+                ("/Resources 8 0 R", "/G2 gs /X2 Do"),
+            ],
+            vec![
+                (
+                    8,
+                    object(
+                        "<< /Font << /F1 5 0 R /F2 6 0 R >> \
+                         /XObject << /X1 31 0 R /X2 32 0 R /X3 33 0 R >> \
+                         /ExtGState << /G1 << /CA 1 >> /G2 << /CA 1 >> /G3 << /CA 1 >> >> >>",
+                    ),
+                ),
+                (
+                    31,
+                    stream(
+                        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 \
+                         /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>",
+                        "not deflate data",
+                    ),
+                ),
+                (32, stream(form, DRAW_F2)),
+                (33, stream(form, DRAW_F1)),
+            ],
+        );
+
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 8, &["Font"]), ["F2"]);
+        assert_eq!(names_at(&doc, 8, &["XObject"]), ["X1", "X2"]);
+        assert_eq!(names_at(&doc, 8, &["ExtGState"]), ["G1", "G2"]);
+        assert_eq!(removed, 3);
+    }
+
+    fn assert_shared_fonts_are_left_whole(
+        case: &str,
+        resources: &str,
+        pages: &[(&str, &str)],
+        mut others: Vec<(u32, PdfObject)>,
+    ) {
+        others.extend([(8, object(resources)), (4, object(THREE_FONTS))]);
+        let (doc, removed) = remove_unused(&pdf_with_pages(pages, others));
+        assert_eq!(
+            names_at(&doc, 8, &["Font"]),
+            ["F1", "F2", "F3"],
+            "{case}, /Resources {resources}"
+        );
+        assert_eq!(removed, 0, "{case}, /Resources {resources}");
+    }
+
+    #[test]
+    fn test_unused_resources_shared_with_a_page_not_read_whole_are_left() {
+        for (case, contents) in [
+            ("a reference to an array", "/Contents 30 0 R"),
+            ("one stream does not decode", "/Contents [22 0 R 31 0 R]"),
+        ] {
+            for resources in [DIRECT_FONTS, INDIRECT_FONTS] {
+                assert_shared_fonts_are_left_whole(
+                    case,
+                    resources,
+                    &[
+                        ("/Resources 8 0 R", DRAW_F1),
+                        (&format!("/Resources 8 0 R {contents}"), DRAW_F2),
+                    ],
+                    vec![
+                        (30, object("[22 0 R]")),
+                        (31, stream("<< /Filter /FlateDecode >>", "not deflate data")),
+                    ],
+                );
+            }
+        }
+    }
+
+    const BLANK_CONTENTS: &[&str] = &["", "/Contents null", "/Contents []"];
+
+    #[test]
+    fn test_unused_resources_shared_with_a_blank_page_are_pruned() {
+        for contents in BLANK_CONTENTS {
+            for resources in [DIRECT_FONTS, INDIRECT_FONTS] {
+                let blank = format!("<< /Type /Page /Parent 2 0 R /Resources 8 0 R {contents} >>");
+                let pdf = pdf_with_pages(
+                    &[("/Resources 8 0 R", DRAW_F1), ("", "")],
+                    vec![
+                        (4, object(THREE_FONTS)),
+                        (8, object(resources)),
+                        (12, object(&blank)),
+                    ],
+                );
+
+                let (doc, removed) = remove_unused(&pdf);
+                assert_eq!(names_at(&doc, 8, &["Font"]), ["F1"], "{blank}, {resources}");
+                assert_eq!(removed, 2, "{blank}, {resources}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_unused_resources_in_a_blank_page_are_removed() {
+        for contents in BLANK_CONTENTS {
+            let blank =
+                format!("<< /Type /Page /Parent 2 0 R /Resources {DIRECT_FONTS} {contents} >>");
+            let pdf = pdf_with_pages(&[("", "")], vec![(11, object(&blank))]);
+
+            let (doc, removed) = remove_unused(&pdf);
+            assert!(names_at(&doc, 11, PAGE_FONTS).is_empty(), "{blank}");
+            assert_eq!(removed, 3, "{blank}");
+        }
+    }
+
+    #[test]
+    fn test_unused_resources_of_a_page_drawing_an_undecodable_form_are_left() {
+        let pdf = pdf_with_pages(
+            &[
+                ("/Resources 8 0 R", DRAW_F1),
+                ("/Resources 8 0 R", "/X1 Do"),
+            ],
+            vec![
+                (
+                    8,
+                    object("<< /Font << /F1 5 0 R /F2 6 0 R >> /XObject << /X1 31 0 R >> >>"),
+                ),
+                (
+                    31,
+                    stream(
+                        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] \
+                         /Filter /FlateDecode >>",
+                        "not deflate data",
+                    ),
+                ),
+            ],
+        );
+
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 8, &["Font"]), ["F1", "F2"]);
+        assert_eq!(removed, 0);
+    }
+
+    #[test]
+    fn test_unused_resources_shared_with_the_page_tree_are_left() {
+        for resources in [DIRECT_FONTS, INDIRECT_FONTS] {
+            assert_shared_fonts_are_left_whole(
+                "/Pages /Resources",
+                resources,
+                &[("/Resources 8 0 R", DRAW_F1), ("", DRAW_F2)],
+                vec![(
+                    2,
+                    object("<< /Type /Pages /Kids [11 0 R 12 0 R] /Count 2 /Resources 8 0 R >>"),
+                )],
+            );
+        }
+    }
+
+    #[test]
+    fn test_unused_resources_referred_to_outside_pages_are_left() {
+        for (resources, referred) in [
+            (DIRECT_FONTS, "8 0 R"),
+            (INDIRECT_FONTS, "8 0 R"),
+            (INDIRECT_FONTS, INDIRECT_FONTS),
+        ] {
+            assert_shared_fonts_are_left_whole(
+                &format!("/DR {referred}"),
+                resources,
+                &[("/Resources 8 0 R", DRAW_F1), ("/Resources 8 0 R", DRAW_F2)],
+                vec![(
+                    1,
+                    object(&format!(
+                        "<< /Type /Catalog /Pages 2 0 R \
+                         /AcroForm << /Fields [] /DR {referred} >> >>"
+                    )),
+                )],
+            );
+            assert_shared_fonts_are_left_whole(
+                &format!("appearance /Resources {referred}"),
+                resources,
+                &[("/Resources 8 0 R /Annots [30 0 R]", DRAW_F1)],
+                vec![
+                    (
+                        30,
+                        object(
+                            "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] \
+                             /AP << /N 31 0 R >> >>",
+                        ),
+                    ),
+                    (
+                        31,
+                        stream(
+                            &format!(
+                                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] \
+                                 /Resources {referred} >>"
+                            ),
+                            DRAW_F2,
+                        ),
+                    ),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn test_unused_resources_font_dictionary_of_a_resources_left_whole_is_left() {
+        let pdf = pdf_with_pages(
+            &[("/Resources 8 0 R", DRAW_F1), ("/Resources 9 0 R", DRAW_F2)],
+            vec![
+                (
+                    1,
+                    object(
+                        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR 9 0 R >> >>",
+                    ),
+                ),
+                (4, object(THREE_FONTS)),
+                (8, object(INDIRECT_FONTS)),
+                (9, object(INDIRECT_FONTS)),
+            ],
+        );
+
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 9, &["Font"]), ["F1", "F2", "F3"]);
+        assert_eq!(removed, 0);
     }
 
     // ── Phase F: Metadata/structure removal tests ───────────────────
