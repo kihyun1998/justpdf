@@ -138,7 +138,7 @@ fn decode_chain(data: &[u8], dict: &PdfDict, limit: ChainLimit) -> Result<Vec<u8
 fn predicts(filter: &[u8], params: Option<&PdfDict>) -> bool {
     matches!(filter, b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW")
         && params
-            .and_then(|p| p.get_i64(b"Predictor"))
+            .and_then(|p| p.get_i64_rounded(b"Predictor"))
             .is_some_and(|v| v > 1)
 }
 
@@ -443,6 +443,65 @@ mod tests {
 
         let result = decode_stream(&ascii85_encoded, &dict).unwrap();
         assert_eq!(result, original);
+    }
+
+    #[test]
+    fn predictor_parameters_written_as_reals_decode_like_integers() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let decode = |rows: &[u8], params: &[(&[u8], f64)]| {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(rows).unwrap();
+            let mut parms = PdfDict::new();
+            for (key, value) in params {
+                parms.insert(key.to_vec(), PdfObject::Real(*value));
+            }
+            let mut dict = PdfDict::new();
+            dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
+            dict.insert(b"DecodeParms".to_vec(), PdfObject::Dict(parms));
+            decode_stream(&encoder.finish().unwrap(), &dict).unwrap()
+        };
+
+        assert_eq!(
+            decode(
+                &[2, 1, 2, 3, 4, 2, 1, 1, 1, 1],
+                &[(b"Predictor", 12.0), (b"Columns", 4.0)]
+            ),
+            [1, 2, 3, 4, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            decode(
+                &[1, 1, 2, 1, 1],
+                &[(b"Predictor", 11.0), (b"Columns", 2.0), (b"Colors", 2.0)]
+            ),
+            [1, 2, 2, 3]
+        );
+        assert_eq!(
+            decode(
+                &[1, 1, 2, 1, 1],
+                &[
+                    (b"Predictor", 11.0),
+                    (b"Columns", 2.0),
+                    (b"BitsPerComponent", 16.0)
+                ]
+            ),
+            [1, 2, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_predictor_written_as_a_real_leaves_the_stage_before_it_its_own_limit() {
+        let data = crate::writer::encode::encode_flate(&[0, 5, 0, 6]).unwrap();
+        let mut parms = PdfDict::new();
+        parms.insert(b"Predictor".to_vec(), PdfObject::Real(10.0));
+        let mut dict = PdfDict::new();
+        dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
+        dict.insert(b"DecodeParms".to_vec(), PdfObject::Dict(parms));
+
+        let limit = ChainLimit::tripled_before_last(DecodeLimit(2));
+        assert_eq!(decode_chain(&data, &dict, limit).unwrap(), [5, 6]);
     }
 
     #[test]

@@ -69,9 +69,9 @@ impl CcittParams {
         };
 
         Self {
-            k: params.get_i64(b"K").unwrap_or(0),
-            columns: params.get_i64(b"Columns").unwrap_or(1728) as u32,
-            rows: params.get_i64(b"Rows").unwrap_or(0) as u32,
+            k: params.get_i64_rounded(b"K").unwrap_or(0),
+            columns: params.get_i64_rounded(b"Columns").unwrap_or(1728) as u32,
+            rows: params.get_i64_rounded(b"Rows").unwrap_or(0) as u32,
             end_of_line: params
                 .get(b"EndOfLine")
                 .and_then(|o| o.as_bool())

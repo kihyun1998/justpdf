@@ -249,6 +249,22 @@ fn fill_bits_before_an_eol_inside_a_line_are_skipped() {
 }
 
 #[test]
+fn parameters_written_as_reals_decode_like_integers() {
+    let real = PdfObject::Real;
+    let line = HORIZONTAL.to_owned() + WHITE_4_BLACK_4;
+    let data = bits(&line.repeat(3));
+    let dict = ccitt_dict(&[
+        (b"K", real(-1.0)),
+        (b"Columns", real(8.0)),
+        (b"Rows", real(2.0)),
+    ]);
+    assert_eq!(
+        decode_within_10s(&data, dict).unwrap(),
+        HALF_BLACK.repeat(2)
+    );
+}
+
+#[test]
 fn an_eol_in_place_of_a_2d_mode_code_ends_the_line_and_decoding_goes_on() {
     let short_line = HORIZONTAL.to_owned() + WHITE_2_BLACK_2;
     let line = HORIZONTAL.to_owned() + WHITE_4_BLACK_4;

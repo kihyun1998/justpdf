@@ -25,7 +25,7 @@ Parsing and writing the `/Encrypt` dictionary (`EncryptionDict`), and the state 
 **None.** The model has not been compared with another reader's. The clauses to compare against are ISO 32000-2 §7.6.2–7.6.3 and §7.6.5 (crypt filters).
 
 ## Cross-cutting invariants
-**None.**
+- [Integers written as reals](../invariant/integers-written-as-reals.md) — not held: `from_dict` reads `/Length` with `get_i64` (inferred). Tracked: #429
 
 ## Blast radius
 - [Key derivation](key-derivation.md), [Password authentication](password-authentication.md) — read `/R`, `/O`, `/U`, `/OE`, `/UE`, `/Perms` and `key_length_bytes` as parsed here. They rely on `key_length_bytes` being 5..=16 for R2–R4: `from_dict` keeps V2/V4 lengths in range, and `key_length_bytes` clamps to 5..=16 whenever `/R` is 2–4, so a `/V 5 /R 3` file derives a 16-byte key instead of slicing past the MD5 digest (measured, #410).

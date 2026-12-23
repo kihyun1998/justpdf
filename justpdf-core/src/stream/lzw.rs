@@ -25,7 +25,7 @@ struct Entry {
 /// end-of-data code or when fewer bits than one code remain, returning what was
 /// decoded.
 pub fn decode(data: &[u8], params: Option<&PdfDict>, limit: DecodeLimit) -> Result<Vec<u8>> {
-    let early: usize = match params.and_then(|p| p.get_i64(b"EarlyChange")) {
+    let early: usize = match params.and_then(|p| p.get_i64_rounded(b"EarlyChange")) {
         Some(0) => 0,
         _ => 1,
     };

@@ -3,7 +3,7 @@ use crate::object::PdfDict;
 
 /// Apply predictor defiltering to decoded data.
 pub fn apply(data: Vec<u8>, params: &PdfDict) -> Result<Vec<u8>> {
-    let predictor = params.get_i64(b"Predictor").unwrap_or(1) as u32;
+    let predictor = params.get_i64_rounded(b"Predictor").unwrap_or(1) as u32;
 
     match predictor {
         1 => Ok(data), // No prediction
@@ -30,7 +30,7 @@ struct Layout {
 
 impl Layout {
     fn read(params: &PdfDict) -> Result<Self> {
-        let at_least_one = |key: &[u8], default: i64| match params.get_i64(key) {
+        let at_least_one = |key: &[u8], default: i64| match params.get_i64_rounded(key) {
             Some(v) if v >= 1 => v,
             _ => default,
         };

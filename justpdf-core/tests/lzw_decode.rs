@@ -15,12 +15,12 @@ use timeout::within_10s;
 use justpdf_core::object::{PdfDict, PdfObject};
 use justpdf_core::stream::decode_stream;
 
-fn lzw_dict(early_change: Option<i64>) -> PdfDict {
+fn lzw_dict(early_change: Option<PdfObject>) -> PdfDict {
     let mut dict = PdfDict::new();
     dict.insert(b"Filter".to_vec(), PdfObject::Name(b"LZWDecode".to_vec()));
     if let Some(v) = early_change {
         let mut parms = PdfDict::new();
-        parms.insert(b"EarlyChange".to_vec(), PdfObject::Integer(v));
+        parms.insert(b"EarlyChange".to_vec(), v);
         dict.insert(b"DecodeParms".to_vec(), PdfObject::Dict(parms));
     }
     dict
@@ -28,7 +28,7 @@ fn lzw_dict(early_change: Option<i64>) -> PdfDict {
 
 /// Decodes on another thread, failing after 10 s instead of hanging the run,
 /// or at once if the decoder panics.
-fn decode_lzw(data: &[u8], early_change: Option<i64>) -> Vec<u8> {
+fn decode_lzw(data: &[u8], early_change: Option<PdfObject>) -> Vec<u8> {
     let data = data.to_vec();
     within_10s("LZW decode", move || {
         decode_stream(&data, &lzw_dict(early_change))
@@ -95,24 +95,36 @@ fn a_standard_stream_decodes_through_every_code_width() {
     let plain = fixture("lzw_plain.txt");
     let encoded = fixture("lzw_early1.bin");
     assert_eq!(decode_lzw(&encoded, None), plain);
-    assert_eq!(decode_lzw(&encoded, Some(1)), plain);
+    assert_eq!(decode_lzw(&encoded, Some(PdfObject::Integer(1))), plain);
 }
 
 #[test]
 fn early_change_0_widens_codes_one_entry_later() {
     let plain = fixture("lzw_plain.txt");
-    assert_eq!(decode_lzw(&fixture("lzw_early0.bin"), Some(0)), plain);
+    assert_eq!(
+        decode_lzw(&fixture("lzw_early0.bin"), Some(PdfObject::Integer(0))),
+        plain
+    );
     // The same bytes read with early change 1 are not the text.
     let as_early1 = decode_stream(&fixture("lzw_early0.bin"), &lzw_dict(None));
     assert!(as_early1.map_or(true, |out| out != plain));
 }
 
 #[test]
+fn an_early_change_written_as_a_real_reads_as_its_integer() {
+    let plain = fixture("lzw_plain.txt");
+    assert_eq!(
+        decode_lzw(&fixture("lzw_early0.bin"), Some(PdfObject::Real(0.0))),
+        plain
+    );
+}
+
+#[test]
 fn an_early_change_other_than_0_reads_as_1() {
     let plain = fixture("lzw_plain.txt");
     let encoded = fixture("lzw_early1.bin");
-    assert_eq!(decode_lzw(&encoded, Some(2)), plain);
-    assert_eq!(decode_lzw(&encoded, Some(-1)), plain);
+    assert_eq!(decode_lzw(&encoded, Some(PdfObject::Integer(2))), plain);
+    assert_eq!(decode_lzw(&encoded, Some(PdfObject::Integer(-1))), plain);
 }
 
 #[test]

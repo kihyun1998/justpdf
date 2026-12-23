@@ -67,6 +67,14 @@ impl PdfDict {
         }
     }
 
+    pub(crate) fn get_i64_rounded(&self, key: &[u8]) -> Option<i64> {
+        match self.get(key) {
+            Some(PdfObject::Integer(v)) => Some(*v),
+            Some(PdfObject::Real(v)) if v.is_finite() => Some((v + 0.5).floor() as i64),
+            _ => None,
+        }
+    }
+
     /// Get a value as a name (byte slice), returning None if not a name.
     pub fn get_name(&self, key: &[u8]) -> Option<&[u8]> {
         match self.get(key) {
@@ -494,6 +502,27 @@ mod tests {
         assert_eq!(d.get_name(b"Type"), Some(b"Catalog".as_slice()));
         assert_eq!(d.get_i64(b"Count"), Some(5));
         assert!(d.get(b"Missing").is_none());
+    }
+
+    #[test]
+    fn get_i64_rounded_takes_an_integer_or_a_real_rounded_half_up() {
+        let read = |value| {
+            let mut d = PdfDict::new();
+            d.insert(b"N".to_vec(), value);
+            d.get_i64_rounded(b"N")
+        };
+        assert_eq!(read(PdfObject::Integer(4)), Some(4));
+        assert_eq!(read(PdfObject::Integer(i64::MAX)), Some(i64::MAX));
+        assert_eq!(read(PdfObject::Real(4.0)), Some(4));
+        assert_eq!(read(PdfObject::Real(3.5)), Some(4));
+        assert_eq!(read(PdfObject::Real(3.4)), Some(3));
+        assert_eq!(read(PdfObject::Real(-0.5)), Some(0));
+        assert_eq!(read(PdfObject::Real(-0.6)), Some(-1));
+        for not_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(read(PdfObject::Real(not_finite)), None, "{not_finite}");
+        }
+        assert_eq!(read(PdfObject::Name(b"4".to_vec())), None);
+        assert_eq!(PdfDict::new().get_i64_rounded(b"N"), None);
     }
 
     #[test]
