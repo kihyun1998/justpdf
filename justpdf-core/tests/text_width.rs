@@ -5,7 +5,7 @@ mod type0;
 
 use justpdf_core::text::PageText;
 use justpdf_core::text::search::{SearchOptions, search_page};
-use type0::{cid_font, round, type0_chars, type0_page};
+use type0::{cid_font, round, type0_page};
 
 const TYPE0: &str = "/Encoding /Identity-H /DescendantFonts [6 0 R]";
 
@@ -14,7 +14,8 @@ fn courier_page(content: &str) -> PageText {
 }
 
 fn widths(content: &str) -> Vec<f64> {
-    type0_chars(TYPE0, content, &[cid_font("")])
+    courier_page(content)
+        .chars
         .iter()
         .map(|c| round(c.width))
         .collect()

@@ -229,10 +229,19 @@ fn group_into_words(chars: &[TextChar]) -> Vec<TextWord> {
 
     let mut words: Vec<TextWord> = Vec::new();
     let mut word = empty_word_at(first);
+    let mut prev = first;
+    let mut prev_end = end_of(first);
 
     for (i, ch) in chars.iter().enumerate() {
-        if i > 0 && is_apart(&chars[i - 1], ch) {
+        if i > 0 && is_apart(prev, prev_end, ch) {
             words.push(std::mem::replace(&mut word, empty_word_at(ch)));
+        }
+
+        if is_nonspacing_mark(ch) && !word.text.is_empty() {
+            prev_end = prev_end.max(end_of(ch));
+        } else {
+            prev = ch;
+            prev_end = end_of(ch);
         }
 
         if ch.unicode == " " {
@@ -248,8 +257,13 @@ fn group_into_words(chars: &[TextChar]) -> Vec<TextWord> {
         if mode == WritingMode::Vertical && word.text.is_empty() {
             word = empty_word_at(ch);
         }
+        let word_end = mode.along(word.x, word.y) + word.width;
+        let end = word_end.max(end_of(ch));
+        if mode == WritingMode::Horizontal && !word.text.is_empty() {
+            word.x = word.x.min(ch.x);
+        }
         word.text.push_str(&ch.unicode);
-        word.width = mode.along(ch.x, ch.y) + ch.width - mode.along(word.x, word.y);
+        word.width = end - mode.along(word.x, word.y);
     }
     words.push(word);
 
@@ -271,13 +285,76 @@ fn empty_word_at(ch: &TextChar) -> TextWord {
     }
 }
 
-fn is_apart(prev: &TextChar, ch: &TextChar) -> bool {
+fn end_of(ch: &TextChar) -> f64 {
+    ch.writing_mode.along(ch.x, ch.y) + ch.width
+}
+
+fn is_apart(prev: &TextChar, prev_end: f64, ch: &TextChar) -> bool {
     let mode = prev.writing_mode;
-    let prev_end = mode.along(prev.x, prev.y) + prev.width;
-    let gap = (mode.along(ch.x, ch.y) - prev_end).abs();
+    let gap = mode.along(ch.x, ch.y) - prev_end;
     let offset = (mode.across(ch.x, ch.y) - mode.across(prev.x, prev.y)).abs();
 
-    ch.writing_mode != mode || gap > prev.font_size * 0.3 || offset > prev.font_size * 0.5
+    ch.writing_mode != mode
+        || is_word_gap(prev, ch, gap / prev.font_size)
+        || offset > prev.font_size * 0.5
+}
+
+const SPACE_GAP_EM: f64 = 0.15;
+const WIDE_GAP_EM: f64 = 0.3;
+const JUMP_BACK_EM: f64 = -0.8;
+
+fn is_word_gap(prev: &TextChar, ch: &TextChar, gap_em: f64) -> bool {
+    let beside_space = prev.unicode == " " || ch.unicode == " ";
+    if prev.writing_mode == WritingMode::Vertical || beside_space {
+        return gap_em.abs() > WIDE_GAP_EM;
+    }
+
+    let beside_mark = is_nonspacing_mark(prev) || is_nonspacing_mark(ch);
+    let is_forward_gap = if mupdf_adds_space_after(prev) && !beside_mark {
+        gap_em >= SPACE_GAP_EM
+    } else {
+        gap_em > WIDE_GAP_EM
+    };
+    is_forward_gap || gap_em <= JUMP_BACK_EM
+}
+
+fn mupdf_adds_space_after(ch: &TextChar) -> bool {
+    ch.unicode.chars().next_back().is_some_and(
+        |c| matches!(c, '\0'..'\u{700}' | '\u{2000}'..='\u{20CF}' | '\u{FB00}'..='\u{FB06}'),
+    )
+}
+
+fn is_nonspacing_mark(ch: &TextChar) -> bool {
+    ch.writing_mode == WritingMode::Horizontal
+        && ch.unicode.chars().all(|c| {
+            matches!(c,
+                '\u{300}'..='\u{36F}'
+                | '\u{483}'..='\u{487}'
+                | '\u{591}'..='\u{5BD}'
+                | '\u{5BF}'
+                | '\u{5C1}'..='\u{5C2}'
+                | '\u{5C4}'..='\u{5C5}'
+                | '\u{5C7}'
+                | '\u{610}'..='\u{61A}'
+                | '\u{64B}'..='\u{65F}'
+                | '\u{670}'
+                | '\u{6D6}'..='\u{6DC}'
+                | '\u{6DF}'..='\u{6E4}'
+                | '\u{6E7}'..='\u{6E8}'
+                | '\u{6EA}'..='\u{6ED}'
+                | '\u{898}'..='\u{89F}'
+                | '\u{8CA}'..='\u{8E1}'
+                | '\u{8E3}'..='\u{8FF}'
+                | '\u{1AB0}'..='\u{1ABD}'
+                | '\u{1ABF}'..='\u{1ACE}'
+                | '\u{1DC0}'..='\u{1DFF}'
+                | '\u{20D0}'..='\u{20DC}'
+                | '\u{20E1}'
+                | '\u{20E5}'..='\u{20F0}'
+                | '\u{FB1E}'
+                | '\u{FE20}'..='\u{FE2F}'
+            )
+        })
 }
 
 fn group_into_lines(words: &[TextWord]) -> Vec<TextLine> {

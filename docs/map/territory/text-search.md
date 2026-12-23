@@ -37,5 +37,5 @@ From reading the source (`text/search.rs`); no record.
 - The regex path's `(?i)` folds each character to the first character of its lowercase (`c.to_lowercase().next()` in `SimpleRegex`), while plain case-insensitive search uses the whole lowercase: `İ` matches `i` there and not here (inferred, 2026-10-30).
 - Unsupported regex syntax (groups, anchors) is matched literally instead of being rejected (measured, above).
 - Regex search is quadratic in the number of matches (measured, above).
-- Queries containing spaces miss text laid out without space glyphs (measured, above); depends on #298 for how extraction produces spaces.
+- Queries containing spaces miss text laid out without space glyphs (measured, above). Extraction splits such text into words since #298, but search reads `PageText::chars`, which gains no space, so `The Transformer` is still not found in a pdfTeX file (inferred, 2026-12-23).
 - Open question for the maintainer: keep the hand-written `SimpleRegex`, or take a regex crate dependency?

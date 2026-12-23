@@ -1,11 +1,14 @@
 #[path = "common/pdf.rs"]
 mod pdf;
+#[path = "common/to_unicode.rs"]
+mod to_unicode;
 #[path = "common/type0.rs"]
 mod type0;
 
 use justpdf_core::text::format::{OutputFormat, format_page};
 use justpdf_core::text::{PageText, WritingMode};
-use type0::{cid_font, round, stream, type0_chars, type0_page};
+use to_unicode::{IDENTITY, to_unicode_page};
+use type0::{cid_font, round, stream, type0_page};
 
 struct Font<'a> {
     encoding: &'a str,
@@ -17,11 +20,12 @@ fn origins(font: Font, text: &str) -> Vec<(f64, f64)> {
     let descendant = cid_font(font.metrics);
     let mut objects = vec![descendant.as_str()];
     objects.extend_from_slice(font.objects);
-    type0_chars(
+    type0_page(
         &format!("/Encoding {} /DescendantFonts [6 0 R]", font.encoding),
         &format!("300 700 Td {text}"),
         &objects,
     )
+    .chars
     .iter()
     .map(|c| (round(c.x), round(c.y)))
     .collect()
@@ -177,16 +181,7 @@ fn tj_numbers_move_vertical_text_along_y_unscaled() {
 }
 
 fn vertical_page(metrics: &str, content: &str) -> PageText {
-    let to_unicode = stream(
-        "",
-        "1 begincodespacerange <0000> <FFFF> endcodespacerange \
-         1 beginbfrange <0000> <FFFF> <0000> endbfrange",
-    );
-    type0_page(
-        "/Encoding /Identity-V /DescendantFonts [6 0 R] /ToUnicode 7 0 R",
-        content,
-        &[cid_font(metrics), to_unicode],
-    )
+    to_unicode_page("Identity-V", metrics, IDENTITY, content)
 }
 
 fn line_texts(page: &PageText) -> Vec<&str> {
@@ -239,10 +234,31 @@ fn vertical_columns_are_read_right_to_left() {
 
 #[test]
 fn a_gap_down_a_column_splits_it_into_words_of_one_line() {
-    for (adjustment, text) in [("-290", "一二"), ("-310", "一 二")] {
-        let page = vertical_page("", &format!("300 700 Td [<4E00> {adjustment} <4E8C>] TJ"));
-        assert_eq!(line_texts(&page), [text], "{adjustment}");
+    for (adjustment, words) in [
+        ("-290", &["一二", "AB"][..]),
+        ("290", &["一二", "AB"]),
+        ("-310", &["一 二", "A B"]),
+        ("310", &["一 二", "A B"]),
+    ] {
+        for (codes, text) in [(["4E00", "4E8C"], words[0]), (["0041", "0042"], words[1])] {
+            let [first, second] = codes;
+            let content = format!("300 700 Td [<{first}> {adjustment} <{second}>] TJ");
+            assert_eq!(
+                line_texts(&vertical_page("", &content)),
+                [text],
+                "{content}"
+            );
+        }
     }
+}
+
+#[test]
+fn a_gap_down_a_column_is_measured_from_the_character_before_it_also_from_a_mark() {
+    let page = vertical_page(
+        "/W2 [769 [0 500 880]]",
+        "300 700 Td [<0041> -290 <0301> 490 <0042>] TJ",
+    );
+    assert_eq!(line_texts(&page), ["A\u{301} B"]);
 }
 
 #[test]
@@ -372,6 +388,7 @@ fn glyphs_over_half_an_em_aside_are_in_another_column() {
             &format!("300 700 Td <4E00> Tj {shift} -10 Td <4E8C> Tj"),
         );
         assert_eq!(line_texts(&page), texts, "{shift}");
+        assert_eq!(round(page.lines[0].words[0].x), 295.0, "{shift}");
     }
 }
 

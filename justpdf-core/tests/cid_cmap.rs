@@ -6,7 +6,7 @@ mod pdf;
 #[path = "common/type0.rs"]
 mod type0;
 
-use type0::{cid_font, round, stream, type0_chars};
+use type0::{cid_font, round, stream, type0_page};
 
 fn placed(
     cmap: &str,
@@ -23,7 +23,8 @@ fn placed(
         font.push_str(" /ToUnicode 8 0 R");
         objects.push(stream("", body));
     }
-    type0_chars(&font, &format!("10 100 Td <{shown}> Tj"), &objects)
+    type0_page(&font, &format!("10 100 Td <{shown}> Tj"), &objects)
+        .chars
         .into_iter()
         .map(|c| (c.unicode, round(c.x), round(c.width)))
         .collect()

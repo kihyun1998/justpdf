@@ -6,14 +6,15 @@ mod pdf;
 #[path = "common/type0.rs"]
 mod type0;
 
-use type0::{cid_font, round, type0_chars};
+use type0::{cid_font, round, type0_page};
 
 fn char_xs(descendants: &str, shown: &str, objects_from_6: &[&str]) -> Vec<f64> {
-    type0_chars(
+    type0_page(
         &format!("/Encoding /Identity-H /DescendantFonts {descendants}"),
         &format!("10 100 Td <{shown}> Tj"),
         objects_from_6,
     )
+    .chars
     .iter()
     .map(|c| round(c.x))
     .collect()
