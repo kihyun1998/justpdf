@@ -66,7 +66,7 @@ Read from the source and the issues cited; no decision record states it.
 - [SVG renderer](svg-renderer.md) — skips shadings, so a fix here has no SVG counterpart.
 
 ## Known holes / open
-- Type 7 (tensor-product) patches take their corners from stream points 0, 3, 12, 15 (re-verified, `parse_patch_mesh`); pdf.js `_decodeType7Shading` maps stream points 0, 3, 6, 9 to the corners and 12–15 to the interior control points, as for Type 6 (inferred: read against pdf.js `src/core/pattern.js`, not reproduced by rendering). The branch that picks `c1` is identical for both types, which clippy flags as `if_same_then_else`; it is allowed at the site rather than merged so the selection stays visible. Tracked: #196
+- Type 7 (tensor-product) patches take their corners from stream points 0, 3, 12, 15 (re-verified, `parse_patch_mesh`); pdf.js `_decodeType7Shading` maps stream points 0, 3, 6, 9 to the corners and 12–15 to the interior control points, as for Type 6 (inferred: read against pdf.js `src/core/pattern.js`, not reproduced by rendering). The branch that picks `c1` is identical for both types, which clippy flags as `if_same_then_else`; it is allowed at the site rather than merged so the selection stays visible. Tracked: #485
 - Patch meshes are bilinear between corners, and function-based shadings are 64 × 64 flat cells (above).
 - `/BBox` of a shading dictionary is not applied, and `/Background` is not painted for a shading pattern (inferred).
 - Circle edges of a radial shading are not antialiased — the maintainer's call (#389, 2026-10-26).

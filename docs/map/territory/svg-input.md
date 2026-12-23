@@ -41,4 +41,4 @@ Status: read from the source; the units rule is a decision not yet in the code.
 - Units and viewport: px read as points, viewBox replaces `width`/`height`, no viewBox transform on content. Tracked: #197
 - Curves, fills of paths, text and percentages are approximated or skipped (Design model).
 - `.svgz` is not read ([Format detection](format-detection.md)).
-- Polygon fill sorts intersections with `partial_cmp(..).unwrap_or(Equal)`, which is not a total order once one is NaN; not reproduced through an SVG. Tracked: #456
+- Polygon fill sorts intersections with `partial_cmp(..).unwrap_or(Equal)`, which is not a total order once one is NaN; not reproduced through an SVG. Tracked: #197

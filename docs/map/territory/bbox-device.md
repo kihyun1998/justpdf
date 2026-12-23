@@ -37,4 +37,4 @@ Read from the source; no record states it.
 - Public as `compute_page_bbox`, but nothing in the workspace or the bindings calls it (re-verified: `git grep compute_page_bbox` outside `justpdf-render/src` finds only `.out-of-scope/`).
 - `Do` extends the box by the unit square through the CTM for a Form XObject too: the form's content, `/Matrix` and `/BBox` are not read (inferred, `process_ops`). The raster renderer's `/BBox` clip (#365) has no counterpart here.
 - Text is a vertical segment at the text origin, not the glyphs' extent (inferred, above).
-- A page index out of range is `RenderError::InvalidDimensions`, not `PageOutOfRange` (re-verified, `compute_page_bbox`). Decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule, wrapped in `RenderError::Core`. Tracked: #150
+- A page index out of range is `RenderError::InvalidDimensions`, not `PageOutOfRange` (re-verified, `compute_page_bbox`). Decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule, wrapped in `RenderError::Core`. Tracked: #133

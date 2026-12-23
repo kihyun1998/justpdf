@@ -38,4 +38,4 @@ Status: only from reading the source; no test in the repo runs the module.
 - The PyPI name `justpdf` is taken by another project (above). Which distribution name to publish under is an open question for the maintainer.
 - `len()`/indexing/`repr()` hide page-count errors. Tracked: #147
 - `rotation` is raw; to be normalised. Tracked: #263
-- Not built in CI, and maturin cannot build it without a version. Tracked: #201
+- Not built in CI, and maturin cannot build it without a version. Tracked: #36

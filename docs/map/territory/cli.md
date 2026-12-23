@@ -56,5 +56,5 @@ Status: from reading the source and the tests; ADR-0003 decides only the CLI's s
 - The "`--password` on an unencrypted PDF" path has no test (it works when run, above).
 - `split` clamps a range past the last page without a message (above); whether that should be an error like a single page past the end is not decided.
 - `merge`, `split`, `encrypt`, `clean` and `convert` take no password, so they cannot read an encrypted input with a user password (above).
-- Tracked: #37 (connect signing), #181 (CLI sign: key and certificate input), #308 (CLI sign: PKCS#12 input), #309 (CLI sign: `--timestamp-url`), #174 (CLI `--font` for text converters)
+- Tracked: #37 (connect signing), #181 (CLI sign: key and certificate input), #181 (CLI sign: PKCS#12 input), #309 (CLI sign: `--timestamp-url`), #174 (CLI `--font` for text converters)
 - `split` builds each part with `DocumentModifier::reorder_pages`, so it inherits the root-`/Kids`-only page edits: on a nested page tree it changes the wrong node or nothing. Tracked: #80 (inferred, reported by the 2026-10-30 rewrite).

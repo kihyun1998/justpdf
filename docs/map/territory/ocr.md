@@ -31,6 +31,6 @@ Status: the stdin rule comes from #184; the rest is read from the source.
 
 ## Known holes / open
 - The layer is visible and unpositioned, and OCR failures in `make_searchable_pdf` are silent. Tracked: #179
-- Recognised text beyond WinAnsi is written as `?`; a caller-supplied `Font` would fix it. Tracked: #322
+- Recognised text beyond WinAnsi is written as `?`; a caller-supplied `Font` would fix it. Tracked: #179
 - Each test asserts one side only: `test_tesseract_not_found_error` runs its check only without tesseract, `test_concurrent_page_ocr_reads_its_own_page` only with it. CI's all-features job installs tesseract and checks the `eng` data (#187), so the tesseract side runs there; the plain test job builds `justpdf-special` without `ocr`. Locally without tesseract both pass vacuously (measured 2026-10-30: 55 tests pass, `tesseract not found`).
 - The concurrency test draws its words as filled-rectangle block capitals because, when it was written, the renderer drew non-embedded standard-14 text as boxes and `DocumentBuilder` could not attach an embedded font; since #173 it can (`add_font` + `set_font`, [CJK font embedding](cjk-font-embedding.md)), and the test was not changed.

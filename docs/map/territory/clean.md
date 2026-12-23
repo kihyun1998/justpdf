@@ -37,4 +37,4 @@
 
 ## Known holes / open
 - There are no callers in product code; `clean_objects` is public through `writer` (inferred).
-- `clean_objects` merges distinct objects that carry identity (pages, OCGs, annotations, form fields and others). The maintainer decided on 2026-10-07 that it merges streams only, an allowlist with the predicate `dedup_streams` already uses, because a denylist would miss one of the many dictionary kinds that carry identity (#82). Not built at HEAD (inferred, `dedup_objects`). Tracked: #82
+- `clean_objects` merges distinct objects that carry identity (pages, OCGs, annotations, form fields and others). The maintainer decided on 2026-10-07 that it merges streams only, an allowlist with the predicate `dedup_streams` already uses, because a denylist would miss one of the many dictionary kinds that carry identity (#82). Not built at HEAD (inferred, `dedup_objects`). Tracked: #85

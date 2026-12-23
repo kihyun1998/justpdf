@@ -36,5 +36,5 @@ Status: only from reading the source and the crate's tests.
 - Nothing checks that the header matches the Rust signatures, and no C compiler ever reads the header in CI.
 - A NUL byte in extracted text yields an empty string with `JUSTPDF_OK` (above).
 - No rotation accessor; decided in #263 to add `justpdf_page_rotation`. Tracked: #263
-- `justpdf_page_count` and `justpdf_extract_all_text` map every error to `JUSTPDF_ERR_PARSE`; to go through `page_error_code`, with `LimitExceeded` and `CircularReference` staying `JUSTPDF_ERR_PARSE` as file damage. Tracked: #148
+- `justpdf_page_count` and `justpdf_extract_all_text` map every error to `JUSTPDF_ERR_PARSE`; to go through `page_error_code`, with `LimitExceeded` and `CircularReference` staying `JUSTPDF_ERR_PARSE` as file damage. Tracked: #147
 - Workspace membership disagrees with ADR-0002. Tracked: #36

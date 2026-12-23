@@ -53,5 +53,5 @@ Read from the source and the issues cited; no decision record states it.
 - [Render annotations](render-annotations.md) — an appearance with a `/Group` goes through `render_transparency_group`.
 
 ## Known holes / open
-- The group's `/K` (knockout) and `/CS` (blending colour space) are not read (measured for `/K`, 2026-10-24, #375). Tracked: #375
+- The group's `/K` (knockout) and `/CS` (blending colour space) are not read (measured for `/K`, 2026-10-24, #375). Tracked: #419
 - A non-isolated group composites the backdrop onto itself (measured, above). Tracked: #419.

@@ -34,4 +34,4 @@ Status: only from reading the source; it cannot be built at HEAD.
 - Cannot be built at all until its manifest or ADR-0002 changes (above). Tracked: #36
 - Not on crates.io or npm (measured 2026-10-30); how it is meant to be published (`wasm-pack`, per its README) is not written down.
 - No rotation accessor; decided in #263 to add `page_rotation`. Tracked: #263
-- Not built in CI. Tracked: #201
+- Not built in CI. Tracked: #36

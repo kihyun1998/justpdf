@@ -42,5 +42,5 @@ ISO 32000-2 §7.7.3.3 for `/Rotate` (#54). No output of these entry points has b
 
 ## Known holes / open
 - `tests/render_test.rs` returns early and passes when the repo-tracked `testpdf.pdf` is missing (re-verified; it does not fire today, since the file is there).
-- `render_pages_parallel` stringifies a `collect_pages` failure into `RenderError::InvalidDimensions`. Decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule per index inside the parallel map, so each result keeps its core error kind without cloning `JustPdfError`. Tracked: #150
+- `render_pages_parallel` stringifies a `collect_pages` failure into `RenderError::InvalidDimensions`. Decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule per index inside the parallel map, so each result keeps its core error kind without cloning `JustPdfError`. Tracked: #133
 - The bindings' page size is the unrotated box while rendering uses the rotated size. Tracked: #263

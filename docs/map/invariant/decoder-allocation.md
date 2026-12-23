@@ -18,7 +18,7 @@ The sites are separate decoders that share no allocation helper (*inferred*, rea
 
 ## Where it does not hold yet
 Each is tracked:
-- CCITT allocates `/Columns` bytes per line up front, so one byte of input can peak at twice the decoded-size limit. Tracked: #468
+- CCITT allocates `/Columns` bytes per line up front, so one byte of input can peak at twice the decoded-size limit. Tracked: #472
 - Each filter of a chain still holds its whole output, so an intermediate stage needs its own bound (three times the image limit). Tracked: #467
 
 ## What a violation looks like

@@ -56,11 +56,11 @@ Decided on #58 (maintainer, 2026-10-07 and, for those marked +, 2026-12-22):
 
 ## Known holes / open
 - Before #58 (measured 2026-10-07 and 2026-12-22 on 361510f with the CLI): `high` removed the XMP and `/OutputIntents` of a Factur-X-shaped file and the structure tree of PDF/A-2A and PDF/UA files; `extreme` also dropped the name tree while `/AF` kept the bytes, and left JavaScript in seven of nine places. npm's compress-wasm still does until its next release.
-- A script outside a JavaScript action stays: a Rendition action's `/JS` and scripts inside `/XFA` (*measured* 2026-12-22), and those inside a 3D stream (inferred). Tracked: #498
+- A script outside a JavaScript action stays: a Rendition action's `/JS` and scripts inside `/XFA` (*measured* 2026-12-22), and those inside a 3D stream (inferred). Tracked: #310
 - A file embedded through another route stays: RichMedia assets, and the `/MCAF` property lists PDF 2.0 marked content uses for associated files (inferred).
 - The structure tree root's own `/AF` (PDF 2.0) goes in a PDF/UA document; only its elements' stay (inferred).
-- Every preset Flate-encodes the catalog's XMP, which PDF/A-1 forbids (veraPDF 1B, clause 6.7.2 test 2), while the report names the declared PDF/A-1 (*measured* by check-it, 2026-12-22). It was so before #58; not fixed there, since it changes what `low` and `medium` write. Tracked: #497
+- Every preset Flate-encodes the catalog's XMP, which PDF/A-1 forbids (veraPDF 1B, clause 6.7.2 test 2), while the report names the declared PDF/A-1 (*measured* by check-it, 2026-12-22). It was so before #58; not fixed there, since it changes what `low` and `medium` write. Tracked: #488
 - An XMP whose `/Filter` is an indirect reference declares nothing and is removed, since compression decodes it without the document, and [Stream filters](stream-filters.md) then ignores references (*measured* by check-it, 2026-12-22; #443 left this read as it is). Tracked: #512
-- `metadata_items_stripped` can differ between two runs on one file where scripts reach the same nested actions through a shared `/Next` list, since the objects are stripped in an order that changes from run to run: 97 of 3,000 random action graphs, four runs each (*measured* 2026-12-22). No script was left in any of them. The order is #499.
+- `metadata_items_stripped` can differ between two runs on one file where scripts reach the same nested actions through a shared `/Next` list, since the objects are stripped in an order that changes from run to run: 97 of 3,000 random action graphs, four runs each (*measured* 2026-12-22). No script was left in any of them. The order is #77.
 - With `structural` off no GC runs, so what this pass unlinks is still written as unreferenced objects (inferred).
 - Other stages are not checked against the declared standard; only the strip knobs hold back.

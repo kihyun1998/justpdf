@@ -41,6 +41,6 @@ Rules read from the code (*inferred* unless marked).
 ## Known holes / open
 - The write side (`linearize_pdf`) is public but not called from product code, and the CLI has no linearize command (`rg -i lineari justpdf-cli` finds nothing, 2026-10-30).
 - Hint table header layout and missing sections, on both sides. Decided in #56: fix both to the 13-item layout with all sections, a minimal shared object table and `/S`, verified against an independent producer or reader. Tracked: #56
-- The first-page section holds every page (above). Tracked: #124
+- The first-page section holds every page (above). Tracked: #56
 - Whether the first-page xref may be omitted is an open spec question (#56 out of scope).
 - `parse_hint_tables` sizes allocations from the file's `/N` (above). No issue tracks it.

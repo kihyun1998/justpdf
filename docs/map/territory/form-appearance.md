@@ -95,5 +95,5 @@ A text field or combo box lays its value out on one line. The constants and form
 - Open question (maintainer): should the push-button caption come from `/MK /CA` instead of `/V`, as #344's triage describes it?
 - Text beyond WinAnsi through a caller-supplied appearance font. Tracked: #175
 - Text strings read as lossy UTF-8. Tracked: #33
-- The Type0 width path (CID widths from `/W`) used for auto size and alignment has no test. Tracked: #360
+- The Type0 width path (CID widths from `/W`) used for auto size and alignment has no test. Tracked: #361
 - A subset `/FontFile3 /Subtype /OpenType` `/DR` font is refused, so its fields get no appearance. Tracked: #361

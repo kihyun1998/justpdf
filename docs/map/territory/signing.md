@@ -52,7 +52,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - [CLI](cli.md) — `sign` refuses with "not implemented yet (#181)" and exit code 1; wiring it would ship the defects above.
 
 ## Known holes / open
-- CLI `sign` does not sign. Tracked: #181 (keys and certificates), #308 (PKCS#12), #309 (`--timestamp-url`).
+- CLI `sign` does not sign. Tracked: #181 (keys and certificates), #181 (PKCS#12), #309 (`--timestamp-url`).
 - Encrypted documents cannot be signed (above).
 - A page object listed twice in the page tree gets one widget that shows on both pages (*measured* in review, 2026-11-01).
 - The highest object number, when it is a free entry, is used again for the first new object, which ISO 32000-1 §7.5.4 forbids; `DocumentModifier` numbers the same way (*measured* in review: justpdf and `pdfsig` accept the result).

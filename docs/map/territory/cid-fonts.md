@@ -72,5 +72,5 @@ Measured: the tests in `cid_cmap.rs`, `cid_widths.rs`, `render_cid_cmap.rs` and 
 - Predefined CMaps other than Identity (`UniJIS-UCS2-H`, `90ms-RKSJ-H`, …) fall back to Identity-H. Tracked: #306.
 - A Type0 font without ToUnicode extracts raw bytes; there is no CID → Unicode step through the character collection. Tracked: #328.
 - What is left of vertical writing is under the holes of [Text extraction](text-extraction.md), [Text search](text-search.md), [Render interpreter](render-interpreter.md) and [SVG renderer](svg-renderer.md).
-- Word spacing (Tw) is added to any code 32, also a two-byte one. Tracked: #314.
+- Word spacing (Tw) is added to any code 32, also a two-byte one. Tracked: #324.
 - A malformed range entry in `/W` drops every entry after it (inferred).

@@ -49,6 +49,6 @@ From the ADRs above for which configuration counts; the rest from reading the so
 ## Known holes / open
 - `add_ocg` on a document whose `/OCProperties` is an indirect object replaces it with a new dictionary holding only the new group, dropping the existing ones; `set_ocg_visibility` reports "no OCProperties in catalog" there, and `remove_ocg` does nothing (measured 2026-10-30, probe: groups `["Old"]` before `add_ocg(…, "New", true)`, `["New"]` after; the reader `read_oc_properties` accepts an indirect one). An indirect `/D` or `/OCGs` array is dropped the same way (inferred). Tracked: #422.
 - Inline property lists are judged differently by the renderers and the content interpreter (above). Which side moves is a maintainer question: the interpreter follows §8.11.3.2; ADR 0005 asks that extraction and sanitizing agree.
-- `clean_objects` can merge distinct OCGs with equal values. Tracked: #82.
+- `clean_objects` can merge distinct OCGs with equal values. Tracked: #85.
 - Sanitizing hidden optional content is decided and not built. Tracked: #321.
 - What stays out of scope (`/RBGroups`, `/Locked`, `/AS`, `/Intent`, `/Configs` for visibility) is out by the #44 maintainer scope, above.

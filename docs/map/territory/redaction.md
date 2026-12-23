@@ -116,5 +116,5 @@ Measured 2026-10-30 at 88b2a08 with a scratch probe: `1 0 0 rg 100 100 50 50 re 
 - Marked content around an erased image, not a glyph, keeps its `/Alt` and `/ActualText` (inferred, `filter_content_ops`).
 - Reachability goes by object number, not generation, so a reachable reference to the erased stream's number at another generation, which reads as null, keeps the stream in the file (inferred, `collect_references`).
 - Applying redactions, then `pack_object_streams`, then deleting the page that shares the erased stream leaves the stream in the file: nothing is checked again once objects are packed (measured, 2026-12-22, #39).
-- An index past the last page is `AnnotationError`. Tracked: #150
+- An index past the last page is `AnnotationError`. Tracked: #133
 - Unpainted text (metadata, bookmarks, attachments, scripts, annotation text) stays after redaction by design; removing it is sanitize's. Tracked: #310 (unseen content in the page: #321)

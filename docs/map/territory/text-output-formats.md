@@ -32,6 +32,6 @@ From reading the source (`text/format.rs`) and the CLI's `cmd_text`.
 - [Published docs](published-docs.md) — `docs/src/cli.md` lists the formats (`plain, html, json, markdown`).
 
 ## Known holes / open
-- JSON output can contain `NaN`/`inf` (measured, above). Tracked: #424.
+- JSON output can contain `NaN`/`inf` (measured, above). Tracked: #500.
 - Markdown output does not escape text (inferred). Not tracked by an issue.
 - The JSON shape (field names, the two-decimal numbers, no characters) is not documented anywhere a consumer could rely on (inferred: `docs/src` names only the format list).

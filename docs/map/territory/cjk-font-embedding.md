@@ -55,14 +55,14 @@ Measured: the 20 tests in `tests/unicode_font.rs` and `render_embedded_font.rs` 
 - [Font subsetting](font-subsetting.md) — `subset_font` also runs at build; a change to whether it keeps glyph IDs breaks the `/CIDToGIDMap` written here.
 - [CID fonts](cid-fonts.md), [ToUnicode](tounicode.md), [Glyph rendering](glyph-rendering.md) — the readers of these fonts (text extraction and both renderers); what is written must decode there to the same characters.
 - [Font encodings](font-encodings.md) — standard `Font`s encode through `winansi_code`, `symbol_code` and `zapf_dingbats_code`; Symbol and ZapfDingbats text then extracts through StandardEncoding.
-- [Form appearance](form-appearance.md), [Signature appearance](signature-appearance.md), [Format document](format-document.md), [OCR](ocr.md) — planned users of `Font` (#175, #174, #322); a change to the handle's contract changes their design.
+- [Form appearance](form-appearance.md), [Signature appearance](signature-appearance.md), [Format document](format-document.md), [OCR](ocr.md) — planned users of `Font` (#175, #174, #179); a change to the handle's contract changes their design.
 
 ## Known holes / open
 - No shaping, bidi or vertical writing: Arabic, Hebrew, Indic scripts and conjoining Hangul jamo draw wrongly. Tracked: #177.
 - CFF-flavoured OpenType fonts are refused. Tracked: #176.
 - `FontRegistry::write` is crate-internal and needs a registry; `sign_pdf` writes its incremental update by hand and cannot reach it, so signature, stamp and default form appearances cannot draw with a caller's `Font`. Tracked: #175.
 - Text converters draw in Courier with fixed-width wrapping and take no caller font. Tracked: #174.
-- The OCR text layer cannot draw non-WinAnsi text through a `Font`. Tracked: #322.
+- The OCR text layer cannot draw non-WinAnsi text through a `Font`. Tracked: #179.
 - After an output has written the fonts (`pack_object_streams`), a `garbage_collect` removes a font no page reaches yet, and a later page drawn with it is not given it again unless it draws a new character: the entry counts as written (inferred).
 - A page drawing only with by-name fonts (`set_font_name`) is not checked against the document (inferred).
 - Open question for the maintainer: ADR 0006 (2026-10-24) says avoiding a break is not a reason to add a compatibility shim. Should the deprecated `set_font_name` (and `embed_truetype_font`) stay, or go under that rule? The #173 decision (2026-10-22) predates the ADR.

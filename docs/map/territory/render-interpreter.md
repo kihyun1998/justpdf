@@ -66,4 +66,4 @@ ISO 32000-2 §8.6.8 for the initial colour a colour space sets (#231). No compar
 - Tiles and soft mask forms do not count toward `xobject_depth`; a long chain of distinct ones nests without limit (inferred, not measured).
 - Type3 glyphs are not drawn. Tracked: #226
 - Vertical writing (WMode 1) is drawn as a horizontal run. Tracked: #324
-- Word spacing is added to every code 32, including a two-byte code of a Type0 font (inferred, `render_text_string`). Tracked: #314
+- Word spacing is added to every code 32, including a two-byte code of a Type0 font (inferred, `render_text_string`). Tracked: #324

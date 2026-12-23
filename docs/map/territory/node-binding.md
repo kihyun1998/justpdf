@@ -37,4 +37,4 @@ Status: only from reading the source; no test in the repo runs it.
 - Its own `Cargo.lock` moves separately from the root one: on 2026-10-30 `cargo check` in `justpdf-node` passed, but only after cargo rewrote the committed lock for core 0.1.4 (measured; the change was reverted).
 - The README's `npm install justpdf` names a package that does not exist on npm (measured 2026-10-30).
 - No rotation accessor; decided in #263 to add one. Tracked: #263
-- Not built in CI. Tracked: #201
+- Not built in CI. Tracked: #36

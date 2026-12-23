@@ -49,6 +49,6 @@ From reading the source, and from the maintainer decisions cited.
 ## Known holes / open
 - There is no depth limit: an extreme depth without a cycle can overflow the stack (inferred). Tracked: #122
 - `walk_field_tree` builds each field's `full_name` by `format!`-ing the parent's name onto the partial name, so every field holds its own copy of the whole path and the copied text grows with depth, outside the visit budget (inferred, code read at `cf6fbcf` and again at 88b2a08). Tracked: #351, #135
-- `/Opt` is not inherited from a parent field. Tracked: #359
+- `/Opt` is not inherited from a parent field. Tracked: #361
 - An indirect `/Fields` array reads as no fields (inferred, not run).
 - Text strings are read as lossy UTF-8, so a UTF-16BE `/T` or `/V` becomes U+FFFD. Tracked: #33
