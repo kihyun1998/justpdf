@@ -12,7 +12,7 @@ Full rewrites do not share one copy loop: `DocumentModifier::from_document` copi
 - [Facade](../territory/facade.md) — `Modifier::unreadable_objects` forwards. Holds (*measured*, `test_modify_lists_the_objects_it_could_not_read`).
 - [CLI](../territory/cli.md) — the five commands that rewrite carry the list to stderr and the exit code. Holds (*measured*, `tests/unreadable.rs`).
 - [Compress WASM](../territory/compress-wasm.md) — the result carries it. Holds (*measured*, `compress_counts_the_objects_it_could_not_read`).
-- [Linearization](../territory/linearization.md) — **does not hold**: `linearize` skips an object whose `resolve` fails and returns only the bytes (inferred).
+- [Linearization](../territory/linearization.md) — **does not hold**: `linearize` skips an object whose `resolve` fails and returns only the bytes (*measured* 2026-12-23: object 10 in a corrupt object stream, `Ok`, and `Null` in the output). Noted on #56.
 - Not subject: [Incremental save](../territory/incremental-save.md) appends to the source instead of writing it again; `merge_documents` copies through `deep_copy_object`, which returns the error (inferred).
 
 ## What a violation looks like
