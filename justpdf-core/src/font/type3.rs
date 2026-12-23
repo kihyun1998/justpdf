@@ -1,4 +1,5 @@
 use crate::object::{IndirectRef, PdfDict, PdfObject};
+use crate::page::Rect;
 
 /// Default Type3 font matrix (maps glyph space to text space).
 pub const DEFAULT_FONT_MATRIX: [f64; 6] = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
@@ -68,34 +69,33 @@ pub fn parse_type3_font(dict: &PdfDict) -> Option<Type3Font> {
     })
 }
 
-/// Parse `/FontMatrix` from the dictionary, returning the default if absent.
+/// Parse `/FontMatrix` from the dictionary, returning the default unless it
+/// is six numbers.
 fn parse_font_matrix(dict: &PdfDict) -> [f64; 6] {
-    match dict.get_array(b"FontMatrix") {
-        Some(arr) if arr.len() == 6 => [
-            arr[0].as_f64().unwrap_or(0.0),
-            arr[1].as_f64().unwrap_or(0.0),
-            arr[2].as_f64().unwrap_or(0.0),
-            arr[3].as_f64().unwrap_or(0.0),
-            arr[4].as_f64().unwrap_or(0.0),
-            arr[5].as_f64().unwrap_or(0.0),
-        ],
-        _ => DEFAULT_FONT_MATRIX,
-    }
+    numbers(dict, b"FontMatrix").unwrap_or(DEFAULT_FONT_MATRIX)
 }
 
 /// Parse `/FontBBox` from the dictionary.
 fn parse_bbox(dict: &PdfDict) -> Option<[f64; 4]> {
-    let arr = dict.get_array(b"FontBBox")?;
-    if arr.len() == 4 {
-        Some([
-            arr[0].as_f64().unwrap_or(0.0),
-            arr[1].as_f64().unwrap_or(0.0),
-            arr[2].as_f64().unwrap_or(0.0),
-            arr[3].as_f64().unwrap_or(0.0),
-        ])
-    } else {
-        None
-    }
+    numbers(dict, b"FontBBox")
+}
+
+fn numbers<const N: usize>(dict: &PdfDict, key: &[u8]) -> Option<[f64; N]> {
+    let values: Option<Vec<f64>> = dict.get_array(key)?.iter().map(PdfObject::as_f64).collect();
+    values?.try_into().ok()
+}
+
+pub(super) fn width_scale(dict: &PdfDict) -> f64 {
+    parse_font_matrix(dict)[0] * 1000.0
+}
+
+pub(crate) fn text_space_bbox(dict: &PdfDict, descriptor_bbox: Option<[f64; 4]>) -> Option<Rect> {
+    let to_thousandths = parse_font_matrix(dict).map(|v| v * 1000.0);
+    [parse_bbox(dict), descriptor_bbox]
+        .into_iter()
+        .flatten()
+        .map(|[llx, lly, urx, ury]| Rect { llx, lly, urx, ury }.transformed_bounds(to_thousandths))
+        .find(|bounds| bounds.lly != bounds.ury)
 }
 
 /// Parse `/CharProcs` dictionary, extracting glyph name to stream reference mappings.

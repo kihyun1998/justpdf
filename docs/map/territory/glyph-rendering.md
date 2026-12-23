@@ -70,7 +70,6 @@ Read from the source and the issues cited; no decision record states it.
 - A non-embedded font without `/Widths` that is not a Standard 14 one advances 1000 per glyph. Tracked: #482
 - A non-embedded Symbol or ZapfDingbats font with a named encoding such as `/WinAnsiEncoding` draws almost nothing: `(abc)` paints no pixel, and paints with no `/Encoding` (measured 2026-12-23, `justpdf render` at 288 dpi). Tracked: #482
 - A Type0 font whose `/Encoding` is a predefined CMap other than Identity takes code = CID, so the glyph and width come from the wrong index. Tracked: #306
-- Every advance is `/Widths` ÷ 1000, a Type3 font's too, where its `/FontMatrix` should apply (inferred, `render_text_string`; the same rule in text extraction is #312).
 - A zero-width glyph is not drawn (above; inferred, not measured).
 - `tests/render_resources.rs` tells which font object a name selected by the width of its placeholder box, so its `font` helper is a Type3 font with no `/CharProcs` (re-verified); until #227 it was a non-embedded Type1, whose box the substitute replaced. Drawing Type3 glyphs (#226) removes that box too, and the helper needs another probe then.
 - `glyph::glyph_outline` and `glyph::units_per_em` are public and called by nothing in the workspace; `GlyphSource::outline` and `GlyphSource::font_matrix` replaced them (re-verified, `git grep`).

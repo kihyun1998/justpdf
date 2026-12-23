@@ -566,6 +566,7 @@ pub fn extract_all_text_string(doc: &PdfDocument) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::interpret::DEFAULT_GLYPH_BBOX;
 
     #[test]
     fn test_matrix_identity() {
@@ -654,6 +655,7 @@ mod tests {
                 cmap: None,
                 encoding: None,
                 vertical: None,
+                bbox: DEFAULT_GLYPH_BBOX,
             },
         );
 
@@ -714,6 +716,7 @@ mod tests {
                 cmap: None,
                 encoding: None,
                 vertical: None,
+                bbox: DEFAULT_GLYPH_BBOX,
             },
         );
 
@@ -865,6 +868,7 @@ mod tests {
                 cmap: None,
                 encoding: None,
                 vertical: None,
+                bbox: DEFAULT_GLYPH_BBOX,
             },
         );
 
@@ -970,6 +974,7 @@ mod tests {
                 cmap: None,
                 encoding: None,
                 vertical: None,
+                bbox: DEFAULT_GLYPH_BBOX,
             },
         );
 

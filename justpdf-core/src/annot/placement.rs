@@ -29,27 +29,20 @@ pub fn form_matrix(form: &PdfDict) -> [f64; 6] {
 /// `/BBox`, or when that box has no width or height.
 pub fn appearance_matrix(form: &PdfDict, rect: &Rect) -> Option<[f64; 6]> {
     let bbox = form.get_array(b"BBox").and_then(Rect::from_pdf_array)?;
-    let [a, b, c, d, e, f] = form_matrix(form);
-    let corners = [
-        (bbox.llx, bbox.lly),
-        (bbox.urx, bbox.lly),
-        (bbox.llx, bbox.ury),
-        (bbox.urx, bbox.ury),
-    ]
-    .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for (x, y) in corners {
-        x0 = x0.min(x);
-        y0 = y0.min(y);
-        x1 = x1.max(x);
-        y1 = y1.max(y);
-    }
-    let (w, h) = (x1 - x0, y1 - y0);
+    let bounds = bbox.transformed_bounds(form_matrix(form));
+    let (w, h) = (bounds.urx - bounds.llx, bounds.ury - bounds.lly);
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
         return None;
     }
     let (sx, sy) = (rect.width() / w, rect.height() / h);
-    Some([sx, 0.0, 0.0, sy, rect.llx - x0 * sx, rect.lly - y0 * sy])
+    Some([
+        sx,
+        0.0,
+        0.0,
+        sy,
+        rect.llx - bounds.llx * sx,
+        rect.lly - bounds.lly * sy,
+    ])
 }
 
 /// The normal appearance of `annot`: `/AP /N` when it is a stream, else the

@@ -23,7 +23,7 @@ Rules read from the code (*inferred* unless marked).
 - **Input bound:** the number of node visits is bounded by `VisitBudget` (`tree_walk.rs`), which charges each visit by the node's element count against a multiple of the distinct nodes read. Recursion depth is not bounded. The pages collected are bounded by the visits.
 
 ## Code
-- `justpdf-core/src/page/mod.rs` — `Rect`, `Rect::from_pdf_array`, `Rect::normalized`, `PageInfo`, `collect_pages`, `page_count`, `get_page`, `subtree_count`, `walk_page_tree`, `walk_page_tree_find`, `enter_pages_node`, `InheritedAttrs`, `InheritedAttrs::with_overrides`, `a_rect_written_upper_right_first_is_normalised`
+- `justpdf-core/src/page/mod.rs` — `Rect`, `Rect::from_pdf_array`, `Rect::normalized`, `Rect::transformed_bounds`, `PageInfo`, `collect_pages`, `page_count`, `get_page`, `subtree_count`, `walk_page_tree`, `walk_page_tree_find`, `enter_pages_node`, `InheritedAttrs`, `InheritedAttrs::with_overrides`, `a_rect_written_upper_right_first_is_normalised`
 - `justpdf-core/src/tree_walk.rs` — `VisitBudget`, `VisitBudget::enter` (shared with the other tree walkers — [Tree traversal cycles](../invariant/tree-traversal-cycles.md))
 
 ## Reference behaviour
@@ -38,6 +38,7 @@ Rules read from the code (*inferred* unless marked).
 ## Blast radius
 - [Content interpreter](content-interpreter.md) (`DocResources::page`), [Render interpreter](render-interpreter.md) (`ResourceScopes::for_page`) — both start the page's [resource name scope](../invariant/resource-scope.md) from `PageInfo::resources_ref`, so a change to how `/Resources` is inherited or stored changes what every page-level name resolves to (inferred, `rg -n 'resources_ref' justpdf-*/src`).
 - [Render API](render-api.md), [Render interpreter](render-interpreter.md) — take page size, boxes and `rotate` from `PageInfo` as given. A change to normalisation, defaults or unreduced `/Rotate` changes every rendered page.
+- [Form flatten](form-flatten.md), [Render annotations](render-annotations.md), [Type3 fonts](type3-fonts.md) — map an appearance's `/BBox` and a Type3 `/FontBBox` through `Rect::transformed_bounds`.
 - [Annotations](annotations.md), [AcroForm](acroform.md) — read `/Rect` through `Rect::from_pdf_array` and rely on its normalisation.
 - [Text extraction](text-extraction.md), [Page labels](page-labels.md), [Optional content](optional-content.md) — rely on page order and `get_page` indices; a change to what counts as a page shifts their indices.
 - [Linearization](linearization.md) — the first-page section and hint table follow `collect_pages` order.

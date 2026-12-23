@@ -94,6 +94,15 @@ fn indirect_width_elements_are_read() {
 }
 
 #[test]
+fn only_a_type3_font_has_a_font_matrix() {
+    let xs = char_xs(
+        "/FirstChar 65 /LastChar 67 /Widths [100 2000 300] /FontMatrix [0.01 0 0 0.01 0 0]",
+        &[],
+    );
+    assert_eq!(xs, vec![10.0, 11.0, 31.0]);
+}
+
+#[test]
 fn a_widths_reference_that_does_not_resolve_is_ignored() {
     // Object 9 does not exist: Helvetica's built-in widths apply, as with no /Widths.
     let unresolved = char_xs("/FirstChar 65 /LastChar 67 /Widths 9 0 R", &[]);

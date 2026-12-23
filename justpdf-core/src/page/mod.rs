@@ -49,6 +49,28 @@ impl Rect {
             ury: self.lly.max(self.ury),
         }
     }
+
+    pub(crate) fn transformed_bounds(self, [a, b, c, d, e, f]: [f64; 6]) -> Self {
+        let mut bounds = Self {
+            llx: f64::INFINITY,
+            lly: f64::INFINITY,
+            urx: f64::NEG_INFINITY,
+            ury: f64::NEG_INFINITY,
+        };
+        for (x, y) in [
+            (self.llx, self.lly),
+            (self.urx, self.lly),
+            (self.llx, self.ury),
+            (self.urx, self.ury),
+        ] {
+            let (tx, ty) = (a * x + c * y + e, b * x + d * y + f);
+            bounds.llx = bounds.llx.min(tx);
+            bounds.lly = bounds.lly.min(ty);
+            bounds.urx = bounds.urx.max(tx);
+            bounds.ury = bounds.ury.max(ty);
+        }
+        bounds
+    }
 }
 
 impl std::fmt::Display for Rect {

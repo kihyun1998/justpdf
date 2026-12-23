@@ -12,11 +12,12 @@ use std::rc::Rc;
 use crate::content::{ContentOp, Operand, parse_content_stream};
 use crate::font::{
     Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, descendant_font,
-    parse_font_info, resolve_font_entries, type0_encoding_cmap,
+    parse_font_info, resolve_font_entries, type0_encoding_cmap, type3,
 };
 use crate::image::resolved;
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::ocg::{self, OCConfig};
+use crate::page::Rect;
 use crate::parser::PdfDocument;
 
 // ---------------------------------------------------------------------------
@@ -109,6 +110,7 @@ pub(crate) struct ResolvedFont {
     /// A Type0 font's encoding CMap, codes to CIDs.
     pub(crate) encoding: Option<EncodingCMap>,
     pub(crate) vertical: Option<VerticalMetrics>,
+    pub(crate) bbox: Rect,
 }
 
 impl ResolvedFont {
@@ -121,18 +123,26 @@ impl ResolvedFont {
     fn is_two_byte(&self) -> bool {
         matches!(self.info.encoding, Encoding::Identity) || self.info.subtype == b"Type0"
     }
-
-    /// Bottom and top of the glyph box in glyph space (1/1000 units):
-    /// the `/FontBBox` height, or −250…1000 without a usable one.
-    fn glyph_height(&self) -> (f64, f64) {
-        match self.info.descriptor.as_ref().and_then(|d| d.font_b_box) {
-            Some([_, y0, _, y1]) if y0 != y1 => (y0.min(y1), y0.max(y1)),
-            _ => DEFAULT_GLYPH_HEIGHT,
-        }
-    }
 }
 
-const DEFAULT_GLYPH_HEIGHT: (f64, f64) = (-250.0, 1000.0);
+pub(crate) const DEFAULT_GLYPH_BBOX: Rect = Rect {
+    llx: 0.0,
+    lly: -250.0,
+    urx: 0.0,
+    ury: 1000.0,
+};
+
+fn descriptor_height(font_b_box: Option<[f64; 4]>) -> Rect {
+    match font_b_box {
+        Some([_, y0, _, y1]) if y0 != y1 => Rect {
+            llx: 0.0,
+            lly: y0.min(y1),
+            urx: 0.0,
+            ury: y0.max(y1),
+        },
+        _ => DEFAULT_GLYPH_BBOX,
+    }
+}
 
 /// Interpret a font dictionary: widths (`/W` for a Type0's descendant),
 /// encoding, descriptor and ToUnicode.
@@ -160,11 +170,19 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
         encoding = Some(cmap);
     }
 
+    let descriptor_bbox = info.descriptor.as_ref().and_then(|d| d.font_b_box);
+    let bbox = if info.subtype == b"Type3" {
+        type3::text_space_bbox(&font_dict, descriptor_bbox).unwrap_or(DEFAULT_GLYPH_BBOX)
+    } else {
+        descriptor_height(descriptor_bbox)
+    };
+
     ResolvedFont {
         info,
         cmap,
         encoding,
         vertical,
+        bbox,
     }
 }
 
@@ -619,8 +637,8 @@ pub(crate) struct Glyph<'a> {
     /// Ts, then Tm and the CTM).
     pub(crate) trm: Matrix,
     /// The glyph box — advance width by the `/FontBBox` height (−0.25…1.0
-    /// without one) — through `trm`: lower-left, lower-right, upper-right,
-    /// upper-left.
+    /// without one), widened for a Type3 font to hold the whole `/FontBBox` —
+    /// through `trm`: lower-left, lower-right, upper-right, upper-left.
     pub(crate) quad: [(f64, f64); 4],
     /// Inside optional content hidden under the default configuration: an
     /// `/OC` marked-content section, or a form whose `/OC` is hidden, at any
@@ -982,9 +1000,7 @@ impl Interpreter {
         let font = font.as_deref();
         let encoding = font.and_then(|f| f.encoding.as_ref());
         let is_two_byte = font.map(ResolvedFont::is_two_byte).unwrap_or(false);
-        let (bottom, top) = font
-            .map(ResolvedFont::glyph_height)
-            .unwrap_or(DEFAULT_GLYPH_HEIGHT);
+        let bbox = font.map_or(DEFAULT_GLYPH_BBOX, |f| f.bbox);
 
         let tfs = self.gs.text.font_size;
         let tc = self.gs.text.char_spacing;
@@ -1013,12 +1029,13 @@ impl Interpreter {
             if let Some(v) = vertical {
                 trm = Matrix::translate(-v.v_x / 1000.0, -v.v_y / 1000.0).concat(&trm);
             }
-            let (w, lo, hi) = (w0 / 1000.0, bottom / 1000.0, top / 1000.0);
+            let (x0, x1) = (bbox.llx.min(w0).min(0.0), bbox.urx.max(w0).max(0.0));
+            let [x0, y0, x1, y1] = [x0, bbox.lly, x1, bbox.ury].map(|v| v / 1000.0);
             let quad = [
-                trm.transform_point(0.0, lo),
-                trm.transform_point(w, lo),
-                trm.transform_point(w, hi),
-                trm.transform_point(0.0, hi),
+                trm.transform_point(x0, y0),
+                trm.transform_point(x1, y0),
+                trm.transform_point(x1, y1),
+                trm.transform_point(x0, y1),
             ];
 
             // Glyph displacement (§9.4.4): word spacing applies to code 32.
@@ -1175,7 +1192,7 @@ impl ContentResources for MapResources {
 mod tests {
     use super::*;
     use crate::content::content_op as op;
-    use crate::font::{FontWidths, parse_font_descriptor};
+    use crate::font::FontWidths;
 
     fn int(n: i64) -> Operand {
         Operand::Integer(n)
@@ -1203,17 +1220,12 @@ mod tests {
                 widths: FontWidths::None { default_width },
                 to_unicode: None,
                 is_standard14: false,
-                descriptor: bbox.and_then(|b| {
-                    let mut d = PdfDict::new();
-                    d.insert(b"FontName".to_vec(), PdfObject::Name(b"Test".to_vec()));
-                    let b = b.iter().map(|&v| PdfObject::Real(v)).collect();
-                    d.insert(b"FontBBox".to_vec(), PdfObject::Array(b));
-                    parse_font_descriptor(&d)
-                }),
+                descriptor: None,
             },
             cmap: None,
             encoding: None,
             vertical: None,
+            bbox: descriptor_height(bbox),
         })
     }
 
@@ -1874,6 +1886,110 @@ mod tests {
             rec.glyphs[0].quad,
             [(0.0, -2.0), (5.0, -2.0), (5.0, 8.0), (0.0, 8.0)],
         );
+    }
+
+    fn type3_box(entries: &str, objects_from_5: &[&str]) -> [f64; 4] {
+        let font = format!(
+            "<< /Type /Font /Subtype /Type3 /CharProcs << >> /FirstChar 65 /LastChar 65 /Widths [50] {entries} >>"
+        );
+        let mut objects = vec![font.as_str()];
+        objects.extend(objects_from_5);
+        let doc = document(
+            "<< /Font << /F1 4 0 R >> >>",
+            "BT /F1 10 Tf 72 700 Td (A) Tj ET",
+            &objects,
+        );
+        let quad = run_document(&doc, InterpretOptions::default()).glyphs[0].quad;
+        let [(x0, y0), _, (x1, y1), _] = quad;
+        assert_quad(quad, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
+        [x0, y0, x1, y1].map(|v| (v * 1e6).round() / 1e6)
+    }
+
+    #[test]
+    fn a_type3_glyph_box_is_the_font_bbox_through_the_font_matrix() {
+        for (entries, expected) in [
+            (
+                "/FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [0 0 50 50]",
+                [72.0, 700.0, 77.0, 705.0],
+            ),
+            (
+                "/FontMatrix [0.01 0 0 -0.01 0 0] /FontBBox [0 0 50 50]",
+                [72.0, 695.0, 77.0, 700.0],
+            ),
+            (
+                "/FontMatrix [-0.01 0 0 0.01 0 0] /FontBBox [0 0 50 50]",
+                [67.0, 700.0, 72.0, 705.0],
+            ),
+            (
+                "/FontMatrix [0.01 0 0.005 0.01 0 0] /FontBBox [0 0 50 50]",
+                [72.0, 700.0, 79.5, 705.0],
+            ),
+            (
+                "/FontMatrix [0.01 -0.005 0 0.01 0 0] /FontBBox [0 0 50 50]",
+                [72.0, 697.5, 77.0, 705.0],
+            ),
+            (
+                "/FontMatrix [-0.01 0 0 0.01 0 0] /FontBBox [10 0 20 50]",
+                [67.0, 700.0, 72.0, 705.0],
+            ),
+            (
+                "/FontMatrix [0.01 0 0 0.01 0.1 -0.2] /FontBBox [0 0 50 50]",
+                [72.0, 698.0, 78.0, 703.0],
+            ),
+            (
+                "/FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [-10 -10 80 50]",
+                [71.0, 699.0, 80.0, 705.0],
+            ),
+            (
+                "/FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [10 0 20 50]",
+                [72.0, 700.0, 77.0, 705.0],
+            ),
+            ("/FontBBox [0 0 500 500]", [72.0, 700.0, 77.0, 705.0]),
+        ] {
+            assert_eq!(type3_box(entries, &[]), expected, "{entries}");
+        }
+    }
+
+    #[test]
+    fn a_type3_font_bbox_without_height_gives_the_default_height() {
+        for bbox in ["/FontBBox [0 0 0 0]", "", "/FontBBox [0 0 50]"] {
+            let entries = format!("/FontMatrix [0.01 0 0 0.01 0 0] {bbox}");
+            assert_eq!(
+                type3_box(&entries, &[]),
+                [72.0, 697.5, 77.0, 710.0],
+                "{bbox}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_indirect_type3_font_bbox_and_its_indirect_elements_are_read() {
+        for objects in [["[0 0 50 50]", "null"], ["[0 0 50 6 0 R]", "50"]] {
+            assert_eq!(
+                type3_box("/FontMatrix [0.01 0 0 0.01 0 0] /FontBBox 5 0 R", &objects),
+                [72.0, 700.0, 77.0, 705.0],
+                "{objects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_type3_font_without_a_usable_font_bbox_takes_its_descriptors_through_the_font_matrix() {
+        for (bbox, bottom) in [
+            ("", 698.0),
+            ("/FontBBox [0 0 0 0]", 698.0),
+            ("/FontBBox [0 0 50 50]", 700.0),
+        ] {
+            let entries = format!(
+                "/FontMatrix [0.01 0 0 0.01 0 0] {bbox} /FontDescriptor \
+                 << /Type /FontDescriptor /FontName /Test /Flags 4 /FontBBox [0 -20 50 50] >>"
+            );
+            assert_eq!(
+                type3_box(&entries, &[]),
+                [72.0, bottom, 77.0, 705.0],
+                "{bbox}"
+            );
+        }
     }
 
     #[test]

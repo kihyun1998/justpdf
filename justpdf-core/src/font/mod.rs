@@ -51,7 +51,7 @@ pub struct FontInfo {
     /// The encoding dictionary's `/Differences`: code and glyph name pairs that
     /// override `encoding`.
     pub differences: Vec<(u8, Vec<u8>)>,
-    /// Glyph widths (indexed by char code).
+    /// Glyph widths (indexed by char code), in 1/1000 text space units.
     pub widths: FontWidths,
     /// ToUnicode CMap data (raw, not parsed yet).
     pub to_unicode: Option<Vec<u8>>,
@@ -171,7 +171,7 @@ pub enum CIDWidthEntry {
 }
 
 impl FontWidths {
-    /// Get width for a character code (in font units, typically 1/1000 of text space).
+    /// Get width for a character code, in 1/1000 text space units.
     pub fn get_width(&self, char_code: u32) -> f64 {
         match self {
             Self::Simple {
@@ -216,7 +216,8 @@ impl FontWidths {
 
 /// Parse basic font info from a font dictionary. An indirect entry reads as
 /// absent; [`resolve_font_entries`] resolves `/Widths`, `/FirstChar`,
-/// `/LastChar`, `/Encoding`, `/FontDescriptor`, `/W` and `/DW` beforehand.
+/// `/LastChar`, `/Encoding`, `/FontDescriptor`, `/FontMatrix`, `/W` and
+/// `/DW` beforehand. A Type3 font's `/Widths` go through its `/FontMatrix`.
 pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
     let base_font = dict
         .get(b"BaseFont")
@@ -255,12 +256,12 @@ pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
     }
 }
 
-/// A copy of the font dictionary `dict` whose indirect `/Widths` (and each
-/// indirect element of that array), `/FirstChar`, `/LastChar`, `/Encoding`,
-/// `/FontDescriptor`, and a CID font's `/W` and `/W2` (with the arrays and
-/// values inside them), `/DW` and `/DW2` (with its elements) are replaced by
-/// what `resolve` returns for them. A reference `resolve` returns `None` for
-/// is left as it is.
+/// A copy of the font dictionary `dict` whose indirect `/Widths`,
+/// `/FontMatrix` and `/FontBBox` (and each indirect element of those arrays),
+/// `/FirstChar`, `/LastChar`, `/Encoding`, `/FontDescriptor`, and a CID
+/// font's `/W` and `/W2` (with the arrays and values inside them), `/DW` and
+/// `/DW2` (with its elements) are replaced by what `resolve` returns for them.
+/// A reference `resolve` returns `None` for is left as it is.
 pub fn resolve_font_entries(
     dict: &PdfDict,
     mut resolve: impl FnMut(&IndirectRef) -> Option<PdfObject>,
@@ -268,6 +269,8 @@ pub fn resolve_font_entries(
     let mut resolved = dict.clone();
     for key in [
         &b"Widths"[..],
+        b"FontMatrix",
+        b"FontBBox",
         b"FirstChar",
         b"LastChar",
         b"Encoding",
@@ -292,7 +295,7 @@ pub fn resolve_font_entries(
             })
             .collect()
     };
-    for key in [&b"Widths"[..], b"DW2"] {
+    for key in [&b"Widths"[..], b"FontMatrix", b"FontBBox", b"DW2"] {
         if let Some(PdfObject::Array(values)) = resolved.get(key) {
             let values = resolve_elements(values);
             resolved.insert(key.to_vec(), PdfObject::Array(values));
@@ -482,9 +485,14 @@ fn parse_widths(
     if let (Some(first_char), Some(widths_arr)) =
         (dict.get_i64(b"FirstChar"), dict.get_array(b"Widths"))
     {
+        let scale = if dict.get_name(b"Subtype") == Some(b"Type3") {
+            type3::width_scale(dict)
+        } else {
+            1.0
+        };
         let widths: Vec<f64> = widths_arr
             .iter()
-            .map(|o| o.as_f64().unwrap_or(0.0))
+            .map(|o| o.as_f64().unwrap_or(0.0) * scale)
             .collect();
         return FontWidths::Simple {
             first_char: first_char as u32,

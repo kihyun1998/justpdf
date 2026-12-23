@@ -22,7 +22,7 @@ use redact::{document, with_redactions_applied};
 
 type Shown = Vec<(String, f64, f64)>;
 
-const FONTS: &str = "/Font << /F1 5 0 R /F2 7 0 R /F3 14 0 R >>";
+const FONTS: &str = "/Font << /F1 5 0 R /F2 7 0 R /F3 14 0 R /F4 17 0 R >>";
 
 const ZERO_WIDTH: u8 = b'z';
 
@@ -60,6 +60,15 @@ fn objects(content: &str, area: [f64; 4]) -> Vec<(u32, String)> {
             "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-V \
              /DescendantFonts [8 0 R] >>"
                 .into(),
+        ),
+        (
+            17,
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] \
+                 /FontBBox [0 0 50 50] /CharProcs << >> /Encoding << /Differences [65 /A /B /C] >> \
+                 /FirstChar 0 /LastChar 255 /Widths [{}] >>",
+                "50 ".repeat(256)
+            ),
         ),
     ]
 }
@@ -254,6 +263,21 @@ fn invisible_text_is_erased() {
     );
     assert_not_in_file(&output, b"SECRET");
     assert_shown(&output, &[run(" end", (50.0, 100.0), (5.0, 0.0))]);
+}
+
+#[test]
+fn only_the_type3_glyph_in_the_area_goes() {
+    let output = redacted(
+        "BT /F4 10 Tf 72 700 Td (AB C) Tj ET",
+        [78.0, 701.0, 81.0, 704.0],
+    );
+    assert_shown(
+        &output,
+        &[
+            run("A", (72.0, 700.0), (0.0, 0.0)),
+            run(" C", (82.0, 700.0), (5.0, 0.0)),
+        ],
+    );
 }
 
 #[test]
