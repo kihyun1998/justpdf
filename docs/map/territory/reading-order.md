@@ -30,7 +30,7 @@ No comparison of output is recorded. The order of vertical columns was decided a
 **None.**
 
 ## Blast radius
-- [Text extraction](text-extraction.md) — builds the lines this reads; its line grouping across the whole page width and its text-space `TextChar::width` (#318, through word widths) decide what columns can be found here.
+- [Text extraction](text-extraction.md) — builds the lines this reads; its line grouping across the whole page width and `TextChar::width` (through word widths) decide what columns can be found here.
 - [Text output formats](text-output-formats.md) — print `PageText::blocks` as they come; a change in block boundaries or joined text changes every format's output.
 - [Facade](facade.md), [CLI](cli.md), [Language bindings](language-bindings.md) — plain text is `PageText::plain_text`, the blocks joined; a change here changes every text call's output.
 

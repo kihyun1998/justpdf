@@ -68,10 +68,10 @@ pub struct TextChar {
     /// Font name (resource name); empty for a font an ExtGState's `/Font`
     /// set through `gs`.
     pub font_name: String,
-    /// The advance the font gives the character along its writing mode, as a
-    /// positive length: rightwards in horizontal writing, down the page in
-    /// vertical writing. The scale of the text matrix and the CTM is not
-    /// applied (#318).
+    /// The length, in user space, of the advance the font gives the character
+    /// along its writing mode: rightwards in horizontal writing, down the page
+    /// in vertical writing. It is never negative, and leaves out character
+    /// and word spacing.
     pub width: f64,
     /// The writing mode of the character's font.
     pub writing_mode: WritingMode,
@@ -199,20 +199,21 @@ impl ContentVisitor for CharCollector {
             return;
         }
 
-        let text = &state.text;
-        let (x, y) = glyph.trm.transform_point(0.0, 0.0);
+        let trm = &glyph.trm;
+        let (x, y) = trm.transform_point(0.0, 0.0);
+        let (writing_mode, scale) = if state.text.is_vertical() {
+            (WritingMode::Vertical, trm.c.hypot(trm.d))
+        } else {
+            (WritingMode::Horizontal, trm.a.hypot(trm.b))
+        };
         self.chars.push(TextChar {
             unicode,
             x,
             y,
-            font_size: glyph.trm.font_size_scale(),
-            font_name: String::from_utf8_lossy(&text.font_name).into_owned(),
-            width: text.tj_displacement(glyph.advance).abs(),
-            writing_mode: if text.is_vertical() {
-                WritingMode::Vertical
-            } else {
-                WritingMode::Horizontal
-            },
+            font_size: trm.font_size_scale(),
+            font_name: String::from_utf8_lossy(&state.text.font_name).into_owned(),
+            width: glyph.advance.abs() / 1000.0 * scale,
+            writing_mode,
         });
     }
 }

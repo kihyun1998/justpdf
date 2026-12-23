@@ -318,6 +318,37 @@ fn a_vertical_character_is_as_wide_as_its_unscaled_advance_down_the_page() {
 }
 
 #[test]
+fn a_vertical_column_sized_through_the_text_matrix_is_one_word() {
+    for (metrics, matrix, length) in [
+        ("", "10 0 0 10", 30.0),
+        ("", "20 0 0 10", 30.0),
+        ("/DW 500", "10 0 0 10", 30.0),
+        ("/DW2 [880 -500]", "10 0 0 10", 15.0),
+        ("", "50 Tz 10 0 0 10", 30.0),
+    ] {
+        let page = vertical_page(
+            metrics,
+            &format!("/F1 1 Tf {matrix} 300 700 Tm <4E004E8C4E09> Tj"),
+        );
+        assert_eq!(page.plain_text(), "一二三", "{metrics} {matrix}");
+        let width = page.lines[0].words[0].width;
+        assert_eq!(round(width), length, "{metrics} {matrix}");
+    }
+}
+
+#[test]
+fn a_vertical_character_in_a_turned_or_slanted_matrix_keeps_its_advance() {
+    for (matrix, length) in [
+        ("0 10 -10 0", 10.0),
+        ("10 0 6 8", 10.0),
+        ("0 5 -20 0", 20.0),
+    ] {
+        let page = vertical_page("", &format!("/F1 1 Tf {matrix} 300 400 Tm <4E00> Tj"));
+        assert_eq!(round(page.chars[0].width), length, "{matrix}");
+    }
+}
+
+#[test]
 fn a_space_ends_a_vertical_word_and_the_next_starts_at_its_own_first_glyph() {
     let page = vertical_page("/W [32 [500]]", "300 700 Td <00204E0000204E8C> Tj");
     let [line] = &page.lines[..] else {
