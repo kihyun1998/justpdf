@@ -152,19 +152,15 @@ fn assert_not_encodable(modifier: &mut DocumentModifier, field: &FormField) {
 /// Text extraction of `doc`'s first page after `modifier` makes it draw the
 /// appearance `ap`.
 fn extract_drawn(doc: &PdfDocument, mut modifier: DocumentModifier, ap: IndirectRef) -> String {
-    // Text extraction does not enter Form XObjects, so the page draws the
-    // appearance's content with its resources.
-    let (ap_content, ap_dict) = appearance(&modifier, &ap);
     let page_ref = collect_pages(doc).unwrap()[0].page_ref.clone();
-    let content = modifier.add_object(stream(&ap_content));
+    let content = modifier.add_object(stream(b"/Ap Do"));
     let Some(PdfObject::Dict(mut page)) = modifier.find_object_pub(page_ref.obj_num).cloned()
     else {
         panic!("page")
     };
-    page.insert(
-        b"Resources".to_vec(),
-        ap_dict.get(b"Resources").unwrap().clone(),
-    );
+    let xobjects = dict(vec![("Ap", PdfObject::Reference(ap))]);
+    let resources = dict(vec![("XObject", PdfObject::Dict(xobjects))]);
+    page.insert(b"Resources".to_vec(), PdfObject::Dict(resources));
     page.insert(b"Contents".to_vec(), PdfObject::Reference(content));
     modifier.set_object(page_ref.obj_num, PdfObject::Dict(page));
     let out = PdfDocument::from_bytes(modifier.build().unwrap()).unwrap();

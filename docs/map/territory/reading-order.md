@@ -36,5 +36,6 @@ No comparison of output is recorded. The order of vertical columns was decided a
 
 ## Known holes / open
 - Columns that share baselines are not detected: [Text extraction](text-extraction.md) has already merged the words of both columns into one line, so every line starts in the left column (measured 2026-10-30, probe: three rows of `LeftN` at x 50 and `RightN` at x 350 on the same baselines extract as `LeftOne RightOne\nLeftTwo RightTwo\n…`). Not tracked by an issue.
+- Labels of a figure beside a text column mix into the lines of that column, whether the page draws them itself or a Form XObject does: 6 pt labels at x 60 beside a 10 pt column at x 300, on the same baselines, extract as `label a right one`, `label b right two` both ways (*measured* 2026-12-23). In arXiv 1512.03385, page 2 reads `weight layer 1st places on: ImageNet detection, …` since forms are entered (#48). Accepted in #48 (maintainer, 2026-12-23).
 - De-hyphenation drops the hyphen without joining the word, and moves the first half onto the previous line (measured, above). Not tracked by an issue.
 - Open question for the maintainer: is de-hyphenation meant to join the halves (`example`), or to keep line breaks and only drop the hyphen? The unit test `test_dehyphenation` checks only that `para-\n` is gone.

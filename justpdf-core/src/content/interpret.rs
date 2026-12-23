@@ -5,7 +5,7 @@
 //! effect and each shown glyph with its position and box.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -14,6 +14,7 @@ use crate::font::{
     Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, descendant_font,
     parse_font_info, resolve_font_entries, type0_encoding_cmap,
 };
+use crate::image::resolved;
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::ocg::{self, OCConfig};
 use crate::parser::PdfDocument;
@@ -92,21 +93,6 @@ impl Matrix {
             d: operands[3].as_f64()?,
             e: operands[4].as_f64()?,
             f: operands[5].as_f64()?,
-        })
-    }
-
-    fn from_objects(array: &[PdfObject]) -> Option<Matrix> {
-        if array.len() != 6 {
-            return None;
-        }
-        let n = |i: usize| array[i].as_f64();
-        Some(Matrix {
-            a: n(0)?,
-            b: n(1)?,
-            c: n(2)?,
-            d: n(3)?,
-            e: n(4)?,
-            f: n(5)?,
         })
     }
 }
@@ -229,7 +215,8 @@ fn resolve_type0_descendant(
 pub(crate) struct FormXObject<'r> {
     /// The form stream's object, for cycle detection.
     pub(crate) id: IndirectRef,
-    pub(crate) ops: Vec<ContentOp>,
+    pub(crate) ops: Rc<[ContentOp]>,
+    pub(crate) repeat_cost: usize,
     /// `/Matrix`, form space to user space.
     pub(crate) matrix: Matrix,
     /// The resources names inside the form resolve against.
@@ -257,93 +244,181 @@ pub(crate) trait ContentResources {
     fn properties_hidden(&mut self, name: &[u8]) -> bool;
 }
 
+struct LoadedForm {
+    ops: Rc<[ContentOp]>,
+    repeat_cost: usize,
+    matrix: Matrix,
+    resources: Option<Rc<Scope>>,
+    hidden: bool,
+}
+
+struct Scope {
+    dict: PdfDict,
+    fonts: RefCell<HashMap<Vec<u8>, Option<Rc<ResolvedFont>>>>,
+}
+
+type ByRef<T> = RefCell<HashMap<IndirectRef, Option<Rc<T>>>>;
+
+struct PageCache {
+    fonts: ByRef<ResolvedFont>,
+    forms: ByRef<LoadedForm>,
+    scopes: ByRef<Scope>,
+    categories: ByRef<PdfDict>,
+    /// The document's default optional content configuration.
+    oc_config: Option<OCConfig>,
+}
+
+fn read_once<T>(
+    cache: &ByRef<T>,
+    r: &IndirectRef,
+    read: impl FnOnce() -> Option<T>,
+) -> Option<Rc<T>> {
+    cache
+        .borrow_mut()
+        .entry(r.clone())
+        .or_insert_with(|| read().map(Rc::new))
+        .clone()
+}
+
 /// Resources read from a document: a page's `/Resources`, and inside a Form
 /// XObject the form's own `/Resources` in front of its caller's.
 pub(crate) struct DocResources<'d> {
     doc: &'d PdfDocument,
     /// `/Resources` dictionaries, innermost last.
-    scopes: Vec<PdfDict>,
-    fonts_by_ref: Rc<RefCell<HashMap<IndirectRef, Option<Rc<ResolvedFont>>>>>,
-    /// What each font name resolved to in this scope chain.
-    fonts_by_name: HashMap<Vec<u8>, Option<Rc<ResolvedFont>>>,
-    /// The document's default optional content configuration.
-    oc_config: Rc<Option<OCConfig>>,
+    scopes: Vec<Rc<Scope>>,
+    cache: Rc<PageCache>,
 }
 
 impl<'d> DocResources<'d> {
     /// The resources of a page, from its (possibly indirect) `/Resources`.
     pub(crate) fn page(doc: &'d PdfDocument, resources: Option<&PdfObject>) -> Self {
-        let mut scopes = Vec::new();
-        if let Some(dict) = resources.and_then(|o| resolve_dict(doc, o)) {
-            scopes.push(dict);
-        }
         let oc_config = ocg::read_oc_properties(doc)
             .ok()
             .flatten()
             .and_then(|props| props.default_config);
-        Self {
+        let mut page = Self {
             doc,
-            scopes,
-            fonts_by_ref: Rc::default(),
-            fonts_by_name: HashMap::new(),
-            oc_config: Rc::new(oc_config),
-        }
+            scopes: Vec::new(),
+            cache: Rc::new(PageCache {
+                fonts: RefCell::default(),
+                forms: RefCell::default(),
+                scopes: RefCell::default(),
+                categories: RefCell::default(),
+                oc_config,
+            }),
+        };
+        page.scopes = resources.and_then(|o| page.scope(o)).into_iter().collect();
+        page
     }
 
-    fn child(&self, form_resources: Option<PdfDict>) -> Self {
+    fn child(&self, form_resources: Option<Rc<Scope>>) -> Self {
         let mut scopes = self.scopes.clone();
         scopes.extend(form_resources);
         Self {
             doc: self.doc,
             scopes,
-            fonts_by_ref: Rc::clone(&self.fonts_by_ref),
-            fonts_by_name: HashMap::new(),
-            oc_config: Rc::clone(&self.oc_config),
+            cache: Rc::clone(&self.cache),
+        }
+    }
+
+    fn scope(&self, resources: &PdfObject) -> Option<Rc<Scope>> {
+        let read = || {
+            Some(Scope {
+                dict: resolve_dict(self.doc, resources)?,
+                fonts: RefCell::default(),
+            })
+        };
+        match resources {
+            PdfObject::Reference(r) => read_once(&self.cache.scopes, r, read),
+            _ => read().map(Rc::new),
         }
     }
 
     /// The font dictionary `r`, loaded once per page.
     fn font_by_ref(&self, r: &IndirectRef) -> Option<Rc<ResolvedFont>> {
-        let doc = self.doc;
-        self.fonts_by_ref
-            .borrow_mut()
-            .entry(r.clone())
-            .or_insert_with(|| match doc.resolve(r) {
-                Ok(PdfObject::Dict(d)) => Some(Rc::new(load_font(doc, &d))),
-                _ => None,
-            })
-            .clone()
+        read_once(&self.cache.fonts, r, || match self.doc.resolve(r) {
+            Ok(PdfObject::Dict(d)) => Some(load_font(self.doc, &d)),
+            _ => None,
+        })
+    }
+
+    fn load_form(&self, r: &IndirectRef) -> Option<LoadedForm> {
+        let PdfObject::Stream { dict, data } = self.doc.resolve_uncached(r).ok()? else {
+            return None;
+        };
+        if dict.get_name(b"Subtype") != Some(b"Form") {
+            return None;
+        }
+        let decoded = self.doc.decode_stream(&dict, &data).ok()?;
+        let ops = parse_content_stream(&decoded).ok()?;
+        Some(LoadedForm {
+            repeat_cost: repeat_cost(&ops),
+            ops: ops.into(),
+            matrix: self.form_matrix(&dict).unwrap_or_else(Matrix::identity),
+            resources: dict.get(b"Resources").and_then(|o| self.scope(o)),
+            hidden: dict.get(b"OC").is_some_and(|oc| self.oc_hidden(oc)),
+        })
+    }
+
+    fn form_matrix(&self, form: &PdfDict) -> Option<Matrix> {
+        let PdfObject::Array(entries) = resolved(form.get(b"Matrix"), self.doc) else {
+            return None;
+        };
+        let entries: [PdfObject; 6] = entries.try_into().ok()?;
+        let [a, b, c, d, e, f] = entries.map(|n| resolved(Some(&n), self.doc).as_f64());
+        Some(Matrix {
+            a: a?,
+            b: b?,
+            c: c?,
+            d: d?,
+            e: e?,
+            f: f?,
+        })
     }
 
     /// Whether an `/OC` value is hidden under the default configuration.
     fn oc_hidden(&self, oc: &PdfObject) -> bool {
-        match self.oc_config.as_ref() {
+        match &self.cache.oc_config {
             Some(config) => !ocg::is_oc_visible(oc, self.doc, config),
             None => false,
         }
     }
 
+    fn lookup_in(&self, scope: &Scope, category: &[u8], name: &[u8]) -> Option<PdfObject> {
+        match scope.dict.get(category)? {
+            PdfObject::Dict(entries) => entries.get(name).cloned(),
+            by_ref @ PdfObject::Reference(r) => {
+                read_once(&self.cache.categories, r, || resolve_dict(self.doc, by_ref))?
+                    .get(name)
+                    .cloned()
+            }
+            _ => None,
+        }
+    }
+
     /// The entry `name` in resource category `category`, innermost scope first.
     fn lookup(&self, category: &[u8], name: &[u8]) -> Option<PdfObject> {
-        self.scopes.iter().rev().find_map(|scope| {
-            let entries = resolve_dict(self.doc, scope.get(category)?)?;
-            entries.get(name).cloned()
-        })
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| self.lookup_in(scope, category, name))
     }
 }
 
 impl ContentResources for DocResources<'_> {
     fn font(&mut self, name: &[u8]) -> Option<Rc<ResolvedFont>> {
-        if let Some(font) = self.fonts_by_name.get(name) {
-            return font.clone();
-        }
-        let font = match self.lookup(b"Font", name) {
-            Some(PdfObject::Reference(r)) => self.font_by_ref(&r),
-            Some(PdfObject::Dict(d)) => Some(Rc::new(load_font(self.doc, &d))),
-            _ => None,
-        };
-        self.fonts_by_name.insert(name.to_vec(), font.clone());
-        font
+        self.scopes.iter().rev().find_map(|scope| {
+            if let Some(font) = scope.fonts.borrow().get(name) {
+                return Some(font.clone());
+            }
+            let font = match self.lookup_in(scope, b"Font", name)? {
+                PdfObject::Reference(r) => self.font_by_ref(&r),
+                PdfObject::Dict(d) => Some(Rc::new(load_font(self.doc, &d))),
+                _ => None,
+            };
+            scope.fonts.borrow_mut().insert(name.to_vec(), font.clone());
+            Some(font)
+        })?
     }
 
     fn ext_gstate_font(&mut self, name: &[u8]) -> Option<(Rc<ResolvedFont>, f64)> {
@@ -362,28 +437,14 @@ impl ContentResources for DocResources<'_> {
         let PdfObject::Reference(id) = self.lookup(b"XObject", name)? else {
             return None;
         };
-        let PdfObject::Stream { dict, data } = self.doc.resolve(&id).ok()? else {
-            return None;
-        };
-        if dict.get_name(b"Subtype") != Some(b"Form") {
-            return None;
-        }
-        let decoded = self.doc.decode_stream(&dict, &data).ok()?;
-        let ops = parse_content_stream(&decoded).ok()?;
-        let matrix = dict
-            .get_array(b"Matrix")
-            .and_then(Matrix::from_objects)
-            .unwrap_or_else(Matrix::identity);
-        let form_resources = dict
-            .get(b"Resources")
-            .and_then(|o| resolve_dict(self.doc, o));
-        let hidden = dict.get(b"OC").is_some_and(|oc| self.oc_hidden(oc));
+        let form = read_once(&self.cache.forms, &id, || self.load_form(&id))?;
         Some(FormXObject {
             id,
-            ops,
-            matrix,
-            resources: Box::new(self.child(form_resources)),
-            hidden,
+            ops: Rc::clone(&form.ops),
+            repeat_cost: form.repeat_cost,
+            matrix: form.matrix,
+            resources: Box::new(self.child(form.resources.clone())),
+            hidden: form.hidden,
         })
     }
 
@@ -574,10 +635,41 @@ pub(crate) enum FormRefusal {
     Depth,
     /// The form is already being interpreted further out.
     Cycle,
+    RepeatLimit,
 }
 
 /// Forms nested deeper than this are not entered.
 pub(crate) const MAX_FORM_DEPTH: usize = 10;
+
+pub(crate) const MAX_REPEATED_FORM_COST: usize = 1_000_000;
+
+fn repeat_cost(ops: &[ContentOp]) -> usize {
+    let shown_bytes = |op| {
+        let strings = Show::of(op).items.iter().filter_map(Operand::as_str);
+        strings.map(<[u8]>::len).sum::<usize>()
+    };
+    let cost: usize = ops.iter().map(|op| 1 + shown_bytes(op)).sum();
+    cost.max(1)
+}
+
+#[derive(Default)]
+struct RepeatBudget {
+    entered: HashSet<IndirectRef>,
+    spent: usize,
+}
+
+impl RepeatBudget {
+    fn admits(&mut self, form: &IndirectRef, repeat_cost: usize) -> bool {
+        if self.entered.insert(form.clone()) {
+            return true;
+        }
+        if self.spent >= MAX_REPEATED_FORM_COST {
+            return false;
+        }
+        self.spent = self.spent.saturating_add(repeat_cost);
+        true
+    }
+}
 
 /// Receives what the interpreter reports. Every method defaults to nothing.
 pub(crate) trait ContentVisitor {
@@ -625,6 +717,7 @@ pub(crate) fn interpret(
         tlm: Matrix::identity(),
         options,
         active_forms: Vec::new(),
+        repeats: RepeatBudget::default(),
         marked_depth: 0,
         hidden_at: None,
         hidden_outside: false,
@@ -645,6 +738,7 @@ struct Interpreter {
     options: InterpretOptions,
     /// Forms being interpreted, outermost first.
     active_forms: Vec<IndirectRef>,
+    repeats: RepeatBudget,
     /// Marked-content sections open in the current stream.
     marked_depth: usize,
     /// The `marked_depth` of the outermost open hidden `/OC` section.
@@ -842,6 +936,10 @@ impl Interpreter {
             visitor.form_refused(op_index, FormRefusal::Depth);
             return;
         }
+        if !self.repeats.admits(&form.id, form.repeat_cost) {
+            visitor.form_refused(op_index, FormRefusal::RepeatLimit);
+            return;
+        }
 
         let saved_gs = self.gs.clone();
         let saved_stack_len = self.gs_stack.len();
@@ -1018,10 +1116,26 @@ pub(crate) struct MapResources {
 #[derive(Clone)]
 pub(crate) struct MapForm {
     pub(crate) id: IndirectRef,
-    pub(crate) ops: Vec<ContentOp>,
+    pub(crate) ops: Rc<[ContentOp]>,
     pub(crate) matrix: Matrix,
     pub(crate) fonts: Option<HashMap<Vec<u8>, Rc<ResolvedFont>>>,
     pub(crate) hidden: bool,
+}
+
+#[cfg(test)]
+impl MapForm {
+    fn new(obj_num: u32, ops: Vec<ContentOp>) -> Self {
+        Self {
+            id: IndirectRef {
+                obj_num,
+                gen_num: 0,
+            },
+            ops: ops.into(),
+            matrix: Matrix::identity(),
+            fonts: None,
+            hidden: false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1040,6 +1154,7 @@ impl ContentResources for MapResources {
         fonts.extend(form.fonts.unwrap_or_default());
         Some(FormXObject {
             id: form.id,
+            repeat_cost: repeat_cost(&form.ops),
             ops: form.ops,
             matrix: form.matrix,
             resources: Box::new(MapResources {
@@ -1479,18 +1594,13 @@ mod tests {
         res.forms.insert(
             b"Fm".to_vec(),
             MapForm {
-                id: IndirectRef {
-                    obj_num: 7,
-                    gen_num: 0,
-                },
-                ops: form_ops,
                 matrix,
                 fonts: own_fonts.map(|fs| {
                     fs.iter()
                         .map(|(n, f)| (n.as_bytes().to_vec(), Rc::clone(f)))
                         .collect()
                 }),
-                hidden: false,
+                ..MapForm::new(7, form_ops)
             },
         );
         res
@@ -1613,16 +1723,10 @@ mod tests {
         for i in 0..total {
             res.forms.insert(
                 format!("F{i}").into_bytes(),
-                MapForm {
-                    id: IndirectRef {
-                        obj_num: 100 + i as u32,
-                        gen_num: 0,
-                    },
-                    ops: vec![op("Do", vec![name(&format!("F{}", i + 1))])],
-                    matrix: Matrix::identity(),
-                    fonts: None,
-                    hidden: false,
-                },
+                MapForm::new(
+                    100 + i as u32,
+                    vec![op("Do", vec![name(&format!("F{}", i + 1))])],
+                ),
             );
         }
         let rec = run(
@@ -1632,6 +1736,55 @@ mod tests {
         );
         assert_eq!(rec.entered.len(), MAX_FORM_DEPTH);
         assert_eq!(rec.refused, vec![(0, FormRefusal::Depth)]);
+    }
+
+    fn form_id(obj_num: u32) -> IndirectRef {
+        IndirectRef {
+            obj_num,
+            gen_num: 0,
+        }
+    }
+
+    #[test]
+    fn a_first_run_is_free_however_large_the_form() {
+        let mut repeats = RepeatBudget::default();
+        assert!(repeats.admits(&form_id(1), MAX_REPEATED_FORM_COST + 1));
+        assert!(repeats.admits(&form_id(2), 1));
+        assert!(repeats.admits(&form_id(2), 1));
+    }
+
+    #[test]
+    fn a_repeat_is_admitted_until_the_limit_is_spent() {
+        let mut repeats = RepeatBudget::default();
+        repeats.admits(&form_id(1), 1);
+        repeats.admits(&form_id(2), 1);
+        assert!(repeats.admits(&form_id(1), MAX_REPEATED_FORM_COST - 1));
+        assert!(repeats.admits(&form_id(2), 1));
+        assert!(!repeats.admits(&form_id(2), 1));
+        assert!(repeats.admits(&form_id(3), 1));
+    }
+
+    #[test]
+    fn a_repeat_costs_its_operations_and_the_bytes_it_shows() {
+        let cost = |content: &[u8]| repeat_cost(&parse_content_stream(content).unwrap());
+        assert_eq!(cost(b"(abc) Tj [(de) -5 (f)] TJ (gh) ' 1 2 (i) \""), 4 + 9);
+        assert_eq!(cost(b"/Name gs (not shown) Do"), 2);
+        assert_eq!(cost(b""), 1);
+    }
+
+    #[test]
+    fn a_repeat_past_the_limit_is_refused_and_a_new_form_is_entered() {
+        let mut res = MapResources::default();
+        for (obj_num, form, ops) in [(7, "Half", MAX_REPEATED_FORM_COST / 2), (8, "New", 1)] {
+            let form_ops = vec![op("n", vec![]); ops];
+            res.forms
+                .insert(form.as_bytes().to_vec(), MapForm::new(obj_num, form_ops));
+        }
+        let page = ["Half", "Half", "Half", "Half", "New"].map(|n| op("Do", vec![name(n)]));
+        let rec = run(&page, &mut res, InterpretOptions { enter_forms: true });
+        let entered: Vec<usize> = rec.entered.iter().map(|(index, _)| *index).collect();
+        assert_eq!(entered, [0, 1, 2, 4]);
+        assert_eq!(rec.refused, vec![(3, FormRefusal::RepeatLimit)]);
     }
 
     /// A one-page document: `page_resources` is the page's `/Resources`,
@@ -1788,6 +1941,40 @@ mod tests {
         assert_eq!(widths, vec![10.0, 5.0, 5.0]);
         assert_point(rec.glyphs[1].quad[0], (100.0, -2.5));
         assert_point(rec.glyphs[2].quad[0], (100.0, 47.5));
+    }
+
+    #[test]
+    fn forms_that_share_a_resources_object_share_what_is_read_from_it() {
+        let doc = document(
+            "<< /XObject << /A 4 0 R /B 5 0 R >> >>",
+            "",
+            &[
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources 6 0 R >>\nSTREAM n",
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources 6 0 R >>\nSTREAM n",
+                "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            ],
+        );
+        let page = crate::page::get_page(&doc, 0).unwrap();
+        let mut res = DocResources::page(&doc, page.resources_ref.as_ref());
+        let in_a = res.form(b"A").unwrap().resources.font(b"F1").unwrap();
+        let in_b = res.form(b"B").unwrap().resources.font(b"F1").unwrap();
+        assert!(Rc::ptr_eq(&in_a, &in_b));
+    }
+
+    #[test]
+    fn a_form_is_read_once_for_the_page_and_the_forms_inside_it() {
+        let doc = document(
+            "<< /XObject << /Fm 4 0 R >> >>",
+            "",
+            &["<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>\nSTREAM /Fm Do"],
+        );
+        let page = crate::page::get_page(&doc, 0).unwrap();
+        let mut res = DocResources::page(&doc, page.resources_ref.as_ref());
+        let first = Rc::clone(&res.form(b"Fm").unwrap().ops);
+        let mut again = res.form(b"Fm").unwrap();
+        assert!(Rc::ptr_eq(&first, &again.ops));
+        let inside = again.resources.form(b"Fm").unwrap();
+        assert!(Rc::ptr_eq(&first, &inside.ops));
     }
 
     // ---- optional content ---------------------------------------------------

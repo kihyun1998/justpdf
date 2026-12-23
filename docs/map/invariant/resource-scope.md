@@ -12,7 +12,7 @@ One divergence from MuPDF (derived from `pdf-op-run.c`, 2026-09-30; not measured
 Holding the pattern as an object is **the maintainer's judgement** (2026-09-30, #127 triage). Shown: clearing the painting side's pattern on tile entry (MuPDF `pdf_unset_pattern(what)`, reversing #119's call), and leaving it to the implementer. Chosen: hold the object. That keeps [content stream recursion](content-stream-recursion.md)'s "the pattern selection is not cleared on tile entry" true. Holding the font as an object is a derivation for the same reason; the maintainer did not decide it separately.
 
 ## Why it is cross-cutting
-There are two content stream executors: `RenderInterpreter` (raster) and `SvgRenderer` (SVG). They do not call each other but share the scope stack `ResourceScopes` and the graphics state types. The core [Content interpreter](../territory/content-interpreter.md) is a third, under this rule since #207 (text extraction runs it without entering forms, #48). Font subsetting reads only the page's `/Font` and does not enter forms (#68); once it does, it is a fourth.
+There are two content stream executors: `RenderInterpreter` (raster) and `SvgRenderer` (SVG). They do not call each other but share the scope stack `ResourceScopes` and the graphics state types. The core [Content interpreter](../territory/content-interpreter.md) is a third, under this rule since #207. Font subsetting reads only the page's `/Font` and does not enter forms (#68); once it does, it is a fourth.
 
 ## Territories it holds in
 - [Render interpreter](../territory/render-interpreter.md) — `ResourceScopes` (`select_font`, `select_pattern`), `with_stream_resources`. `render_page` sets up the page scope; `do_xobject` enters a form's.
@@ -20,7 +20,7 @@ There are two content stream executors: `RenderInterpreter` (raster) and `SvgRen
 - [Tiling patterns](../territory/render-tiling-patterns.md) — `render_pattern` draws the tile in the pattern's scope.
 - [Transparency](../territory/render-transparency.md) — `apply_soft_mask` draws the `/G` form in its scope.
 - [Render annotations](../territory/render-annotations.md) — `render_annotations` draws the appearance form in its scope.
-- [Content interpreter](../territory/content-interpreter.md) — `DocResources` (`page`, `child`, `lookup`); `Tf` selects through it.
+- [Content interpreter](../territory/content-interpreter.md) — `DocResources` (`page`, `child`, `lookup`, `font`); `Tf` selects through it.
 - [Compress unused resources](../territory/compress-unused-resources.md) — `remove_unused_resources` reads Form XObject names in the page's namespace, a violation. Tracked: #295.
 - [Font subsetting](../territory/font-subsetting.md) — collects characters from the page's `/Font` only and does not enter forms. Tracked: #68.
 

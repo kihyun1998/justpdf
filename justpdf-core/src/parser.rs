@@ -469,15 +469,28 @@ impl PdfDocument {
     /// protected by a `RwLock`, so this method only requires `&self` and
     /// can be called from multiple threads simultaneously.
     pub fn resolve(&self, iref: &IndirectRef) -> Result<PdfObject> {
-        // Fast path: cache hit. Takes the write lock because an LRU lookup
-        // updates recency order.
-        {
-            let mut cache = self.objects.write().unwrap();
-            if let Some(obj) = cache.get(iref) {
-                return Ok(obj.clone());
-            }
+        if let Some(obj) = self.cached(iref) {
+            return Ok(obj);
         }
+        let obj = self.read_object(iref)?;
+        if self.defines(iref) {
+            self.objects
+                .write()
+                .unwrap()
+                .insert(iref.clone(), obj.clone());
+        }
+        Ok(obj)
+    }
 
+    pub(crate) fn resolve_uncached(&self, iref: &IndirectRef) -> Result<PdfObject> {
+        self.cached(iref).map_or_else(|| self.read_object(iref), Ok)
+    }
+
+    fn cached(&self, iref: &IndirectRef) -> Option<PdfObject> {
+        self.objects.write().unwrap().get(iref).cloned()
+    }
+
+    fn read_object(&self, iref: &IndirectRef) -> Result<PdfObject> {
         // Check if we need authentication
         if let Some(ref sec) = self.security
             && !sec.is_authenticated()
@@ -489,11 +502,7 @@ impl PdfDocument {
             return Ok(PdfObject::Null);
         }
 
-        // Load the object (no lock held during I/O)
-        let obj = self.load_object(iref, &mut HashSet::new())?;
-        let result = obj.clone();
-        self.objects.write().unwrap().insert(iref.clone(), obj);
-        Ok(result)
+        self.load_object(iref, &mut HashSet::new())
     }
 
     /// Whether the xref defines `iref`: its entry is in use and its
@@ -1560,5 +1569,42 @@ mod tests {
             }
             _ => panic!("expected dict for catalog"),
         }
+    }
+
+    #[test]
+    fn extracting_text_does_not_keep_the_images_a_page_draws() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+             /Resources << /XObject << /Im 5 0 R >> >> >>",
+            "<< /Length 6 >>\nstream\n/Im Do\nendstream",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Length 1 >>\nstream\nx\nendstream",
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut xref = "xref\n0 6\n0000000000 65535 f \n".to_string();
+        for (num, body) in (1..).zip(objects) {
+            xref += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref_at = pdf.len();
+        pdf.extend_from_slice(
+            format!("{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n")
+                .as_bytes(),
+        );
+        let doc = PdfDocument::from_bytes(pdf).unwrap();
+        let page = crate::page::get_page(&doc, 0).unwrap();
+        crate::text::extract_page_text(&doc, &page).unwrap();
+
+        let kept = |obj_num| {
+            let r = IndirectRef {
+                obj_num,
+                gen_num: 0,
+            };
+            doc.objects.read().unwrap().contains_key(&r)
+        };
+        assert!(kept(4));
+        assert!(!kept(5));
     }
 }

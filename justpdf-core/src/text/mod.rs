@@ -164,7 +164,7 @@ impl<R: ContentResources> TextInterpreter<R> {
             ops,
             &mut self.resources,
             Matrix::identity(),
-            InterpretOptions::default(),
+            InterpretOptions { enter_forms: true },
             &mut collector,
         );
         collector.chars
@@ -477,6 +477,11 @@ pub struct TextExtractOptions {
 }
 
 /// Extract text from a single page, leaving out hidden optional content.
+///
+/// Text in the Form XObjects the page draws is included, each time one is
+/// drawn, up to ten forms deep. Once the repeated drawings on the page add
+/// up to 1,000,000, counting their operations and the bytes of the strings
+/// they show, further repeats are left out without an error.
 pub fn extract_page_text(doc: &PdfDocument, page: &PageInfo) -> Result<PageText> {
     extract_page_text_with_options(doc, page, &TextExtractOptions::default())
 }
