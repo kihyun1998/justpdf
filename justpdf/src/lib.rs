@@ -42,7 +42,7 @@ pub use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 
 // Re-export the builder API
 pub use justpdf_core::font::{Font, FontEmbedding, FontProgram};
-pub use justpdf_core::writer::{DocumentBuilder, DocumentModifier, PageBuilder};
+pub use justpdf_core::writer::{DocumentBuilder, DocumentModifier, PageBuilder, UnreadableObject};
 pub use justpdf_core::writer::{embed_jpeg, embed_png, embed_rgb, merge_documents};
 
 // Re-export render types
@@ -607,6 +607,12 @@ impl Modifier {
         self.modifier.allow_invalidating_signatures();
     }
 
+    /// The document's objects that could not be read, by object number:
+    /// `build` and `save` leave them out of what they write.
+    pub fn unreadable_objects(&self) -> &[UnreadableObject] {
+        self.modifier.unreadable_objects()
+    }
+
     /// Run garbage collection to remove unreachable objects.
     pub fn garbage_collect(&mut self) {
         self.modifier.garbage_collect();
@@ -1090,6 +1096,34 @@ mod tests {
         );
         let reopened = Document::from_bytes_with_password(out, b"ownerpw").unwrap();
         assert_eq!(first_page_text(&reopened), "R5 secret text");
+    }
+
+    #[test]
+    fn test_modify_lists_the_objects_it_could_not_read() {
+        let mut modifier = Document::from_bytes(build_test_pdf())
+            .unwrap()
+            .modify()
+            .unwrap();
+        assert_eq!(modifier.unreadable_objects(), []);
+        let probe = modifier
+            .inner_mut()
+            .add_object(PdfObject::String(b"probe".to_vec()));
+        let mut broken = modifier.build().unwrap();
+        let header = format!("\n{} 0 obj", probe.obj_num);
+        let at = broken
+            .windows(header.len())
+            .position(|w| w == header.as_bytes())
+            .unwrap();
+        broken[at + 1..at + header.len()].fill(b'x');
+
+        let modifier = Document::from_bytes(broken).unwrap().modify().unwrap();
+
+        let numbers: Vec<u32> = modifier
+            .unreadable_objects()
+            .iter()
+            .map(|o| o.obj_num)
+            .collect();
+        assert_eq!(numbers, [probe.obj_num]);
     }
 
     fn append_only_pdf() -> Vec<u8> {

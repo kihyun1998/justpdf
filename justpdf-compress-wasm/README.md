@@ -107,6 +107,7 @@ Analyze a PDF without compressing. Returns `pages`, `images`, `total_image_bytes
 | `unused_resources_removed` | Unused resources removed |
 | `metadata_items_stripped` | Places metadata, embedded files or JavaScript were removed from |
 | `conformance_preserved` | The declared standards stripping left something in place for, such as `"PDF/A-3B, associated files"`; `undefined` when it held nothing back |
+| `unreadable_objects` | How many of the PDF's objects could not be read and are not in the output |
 
 ## Repository
 

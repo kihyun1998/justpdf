@@ -1,7 +1,7 @@
 pub mod reader;
 pub mod token;
 
-use crate::error::{JustPdfError, Result};
+use crate::error::{JustPdfError, Result, preview_bytes};
 use reader::{PdfReader, is_pdf_delimiter, is_pdf_regular, is_pdf_whitespace};
 use token::{Keyword, Token};
 
@@ -295,7 +295,7 @@ impl<'a> Tokenizer<'a> {
                 Ok(v) => Ok(Some(Token::Real(v))),
                 Err(_) => Err(JustPdfError::InvalidToken {
                     offset: start,
-                    detail: format!("invalid real number: {s}"),
+                    detail: format!("invalid real number: {}", preview_bytes(&buf)),
                 }),
             }
         } else {
@@ -308,7 +308,7 @@ impl<'a> Tokenizer<'a> {
                 Ok(v) => Ok(Some(Token::Real(v))),
                 Err(_) => Err(JustPdfError::InvalidToken {
                     offset: start,
-                    detail: format!("invalid integer: {s}"),
+                    detail: format!("invalid integer: {}", preview_bytes(&buf)),
                 }),
             }
         }
@@ -336,10 +336,7 @@ impl<'a> Tokenizer<'a> {
         } else {
             Err(JustPdfError::InvalidToken {
                 offset,
-                detail: format!(
-                    "unknown keyword: {}",
-                    std::str::from_utf8(buf).unwrap_or("<non-utf8>")
-                ),
+                detail: format!("unknown keyword: {}", preview_bytes(buf)),
             })
         }
     }

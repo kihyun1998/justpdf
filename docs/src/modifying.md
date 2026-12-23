@@ -17,6 +17,19 @@ m.save("output.pdf")?;
 
 Other operations: `insert_page`, `reorder_pages`, `set_author`, `set_subject`, `set_keywords`, and `build()` to get the bytes instead of saving.
 
+## Unreadable Objects
+
+An object of the source that cannot be read is not copied, and a reference to it reads as null in the output. `unreadable_objects()` lists such objects with their number, generation and error message:
+
+```rust
+let m = doc.modify()?;
+for object in m.unreadable_objects() {
+    eprintln!("object {} {}: {}", object.obj_num, object.gen_num, object.error);
+}
+```
+
+`compress_pdf` returns the same list in `CompressStats::unreadable_objects`.
+
 ## Signed Documents
 
 `build()` and `save()` write the whole file again, which invalidates every signature in it. A document whose `/AcroForm /SigFlags` has AppendOnly set (a signer asked for its file to be changed only by appending) is refused with `JustPdfError::SignedDocument`, and nothing is written. Call `allow_invalidating_signatures()` to write it anyway: the signature fields are kept, and viewers show the signatures as invalid.

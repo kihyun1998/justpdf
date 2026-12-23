@@ -82,6 +82,18 @@ justpdf clean input.pdf -o cleaned.pdf
 justpdf compress signed.pdf -o smaller.pdf --allow-invalidating-signatures
 ```
 
+### Input with unreadable objects
+
+`compress`, `clean`, `split`, `encrypt` and `decrypt` leave out an object of the input that cannot be read, for example one in a corrupt stream. The output is written, a reference to the object reads as null in it, and stderr has one line per object:
+
+```
+warning: object 10 0 could not be read and was left out: stream decode error (FlateDecode): deflate decode error: corrupt deflate stream
+```
+
+`clean` and `compress` also remove objects that nothing refers to any more. A readable object that only an unreadable one refers to goes with it, and no line names it: when the page tree cannot be read, for example, the pages are gone too.
+
+The exit code is then 3 ([Exit codes](#exit-codes)).
+
 ### Convert
 ```bash
 justpdf convert document.epub -o output.pdf
@@ -93,3 +105,12 @@ Supported inputs: PDF, plain text, SVG, EPUB, CBZ, XPS, DOCX/XLSX/PPTX, MOBI/PRC
 
 ### Sign
 `justpdf sign` is not implemented yet: it writes nothing and exits with code 1.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Error |
+| 2 | Invalid arguments |
+| 3 | The output was written without the objects that could not be read; each is named on stderr |

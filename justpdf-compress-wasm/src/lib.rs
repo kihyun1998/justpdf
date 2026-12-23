@@ -26,6 +26,7 @@ pub struct CompressResult {
     metadata_items_stripped: u32,
     images_grayscaled: u32,
     conformance_preserved: Option<String>,
+    unreadable_objects: u32,
 }
 
 #[wasm_bindgen]
@@ -108,6 +109,13 @@ impl CompressResult {
         self.conformance_preserved.clone()
     }
 
+    /// How many of the PDF's objects could not be read and are not in the
+    /// output.
+    #[wasm_bindgen(getter)]
+    pub fn unreadable_objects(&self) -> u32 {
+        self.unreadable_objects
+    }
+
     /// Compression ratio (0.0–1.0). Lower = more compression.
     #[wasm_bindgen(getter)]
     pub fn ratio(&self) -> f64 {
@@ -153,6 +161,7 @@ fn stats_to_result(output: Vec<u8>, stats: compress::CompressStats) -> CompressR
         metadata_items_stripped: stats.metadata_items_stripped as u32,
         images_grayscaled: stats.images_grayscaled as u32,
         conformance_preserved: stats.conformance_preserved,
+        unreadable_objects: stats.unreadable_objects.len() as u32,
     }
 }
 
@@ -391,6 +400,22 @@ mod tests {
         };
         assert_eq!(preserved("extreme").as_deref(), Some("associated files"));
         assert_eq!(preserved("low"), None);
+    }
+
+    #[test]
+    fn compress_counts_the_objects_it_could_not_read() {
+        let healthy = pdf_with_catalog("/Probe 4 0 R");
+        let broken = String::from_utf8(healthy.clone()).unwrap().replace(
+            "trailer\n<< /Size 4",
+            "4 1\n0000099999 00000 n \ntrailer\n<< /Size 5",
+        );
+        let unreadable = |data: &[u8]| {
+            compress_preset(data, "low", None)
+                .unwrap()
+                .unreadable_objects()
+        };
+        assert_eq!(unreadable(&healthy), 0);
+        assert_eq!(unreadable(broken.as_bytes()), 1);
     }
 
     #[test]

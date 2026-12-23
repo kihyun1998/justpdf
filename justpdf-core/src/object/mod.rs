@@ -5,7 +5,7 @@ pub(crate) use types::{
 };
 pub use types::{IndirectRef, PdfDict, PdfObject};
 
-use crate::error::{JustPdfError, Result};
+use crate::error::{JustPdfError, Result, preview_bytes};
 use crate::tokenizer::Tokenizer;
 use crate::tokenizer::token::{Keyword, Token};
 
@@ -87,7 +87,10 @@ fn parse_dict_body(tokenizer: &mut Tokenizer<'_>, start: usize) -> Result<PdfDic
             Some(tok) => {
                 return Err(JustPdfError::InvalidObject {
                     offset: peek_pos,
-                    detail: format!("expected name or >> in dict, got: {tok:?}"),
+                    detail: format!(
+                        "expected name or >> in dict, got: {}",
+                        preview_bytes(format!("{tok:?}").as_bytes())
+                    ),
                 });
             }
             None => {

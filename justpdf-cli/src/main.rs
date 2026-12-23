@@ -1,9 +1,21 @@
 use clap::{Parser, Subcommand};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use justpdf_core::writer::UnreadableObject;
+
+const EXIT_CODES: &str = "\
+Exit codes:
+  0  Success
+  1  Error
+  2  Invalid arguments
+  3  The output was written without the objects that could not be read; each is named on stderr";
+
+const EXIT_OBJECTS_LEFT_OUT: u8 = 3;
 
 #[derive(Parser)]
-#[command(name = "justpdf", version, about = "PDF tool powered by justpdf")]
+#[command(name = "justpdf", version, about = "PDF tool powered by justpdf", after_help = EXIT_CODES)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -242,23 +254,43 @@ struct CompressArgs {
     skip_below: Option<usize>,
 }
 
-fn main() {
-    let cli = Cli::parse();
-    if let Err(e) = run(cli) {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(left_out) => report_left_out(&left_out),
+        Err(e) => {
+            eprintln!("Error: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
-fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+fn report_left_out(objects: &[UnreadableObject]) -> ExitCode {
+    for UnreadableObject {
+        obj_num,
+        gen_num,
+        error,
+    } in objects
+    {
+        eprintln!(
+            "warning: object {obj_num} {gen_num} could not be read and was left out: {error}"
+        );
+    }
+    if objects.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_OBJECTS_LEFT_OUT)
+    }
+}
+
+fn run(cli: Cli) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
     match cli.command {
-        Commands::Info { file, password } => cmd_info(&file, password.as_deref()),
+        Commands::Info { file, password } => cmd_info(&file, password.as_deref())?,
         Commands::Text {
             file,
             page,
             format,
             password,
-        } => cmd_text(&file, page, &format, password.as_deref()),
+        } => cmd_text(&file, page, &format, password.as_deref())?,
         Commands::Render {
             file,
             page,
@@ -277,14 +309,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             quality,
             output,
             password.as_deref(),
-        ),
-        Commands::Merge { files, output } => cmd_merge(&files, &output),
+        )?,
+        Commands::Merge { files, output } => cmd_merge(&files, &output)?,
         Commands::Split {
             file,
             pages,
             output,
             allow_invalidating_signatures,
-        } => cmd_split(&file, &pages, &output, allow_invalidating_signatures),
+        } => return cmd_split(&file, &pages, &output, allow_invalidating_signatures),
         Commands::Encrypt {
             file,
             user_password,
@@ -293,34 +325,37 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             no_copy,
             output,
             allow_invalidating_signatures,
-        } => cmd_encrypt(
-            &file,
-            user_password.as_deref(),
-            &owner_password,
-            no_print,
-            no_copy,
-            &output,
-            allow_invalidating_signatures,
-        ),
+        } => {
+            return cmd_encrypt(
+                &file,
+                user_password.as_deref(),
+                &owner_password,
+                no_print,
+                no_copy,
+                &output,
+                allow_invalidating_signatures,
+            );
+        }
         Commands::Decrypt {
             file,
             password,
             output,
             allow_invalidating_signatures,
-        } => cmd_decrypt(&file, &password, &output, allow_invalidating_signatures),
+        } => return cmd_decrypt(&file, &password, &output, allow_invalidating_signatures),
         Commands::Clean {
             file,
             output,
             allow_invalidating_signatures,
-        } => cmd_clean(&file, &output, allow_invalidating_signatures),
-        Commands::Compress(args) => cmd_compress(&args),
+        } => return cmd_clean(&file, &output, allow_invalidating_signatures),
+        Commands::Compress(args) => return cmd_compress(&args),
         Commands::Convert {
             file,
             output,
             format,
-        } => cmd_convert(&file, &output, format.as_deref()),
-        Commands::Sign { .. } => Err("digital signing is not implemented yet (#181)".into()),
+        } => cmd_convert(&file, &output, format.as_deref())?,
+        Commands::Sign { .. } => return Err("digital signing is not implemented yet (#181)".into()),
     }
+    Ok(Vec::new())
 }
 
 // ---------------------------------------------------------------------------
@@ -528,11 +563,13 @@ fn cmd_merge(files: &[PathBuf], output: &Path) -> Result<(), Box<dyn std::error:
 fn build_rewrite(
     mut modifier: justpdf_core::writer::DocumentModifier,
     allow_invalidating_signatures: bool,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+) -> Result<(Vec<u8>, Vec<UnreadableObject>), Box<dyn std::error::Error>> {
     if allow_invalidating_signatures {
         modifier.allow_invalidating_signatures();
     }
-    modifier.build().map_err(signed_input_hint)
+    let left_out = modifier.unreadable_objects().to_vec();
+    let bytes = modifier.build().map_err(signed_input_hint)?;
+    Ok((bytes, left_out))
 }
 
 fn signed_input_hint(e: justpdf_core::JustPdfError) -> Box<dyn std::error::Error> {
@@ -555,7 +592,7 @@ fn cmd_split(
     pages_str: &str,
     output: &Path,
     allow_invalidating_signatures: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
     let doc = justpdf_core::PdfDocument::open(file)?;
     let total = justpdf_core::page::page_count(&doc)?;
     let indices = parse_page_range(pages_str, total)?;
@@ -566,10 +603,10 @@ fn cmd_split(
 
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
     modifier.reorder_pages(&indices)?;
-    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
+    let (result, left_out) = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, result)?;
     eprintln!("Extracted {} pages -> {}", indices.len(), output.display());
-    Ok(())
+    Ok(left_out)
 }
 
 fn parse_page_range(s: &str, total: usize) -> Result<Vec<usize>, Box<dyn std::error::Error>> {
@@ -618,7 +655,7 @@ fn cmd_encrypt(
     no_copy: bool,
     output: &Path,
     allow_invalidating_signatures: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
     let doc = justpdf_core::PdfDocument::open(file)?;
 
     // Build permissions
@@ -640,11 +677,11 @@ fn cmd_encrypt(
 
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
     modifier.set_encryption(config);
-    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
+    let (result, left_out) = build_rewrite(modifier, allow_invalidating_signatures)?;
 
     std::fs::write(output, result)?;
     eprintln!("Encrypted -> {}", output.display());
-    Ok(())
+    Ok(left_out)
 }
 
 // ---------------------------------------------------------------------------
@@ -656,22 +693,22 @@ fn cmd_decrypt(
     password: &str,
     output: &Path,
     allow_invalidating_signatures: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
     let mut doc = justpdf_core::PdfDocument::open(file)?;
 
     if !doc.is_encrypted() {
         eprintln!("File is not encrypted.");
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     doc.authenticate(password.as_bytes())?;
 
     // Re-serialize without encryption
     let modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
-    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
+    let (result, left_out) = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, result)?;
     eprintln!("Decrypted -> {}", output.display());
-    Ok(())
+    Ok(left_out)
 }
 
 // ---------------------------------------------------------------------------
@@ -682,11 +719,11 @@ fn cmd_clean(
     file: &Path,
     output: &Path,
     allow_invalidating_signatures: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
     let doc = justpdf_core::PdfDocument::open(file)?;
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
     modifier.garbage_collect();
-    let result = build_rewrite(modifier, allow_invalidating_signatures)?;
+    let (result, left_out) = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, &result)?;
 
     let orig_size = std::fs::metadata(file)?.len();
@@ -702,7 +739,7 @@ fn cmd_clean(
         format_size(new_size),
         reduction
     );
-    Ok(())
+    Ok(left_out)
 }
 
 // ---------------------------------------------------------------------------
@@ -774,9 +811,10 @@ fn resolve_options(args: &CompressArgs) -> Result<justpdf_core::writer::Compress
     Ok(options)
 }
 
-fn cmd_compress(args: &CompressArgs) -> Result<(), Box<dyn std::error::Error>> {
+fn cmd_compress(args: &CompressArgs) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
     if args.analyze {
-        return cmd_compress_analyze(&args.file);
+        cmd_compress_analyze(&args.file)?;
+        return Ok(Vec::new());
     }
 
     let options = resolve_options(args)?;
@@ -791,13 +829,13 @@ fn cmd_compress(args: &CompressArgs) -> Result<(), Box<dyn std::error::Error>> {
     // open_doc authenticates with --password and errors if it is missing/wrong.
     let doc = open_doc(&args.file, args.password.as_deref())?;
     let was_encrypted = doc.is_encrypted();
-    let data = if was_encrypted {
+    let (data, mut left_out) = if was_encrypted {
         build_rewrite(
             justpdf_core::writer::DocumentModifier::from_document(&doc)?,
             options.allow_invalidating_signatures,
         )?
     } else {
-        std::fs::read(&args.file)?
+        (std::fs::read(&args.file)?, Vec::new())
     };
 
     let (compressed, stats) =
@@ -824,7 +862,8 @@ fn cmd_compress(args: &CompressArgs) -> Result<(), Box<dyn std::error::Error>> {
     if was_encrypted {
         eprintln!("Warning: input was encrypted; output is unencrypted (encryption removed).");
     }
-    Ok(())
+    left_out.extend(stats.unreadable_objects);
+    Ok(left_out)
 }
 
 /// Print the non-zero fields of `CompressStats` to stderr, one per line.

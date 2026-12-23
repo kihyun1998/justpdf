@@ -34,6 +34,17 @@ pub struct DocumentModifier {
     redactions_applied: bool,
     replaced_content: HashSet<u32>,
     source_object_streams: HashSet<u32>,
+    unreadable_objects: Vec<UnreadableObject>,
+}
+
+/// An object of the source document that could not be read, which
+/// [`DocumentModifier::from_document`] left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableObject {
+    pub obj_num: u32,
+    pub gen_num: u16,
+    /// The message of the error that reading it returned.
+    pub error: String,
 }
 
 #[derive(Clone, Copy)]
@@ -71,8 +82,10 @@ enum Encryption {
 impl DocumentModifier {
     /// Create a modifier from an existing PdfDocument.
     /// Copies all objects from the document into the writer, except the
-    /// trailer's `/Encrypt` dictionary; each keeps its generation number, which
-    /// `build`, `build_with_xref_stream` and `incremental_save` write it at.
+    /// trailer's `/Encrypt` dictionary and those that cannot be read, which
+    /// [`unreadable_objects`](Self::unreadable_objects) lists; each keeps its
+    /// generation number, which `build`, `build_with_xref_stream` and
+    /// `incremental_save` write it at.
     /// Objects added later are generation 0. An encrypted document must be
     /// authenticated first (`JustPdfError::EncryptedDocument` otherwise).
     /// Whether the source's `/AcroForm /SigFlags` has AppendOnly set is read
@@ -89,7 +102,18 @@ impl DocumentModifier {
 
         // Copy all objects; new numbers start above every number the source uses
         let max_obj = doc.object_refs().map(|r| r.obj_num).max().unwrap_or(0);
-        writer.objects.extend(source_objects(doc));
+        let mut unreadable_objects = Vec::new();
+        for (iref, resolved) in source_objects(doc) {
+            match resolved {
+                Ok(obj) => writer.objects.push((iref.obj_num, obj)),
+                Err(e) => unreadable_objects.push(UnreadableObject {
+                    obj_num: iref.obj_num,
+                    gen_num: iref.gen_num,
+                    error: e.to_string(),
+                }),
+            }
+        }
+        unreadable_objects.sort_unstable_by_key(|object| object.obj_num);
         writer.generations = doc
             .object_refs()
             .filter(|r| r.gen_num != 0)
@@ -112,7 +136,17 @@ impl DocumentModifier {
             redactions_applied: false,
             replaced_content: HashSet::new(),
             source_object_streams,
+            unreadable_objects,
         })
+    }
+
+    /// The source's objects that could not be read, by object number. They are
+    /// not in the modifier, so a reference to one reads as null in what
+    /// `build`, `build_with_xref_stream` and `save` write;
+    /// `incremental_save` keeps their original bytes. Empty when every object
+    /// was read. The trailer's `/Encrypt` dictionary is never listed.
+    pub fn unreadable_objects(&self) -> &[UnreadableObject] {
+        &self.unreadable_objects
     }
 
     /// Register `program` on this document, subset to the glyphs drawn with
@@ -554,13 +588,18 @@ impl DocumentModifier {
     }
 }
 
-/// The objects `from_document` copies: every in-use object of `doc` that
-/// resolves, except the trailer's `/Encrypt` dictionary.
-fn source_objects(doc: &PdfDocument) -> impl Iterator<Item = (u32, PdfObject)> + '_ {
+/// Every in-use object of `doc` as it resolves, except the trailer's
+/// `/Encrypt` dictionary. `from_document` copies those that are `Ok`.
+fn source_objects(
+    doc: &PdfDocument,
+) -> impl Iterator<Item = (IndirectRef, Result<PdfObject>)> + '_ {
     let encrypt_obj_num = doc.trailer().get_ref(b"Encrypt").map(|r| r.obj_num);
     doc.object_refs()
         .filter(move |r| Some(r.obj_num) != encrypt_obj_num)
-        .filter_map(|r| doc.resolve(&r).ok().map(|obj| (r.obj_num, obj)))
+        .map(|r| {
+            let resolved = doc.resolve(&r);
+            (r, resolved)
+        })
 }
 
 /// The trailer's `/Encrypt` dictionary of `doc`, as written, when it can be
@@ -615,11 +654,11 @@ fn collect_references(obj: &PdfObject, refs: &mut Vec<u32>) {
 /// `modifier` must have been created from `doc`. An object is changed when its
 /// value differs from `doc`'s. A removed object is one `from_document` copied
 /// that the modifier no longer holds, other than an object stream that still
-/// holds an unchanged object; its entry is `0000000000 65535 f`. With
-/// nothing changed or removed, the original bytes are returned unchanged. The
-/// trailer carries the original trailer's keys ([`incremental_trailer`]). When
-/// `doc` is encrypted, the appended objects are encrypted with its file key, so
-/// `doc` must be authenticated.
+/// holds an unchanged object or one that could not be read; its entry is
+/// `0000000000 65535 f`. With nothing changed or removed, the original bytes
+/// are returned unchanged. The trailer carries the original trailer's keys
+/// ([`incremental_trailer`]). When `doc` is encrypted, the appended objects
+/// are encrypted with its file key, so `doc` must be authenticated.
 ///
 /// Returns `RedactionsApplied`, and writes nothing, when `apply_redactions`
 /// applied a Redact annotation on `modifier`: the original bytes this save
@@ -660,8 +699,14 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
         .map(|(num, obj)| (*num, obj))
         .collect();
     let mut unchanged: HashSet<u32> = HashSet::new();
+    let mut unreadable: Vec<u32> = Vec::new();
     let mut removed: Vec<u32> = Vec::new();
-    for (num, source_obj) in source_objects(doc) {
+    for (iref, resolved) in source_objects(doc) {
+        let num = iref.obj_num;
+        let Ok(source_obj) = resolved else {
+            unreadable.push(num);
+            continue;
+        };
         match current.get(&num) {
             None => removed.push(num),
             Some(obj)
@@ -679,6 +724,7 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
     }
     let live_object_streams: HashSet<u32> = unchanged
         .iter()
+        .chain(&unreadable)
         .filter_map(|num| match doc.xref.get(*num) {
             Some(crate::xref::XrefEntry::Compressed { obj_stream_num, .. }) => {
                 Some(*obj_stream_num)
@@ -1231,18 +1277,23 @@ mod tests {
         assert!(first_page_text(&reopened).contains("Page 1"));
     }
 
-    /// `data` with an update section whose xref lists object `obj_num` at bytes
-    /// that are not an object.
-    fn append_unresolvable_object(data: &[u8], obj_num: u32) -> Vec<u8> {
+    /// `data` with an update section whose xref lists object `obj_num` at
+    /// generation `gen_num` and at bytes that are not an object.
+    fn append_unresolvable_object(data: &[u8], obj_num: u32, gen_num: u16) -> Vec<u8> {
+        append_object_bytes(data, obj_num, gen_num, b"garbage")
+    }
+
+    fn append_object_bytes(data: &[u8], obj_num: u32, gen_num: u16, bytes: &[u8]) -> Vec<u8> {
         use std::io::Write;
         let doc = PdfDocument::from_bytes(data.to_vec()).unwrap();
         let mut buf = data.to_vec();
-        let garbage_offset = buf.len();
-        buf.extend_from_slice(b"garbage\n");
+        let object_offset = buf.len();
+        buf.extend_from_slice(bytes);
+        buf.push(b'\n');
         let xref_offset = buf.len();
         write!(
             buf,
-            "xref\n{obj_num} 1\n{garbage_offset:010} 00000 n \r\ntrailer\n"
+            "xref\n{obj_num} 1\n{object_offset:010} {gen_num:05} n \r\ntrailer\n"
         )
         .unwrap();
         let trailer = incremental_trailer(
@@ -1267,7 +1318,7 @@ mod tests {
             .max()
             .unwrap()
             + 1;
-        let original = append_unresolvable_object(&plain, broken_num);
+        let original = append_unresolvable_object(&plain, broken_num, 0);
         let doc = PdfDocument::from_bytes(original.clone()).unwrap();
         assert!(object_offset(&doc, broken_num).is_some());
         let mut modifier = DocumentModifier::from_document(&doc).unwrap();
@@ -1281,6 +1332,66 @@ mod tests {
             object_offset(&doc, broken_num)
         );
         assert!(first_page_text(&reopened).contains("Original"));
+    }
+
+    #[test]
+    fn test_from_document_lists_the_objects_it_could_not_read_by_number() {
+        let broken: Vec<(u32, u16)> = (0..8).map(|i| (100 + i, i as u16)).collect();
+        let original = broken.iter().fold(
+            create_test_pdf("Original", 1),
+            |data, &(num, generation)| append_unresolvable_object(&data, num, generation),
+        );
+        let doc = PdfDocument::from_bytes(original).unwrap();
+
+        let modifier = DocumentModifier::from_document(&doc).unwrap();
+
+        let listed: Vec<(u32, u16)> = modifier
+            .unreadable_objects()
+            .iter()
+            .map(|o| (o.obj_num, o.gen_num))
+            .collect();
+        assert_eq!(listed, broken);
+        for object in modifier.unreadable_objects() {
+            let iref = IndirectRef {
+                obj_num: object.obj_num,
+                gen_num: object.gen_num,
+            };
+            assert_eq!(object.error, doc.resolve(&iref).unwrap_err().to_string());
+            assert!(modifier.find_object_pub(object.obj_num).is_none());
+        }
+    }
+
+    #[test]
+    fn test_from_document_lists_short_printable_errors() {
+        let long = "k".repeat(10_000);
+        let bodies = [
+            format!("<< ({long}) 1 >>"),
+            format!("\u{1b}c\u{9b}31m{long}"),
+            format!("+-{}", "1".repeat(10_000)),
+            format!("+-.{}", "1".repeat(10_000)),
+        ];
+        let mut data = create_test_pdf("Original", 1);
+        for (num, body) in (100..).zip(&bodies) {
+            data = append_object_bytes(&data, num, 0, format!("{num} 0 obj\n{body}").as_bytes());
+        }
+        let doc = PdfDocument::from_bytes(data).unwrap();
+
+        let modifier = DocumentModifier::from_document(&doc).unwrap();
+
+        assert_eq!(modifier.unreadable_objects().len(), bodies.len());
+        for UnreadableObject { obj_num, error, .. } in modifier.unreadable_objects() {
+            assert!(error.len() < 200, "{obj_num}: {} bytes", error.len());
+            assert!(!error.contains(char::is_control), "{obj_num}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn test_from_document_lists_nothing_for_a_document_it_reads_whole() {
+        let plain = PdfDocument::from_bytes(create_test_pdf("Original", 1)).unwrap();
+        for doc in [plain, authenticated_aes128_source()] {
+            let modifier = DocumentModifier::from_document(&doc).unwrap();
+            assert_eq!(modifier.unreadable_objects(), []);
+        }
     }
 
     /// A two-page PDF whose eligible objects are packed into object streams,
@@ -1336,6 +1447,56 @@ mod tests {
         assert_all_objects_resolve(&reopened);
         assert_eq!(collect_pages(&reopened).unwrap().len(), 2);
         assert!(first_page_text(&reopened).contains("Packed"));
+    }
+
+    #[test]
+    fn test_incremental_save_keeps_the_object_stream_of_an_unreadable_object() {
+        let mut original = create_packed_pdf();
+        let healthy = PdfDocument::from_bytes(original.clone()).unwrap();
+        let packed: Vec<(IndirectRef, u32)> = healthy
+            .object_refs()
+            .filter_map(|r| match healthy.xref.get(r.obj_num) {
+                Some(crate::xref::XrefEntry::Compressed { obj_stream_num, .. }) => {
+                    let container = *obj_stream_num;
+                    Some((r, container))
+                }
+                _ => None,
+            })
+            .collect();
+        for container in packed.iter().map(|(_, c)| *c).collect::<HashSet<_>>() {
+            let iref = IndirectRef {
+                obj_num: container,
+                gen_num: 0,
+            };
+            let PdfObject::Stream { data, .. } = healthy.resolve(&iref).unwrap() else {
+                panic!("object {container} is not a stream");
+            };
+            let at = original
+                .windows(data.len())
+                .position(|w| w == data)
+                .unwrap();
+            original[at..at + data.len()].fill(0xff);
+        }
+        let doc = PdfDocument::from_bytes(original).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        assert!(!packed.is_empty());
+        assert_eq!(modifier.unreadable_objects().len(), packed.len());
+        modifier.set_info(b"Title", "Updated Title");
+        modifier.garbage_collect();
+
+        let result = incremental_save(&doc, modifier).unwrap();
+        let reopened = PdfDocument::from_bytes(result).unwrap();
+
+        for (iref, container) in packed {
+            assert_eq!(
+                object_offset(&reopened, container),
+                object_offset(&doc, container)
+            );
+            assert_eq!(
+                reopened.resolve(&iref).unwrap_err().to_string(),
+                doc.resolve(&iref).unwrap_err().to_string()
+            );
+        }
     }
 
     #[test]

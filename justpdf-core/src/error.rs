@@ -179,12 +179,12 @@ impl JustPdfError {
     }
 }
 
-/// Pretty-print a byte slice as a short preview (for error messages).
-#[allow(dead_code)]
-pub(crate) fn preview_bytes(data: &[u8], max_len: usize) -> String {
-    let len = data.len().min(max_len);
-    let s: String = data[..len]
+const PREVIEW_LEN: usize = 40;
+
+pub(crate) fn preview_bytes(data: &[u8]) -> String {
+    let shown: String = data
         .iter()
+        .take(PREVIEW_LEN)
         .map(|&b| {
             if b.is_ascii_graphic() || b == b' ' {
                 b as char
@@ -193,9 +193,9 @@ pub(crate) fn preview_bytes(data: &[u8], max_len: usize) -> String {
             }
         })
         .collect();
-    if data.len() > max_len {
-        format!("{s}...")
+    if data.len() > PREVIEW_LEN {
+        format!("{shown}...")
     } else {
-        s
+        shown
     }
 }

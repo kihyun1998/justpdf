@@ -9,7 +9,7 @@ mod run_length;
 
 use std::borrow::Cow;
 
-use crate::error::{JustPdfError, Result};
+use crate::error::{JustPdfError, Result, preview_bytes};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 
 /// Tolerant variant of [`decode_stream`] that attempts to recover partial data
@@ -305,7 +305,7 @@ fn decode_single(
             Ok(data.to_vec())
         }
         _ => Err(JustPdfError::StreamDecode {
-            filter: String::from_utf8_lossy(filter).into_owned(),
+            filter: preview_bytes(filter),
             detail: "unsupported filter".into(),
         }),
     }
@@ -409,6 +409,16 @@ mod tests {
         );
         let result = decode_stream(b"data", &dict);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unsupported_filter_error_is_short_and_printable() {
+        let mut dict = PdfDict::new();
+        let name = [b"\x1bc".as_slice(), &[b'F'; 10_000]].concat();
+        dict.insert(b"Filter".to_vec(), PdfObject::Name(name));
+        let error = decode_stream(b"data", &dict).unwrap_err().to_string();
+        assert!(error.len() < 200, "{} bytes", error.len());
+        assert!(!error.contains(char::is_control), "{error:?}");
     }
 
     #[test]

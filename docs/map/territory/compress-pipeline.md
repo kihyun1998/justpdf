@@ -38,6 +38,7 @@
 
 ## Cross-cutting invariants
 - [Append-only signatures](../invariant/append-only-signatures.md) — compression is a full rewrite.
+- [Unreadable source objects](../invariant/unreadable-source-objects.md) — `CompressStats::unreadable_objects` is the modifier's list, taken before the first stage.
 
 The page-enumeration fact every content-reading stage shares is stated in the [Compress](compress.md#why-they-sit-together) aggregate.
 
@@ -50,7 +51,6 @@ The page-enumeration fact every content-reading stage shares is stated in the [C
 
 ## Known holes / open
 - Core refuses encrypted input. The CLI's `--password` path authenticates, re-serializes through `DocumentModifier::from_document(…).build()` and passes those bytes to `compress_pdf`, so the reported original size is the decrypted, re-serialized size, not the file's (inferred, `cmd_compress`).
-- An object `DocumentModifier::from_document` cannot resolve is dropped without an error, so compress can write a file missing it and report success. Tracked: #97.
 - The output can be larger than the input, and the surfaces show it as a negative reduction (measured above). Open question for the maintainer: should `compress_pdf` return the input when it does not shrink?
 - just-pdf-web's sanity check compares `analyze()` image counts before and after compression (`compareSanity`, `src/features/compress/lib/sanity.ts`, d4410b8, 2026-10-06). Since dedup and GC lower `analyze_pdf`'s count on a correct output (measured above), that check reports a false failure on files with duplicate image streams. Open question for the maintainer: should `analyze_pdf` count drawn images, or should the web compare something else?
 - Unit tests live in `compress.rs`; outside it, core calls `compress_pdf` in `tests/image_decode.rs`, `tests/signed_rewrite.rs`, `tests/compress_image_dict.rs` and `tests/compress_strip.rs`, and the render crate in `tests/render_image_colour.rs` and `tests/render_compress.rs`. 128 tests under `writer::compress`, `font::subset` and `writer::clean` pass at 88b2a08 (measured, `cargo test -p justpdf-core --lib`, 2026-10-30).

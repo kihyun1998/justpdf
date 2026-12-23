@@ -13,7 +13,7 @@ pub use compress::{AnalyzeResult, CompressOptions, CompressStats, analyze_pdf, c
 pub use document::{DocumentBuilder, embed_jpeg, embed_png, embed_rgb};
 pub use encode::{encode_flate, make_stream};
 pub use linearize::linearize as linearize_pdf;
-pub use modify::{DocumentModifier, incremental_save, merge_documents};
+pub use modify::{DocumentModifier, UnreadableObject, incremental_save, merge_documents};
 pub use object_stream::pack_object_streams;
 pub use page::PageBuilder;
 pub use serialize::{serialize_pdf, serialize_pdf_encrypted};

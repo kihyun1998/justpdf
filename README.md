@@ -73,6 +73,8 @@ justpdf compress input.pdf --analyze
 justpdf convert document.epub -o output.pdf
 ```
 
+The exit code is 0 for success, 1 for an error, 2 for invalid arguments and 3 when the output was written without objects of the input that could not be read.
+
 Prebuilt binaries for Linux, macOS and Windows are attached to each [GitHub release](https://github.com/kihyun1998/justpdf/releases).
 
 ## Crate structure

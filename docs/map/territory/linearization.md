@@ -30,6 +30,7 @@ Rules read from the code (*inferred* unless marked).
 - [Xref entry format](../invariant/xref-entry-format.md) — the main xref in `write_linearized_inner`.
 - [Source generation](../invariant/source-generation.md) — source objects keep their xref generation in the header and main xref entry.
 - [Append-only signatures](../invariant/append-only-signatures.md) — one of the full-rewrite sites.
+- [Unreadable source objects](../invariant/unreadable-source-objects.md) — `linearize` does not follow it.
 
 ## Blast radius
 - [File serialization](file-serialization.md) — the write side writes its own xref table and trailer instead of calling the serializer; a change to the entry format or trailer keys there must be repeated here.

@@ -16,7 +16,7 @@ use crate::object::{PdfDict, PdfObject};
 use crate::parser::PdfDocument;
 use crate::writer::clean::merge_duplicates;
 use crate::writer::encode::{encode_flate, encode_flate_best};
-use crate::writer::modify::DocumentModifier;
+use crate::writer::modify::{DocumentModifier, UnreadableObject};
 use strip::strip_non_essential;
 
 /// Compression options.
@@ -167,6 +167,9 @@ pub struct CompressStats {
     /// `"associated files"`, joined by `", "`. `None` when neither held
     /// anything back.
     pub conformance_preserved: Option<String>,
+    /// The document's objects that could not be read and are not in the
+    /// output, by object number.
+    pub unreadable_objects: Vec<UnreadableObject>,
 }
 
 /// PDF analysis result (pre-compression preview).
@@ -231,6 +234,7 @@ pub fn compress_pdf(data: &[u8], options: &CompressOptions) -> Result<(Vec<u8>, 
     }
     let mut stats = CompressStats {
         original_size,
+        unreadable_objects: modifier.unreadable_objects().to_vec(),
         ..Default::default()
     };
 
@@ -1941,6 +1945,27 @@ mod tests {
         }
 
         doc.build().unwrap()
+    }
+
+    #[test]
+    fn test_compress_reports_the_objects_it_could_not_read() {
+        let doc = PdfDocument::from_bytes(create_text_pdf(1)).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        let probe = modifier.add_object(PdfObject::String(b"probe".to_vec()));
+        let healthy = modifier.build().unwrap();
+        let mut broken = healthy.clone();
+        let header = format!("\n{} 0 obj", probe.obj_num);
+        let at = broken
+            .windows(header.len())
+            .position(|w| w == header.as_bytes())
+            .unwrap();
+        broken[at + 1..at + header.len()].fill(b'x');
+
+        for (pdf, listed) in [(&healthy, vec![]), (&broken, vec![probe.obj_num])] {
+            let (_, stats) = compress_pdf(pdf, &CompressOptions::preset_low()).unwrap();
+            let numbers: Vec<u32> = stats.unreadable_objects.iter().map(|o| o.obj_num).collect();
+            assert_eq!(numbers, listed);
+        }
     }
 
     /// Create a minimal JPEG image (red square).

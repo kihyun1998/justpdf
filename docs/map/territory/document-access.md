@@ -44,7 +44,7 @@ Rules read from the code (*inferred* unless marked).
 - [Object streams](object-streams.md) — the container path skips `defines` and decrypts at generation 0; a change to either hook must keep the two sides in step.
 - [Object decryption](object-decryption.md), [Password authentication](password-authentication.md) — the encryption hooks above. Moving a hook means checking both notes, or strings are decrypted twice or not at all.
 - [Repair](repair.md) — builds a document with `from_raw_parts`, which skips encryption detection. A field added to `PdfDocument` must be initialised there too.
-- [Document modifier](document-modifier.md) — copies every object through `resolve` after checking `is_encrypted` / `is_authenticated`. What `resolve` returns for an undefined or failing object is what the modifier writes or drops (#97).
+- [Document modifier](document-modifier.md) — copies every object through `resolve` after checking `is_encrypted` / `is_authenticated`. What `resolve` returns for an undefined or failing object is what the modifier writes, or leaves out and lists (#97).
 - [Compress pipeline](compress-pipeline.md), [CLI](cli.md) — refuse or prompt on encrypted documents through `is_encrypted`, which is false for a repaired document.
 - [Facade](facade.md), [Language bindings](language-bindings.md) — a signature change to `open`, `from_bytes`, `open_mmap` or `authenticate` reaches them.
 
