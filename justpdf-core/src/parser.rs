@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::crypto;
 use crate::crypto::SecurityState;
-use crate::error::{JustPdfError, Result};
+use crate::error::{JustPdfError, Result, preview_bytes};
 use crate::object::{self, IndirectRef, PdfDict, PdfObject};
 use crate::stream;
 use crate::tokenizer::Tokenizer;
@@ -190,10 +190,7 @@ fn check_security_handler(encrypt_dict: &PdfDict) -> Result<()> {
     let filter = encrypt_dict.get_name(b"Filter").unwrap_or(b"Standard");
     if filter != b"Standard" {
         return Err(JustPdfError::UnsupportedEncryption {
-            detail: format!(
-                "unsupported security handler: {}",
-                String::from_utf8_lossy(filter)
-            ),
+            detail: format!("unsupported security handler: {}", preview_bytes(filter)),
         });
     }
     Ok(())
@@ -975,6 +972,15 @@ mod tests {
                 result.err()
             );
         }
+        let named = format!(
+            "<< /Filter /X#1b#5b31m{} /V 2 /R 3 /O <{zeros}> /U <{zeros}> /P -4 >>",
+            "A".repeat(10_000)
+        );
+        let error = PdfDocument::from_bytes(build_encrypted_pdf(&named, false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.len() < 200, "{} bytes", error.len());
+        assert!(!error.contains(char::is_control), "{error:?}");
         // A /V that asks for a longer key than its /R's MD5-based derivation
         // can give opens without a panic.
         let v5_r3 = format!("<< /Filter /Standard /V 5 /R 3 /O <{zeros}> /U <{zeros}> /P -4 >>");
