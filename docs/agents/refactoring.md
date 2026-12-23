@@ -20,3 +20,5 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - The integer branch of `fmt_f` in `svg_device.rs` stays: without it integers format about five times slower (#486).
 - The `/Names` step of `strip_non_essential` (`writer/compress/strip.rs`) is not merged with `prune_object`: a malformed file whose `/Names` is a stream would keep its JavaScript tree (#58).
 - A duplicate or detour older than the change is not tidied on the back of it, since that edits files outside its scope: `stream` in `tests/common/type0.rs`, and the clones in `rewrite_references_in_dict` of `writer/clean.rs` (#58).
+- The Standard 14 width table is looked up per character (`FontEntry::advance`) and copied per measured text (`form/appearance.rs`): 6-24 ns and 59 ns do not pay for more state (#292).
+- The copies `standard14.rs` and `recovery.rs` share (`strip_subset_prefix`, the 14 names) are not merged on the back of another change: a fix stays apart from a tidy-up (#292).
