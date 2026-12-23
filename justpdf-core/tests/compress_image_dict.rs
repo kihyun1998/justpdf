@@ -207,6 +207,53 @@ fn a_referenced_decode_is_applied_before_it_is_removed() {
 }
 
 #[test]
+fn an_image_whose_filters_are_references_is_decoded_before_it_is_reencoded() {
+    let first_row = [[255, 0, 0].repeat(32), [0, 0, 255].repeat(32)].concat();
+    let row_like_the_one_above = [vec![2], vec![0; 64 * 3]].concat();
+    let rows = [vec![2], first_row, row_like_the_one_above.repeat(63)].concat();
+    let entries = "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceRGB \
+         /BitsPerComponent 8 /Filter [9 0 R 10 0 R] /DecodeParms 8 0 R";
+    let others = [
+        (8, "[null 11 0 R]"),
+        (9, "/ASCIIHexDecode"),
+        (10, "/FlateDecode"),
+        (11, "<< /Predictor 12 /Colors 3 /Columns 64 >>"),
+    ];
+    let data = hex_of_stored_flate(&rows);
+    for (stage, _) in STAGES {
+        let (_, (after, jpeg), stats) = run(stage, entries, &data, &others);
+        assert_reencoded(stage, &stats);
+        assert_eq!(after.get(b"DecodeParms"), None, "{stage:?}");
+        let pixels = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        let expected = match stage {
+            Stage::Recompress => [[255, 0, 0], [0, 0, 255]],
+            Stage::Grayscale => [[76; 3], [29; 3]],
+        };
+        for y in [4, 60] {
+            for (x, want) in [(8, expected[0]), (56, expected[1])] {
+                let got = pixels[(x, y)].0;
+                assert!(
+                    got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) < 8),
+                    "{stage:?} ({x}, {y}): {got:?}, expected {want:?}"
+                );
+            }
+        }
+    }
+}
+
+fn hex_of_stored_flate(bytes: &[u8]) -> String {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    encoder.write_all(bytes).unwrap();
+    let stored = encoder.finish().unwrap();
+    stored
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .chain([">".into()])
+        .collect()
+}
+
+#[test]
 fn an_image_whose_data_is_in_an_external_file_is_left_alone() {
     assert_left_alone(
         &format!("{RGB_IMAGE} /F (samples.bin) /FFilter /DCTDecode"),

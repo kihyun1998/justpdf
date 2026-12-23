@@ -10,7 +10,7 @@ mod run_length;
 use std::borrow::Cow;
 
 use crate::error::{JustPdfError, Result};
-use crate::object::{PdfDict, PdfObject};
+use crate::object::{IndirectRef, PdfDict, PdfObject};
 
 /// Tolerant variant of [`decode_stream`] that attempts to recover partial data
 /// from broken or truncated streams instead of returning an error.
@@ -98,6 +98,11 @@ fn decode_single_tolerant(
 /// limit from its size instead. A filter stops as soon as its output would
 /// pass the limit, and the call fails with
 /// [`JustPdfError::DecodeLimitExceeded`].
+///
+/// Only direct `/Filter` and `/DecodeParms` values are read: with no
+/// document to resolve it, a reference counts as a missing value.
+/// [`PdfDocument::decode_stream`](crate::PdfDocument::decode_stream)
+/// resolves them.
 pub fn decode_stream(data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
     decode_chain(
         data,
@@ -303,6 +308,53 @@ fn decode_single(
             filter: String::from_utf8_lossy(filter).into_owned(),
             detail: "unsupported filter".into(),
         }),
+    }
+}
+
+const MAX_FILTER_REFERENCES: usize = 8;
+
+pub(crate) fn with_direct_filters(
+    dict: &PdfDict,
+    mut load: impl FnMut(&IndirectRef) -> Result<PdfObject>,
+) -> Result<Cow<'_, PdfDict>> {
+    let mut out = Cow::Borrowed(dict);
+    for key in [&b"Filter"[..], b"DecodeParms"] {
+        let Some(entry) = dict.get(key).filter(|entry| holds_reference(entry)) else {
+            continue;
+        };
+        let mut value = match entry {
+            PdfObject::Reference(r) => load(r)?,
+            direct => direct.clone(),
+        };
+        if let PdfObject::Array(items) = &mut value {
+            let mut followed = 0;
+            for item in items {
+                let PdfObject::Reference(r) = &*item else {
+                    continue;
+                };
+                if followed == MAX_FILTER_REFERENCES {
+                    return Err(JustPdfError::LimitExceeded {
+                        obj_num: r.obj_num,
+                        gen_num: r.gen_num,
+                    });
+                }
+                followed += 1;
+                *item = match load(r)? {
+                    value @ (PdfObject::Name(_) | PdfObject::Dict(_)) => value,
+                    _ => PdfObject::Null,
+                };
+            }
+        }
+        out.to_mut().insert(key.to_vec(), value);
+    }
+    Ok(out)
+}
+
+fn holds_reference(entry: &PdfObject) -> bool {
+    match entry {
+        PdfObject::Reference(_) => true,
+        PdfObject::Array(items) => items.iter().any(|o| matches!(o, PdfObject::Reference(_))),
+        _ => false,
     }
 }
 

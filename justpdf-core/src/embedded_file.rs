@@ -10,7 +10,6 @@ use md5::{Digest, Md5};
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::parser::PdfDocument;
-use crate::stream;
 use crate::tree_walk::VisitBudget;
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
@@ -284,7 +283,7 @@ pub fn extract_file(doc: &PdfDocument, file_spec: &FileSpec) -> Result<Vec<u8>> 
         }
     };
 
-    let decoded = stream::decode_stream(raw_data, dict)?;
+    let decoded = doc.decode_stream(dict, raw_data)?;
 
     // Verify checksum if present
     if let Some(expected) = &file_spec.checksum {

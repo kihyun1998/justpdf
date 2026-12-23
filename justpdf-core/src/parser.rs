@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::path::Path;
@@ -202,6 +203,15 @@ fn check_security_handler(encrypt_dict: &PdfDict) -> Result<()> {
 thread_local! {
     /// Number of times [`parse_obj_stream_offsets`] ran on this thread.
     static OBJ_STREAM_OFFSET_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+const MAX_VISITED_FOR_FILTERS: usize = 32;
+
+fn missing_unless_over_limit(loaded: Result<PdfObject>) -> Result<PdfObject> {
+    match loaded {
+        Err(e @ JustPdfError::LimitExceeded { .. }) => Err(e),
+        loaded => Ok(loaded.unwrap_or(PdfObject::Null)),
+    }
 }
 
 /// Number of indices within an object stream that an xref entry can address
@@ -652,7 +662,9 @@ impl PdfDocument {
                     })?;
                 let n = dict.get_i64(b"N").unwrap_or(0).max(0) as u64;
 
-                let decoded = stream::decode_stream(raw_data, dict)?;
+                let dict =
+                    stream::with_direct_filters(dict, |r| self.load_filter_object(r, visited))?;
+                let decoded = stream::decode_stream(raw_data, &dict)?;
                 let offsets = parse_obj_stream_offsets(&decoded, first, n);
                 self.decoded_obj_streams
                     .write()
@@ -685,6 +697,27 @@ impl PdfDocument {
 
         let mut tokenizer = Tokenizer::new_at(&obj_stm.decoded, abs_offset);
         object::parse_object(&mut tokenizer)
+    }
+
+    fn load_filter_object(
+        &self,
+        iref: &IndirectRef,
+        visited: &mut HashSet<IndirectRef>,
+    ) -> Result<PdfObject> {
+        if !self.defines(iref) {
+            return Ok(PdfObject::Null);
+        }
+        if visited.len() >= MAX_VISITED_FOR_FILTERS {
+            return Err(JustPdfError::LimitExceeded {
+                obj_num: iref.obj_num,
+                gen_num: iref.gen_num,
+            });
+        }
+        let loaded = self.load_object_raw(iref, visited);
+        if loaded.is_ok() {
+            visited.remove(iref);
+        }
+        missing_unless_over_limit(loaded)
     }
 
     /// Iterate over all in-use object references.
@@ -753,7 +786,7 @@ impl PdfDocument {
     ) -> Result<crate::font::FontProgramData> {
         match self.resolve(stream_ref)? {
             PdfObject::Stream { dict, data } => Ok(crate::font::FontProgramData::new(
-                stream::decode_stream(&data, &dict)?,
+                self.decode_stream(&dict, &data)?,
             )),
             _ => Err(JustPdfError::InvalidObject {
                 offset: 0,
@@ -772,9 +805,17 @@ impl PdfDocument {
         self.font_program_decodes.load(Ordering::Relaxed)
     }
 
-    /// Decode a stream object's data.
+    /// Decode a stream object's data. `/Filter` and `/DecodeParms`, and the
+    /// elements of either's array, may be references; one that does not
+    /// resolve to a value of the right type counts as missing. More than 8
+    /// references in one array, or one read through too many object streams
+    /// nested by their own filters, is [`JustPdfError::LimitExceeded`].
     pub fn decode_stream(&self, dict: &PdfDict, raw_data: &[u8]) -> Result<Vec<u8>> {
-        stream::decode_stream(raw_data, dict)
+        stream::decode_stream(raw_data, &*self.with_direct_filters(dict)?)
+    }
+
+    pub(crate) fn with_direct_filters<'a>(&self, dict: &'a PdfDict) -> Result<Cow<'a, PdfDict>> {
+        stream::with_direct_filters(dict, |r| missing_unless_over_limit(self.resolve(r)))
     }
 
     /// Get the raw file data.

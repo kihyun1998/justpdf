@@ -2,10 +2,13 @@
 
 #[path = "common/ccitt.rs"]
 mod ccitt;
+#[path = "common/encode.rs"]
+mod encode;
 #[path = "common/timeout.rs"]
 mod timeout;
 
 use ccitt::TWO_G3_LINES;
+use encode::{flate, red_8x8_jpeg, stream_obj};
 use timeout::within_10s;
 
 use std::io::Write;
@@ -39,14 +42,6 @@ fn pdf_file(objs: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// A stream object with `dict_entries` and `data`.
-fn stream_obj(dict_entries: &str, data: &[u8]) -> Vec<u8> {
-    let mut o = format!("<< {dict_entries} /Length {} >>\nstream\n", data.len()).into_bytes();
-    o.extend_from_slice(data);
-    o.extend_from_slice(b"\nendstream");
-    o
-}
-
 /// A one-page document whose object 4 is `globals_obj` (when given).
 fn doc_with(globals_obj: Option<&[u8]>) -> PdfDocument {
     let mut objs: Vec<Vec<u8>> = vec![
@@ -74,26 +69,10 @@ fn image_dict(w: i64, h: i64, cs: &[u8], filter: PdfObject) -> PdfDict {
     d
 }
 
-fn flate(data: &[u8]) -> Vec<u8> {
-    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(data).unwrap();
-    e.finish().unwrap()
-}
-
-/// An 8×8 red JPEG.
-fn red_jpeg() -> Vec<u8> {
-    let rgb: Vec<u8> = (0..64).flat_map(|_| [255u8, 0, 0]).collect();
-    let mut buf = std::io::Cursor::new(Vec::new());
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90)
-        .encode(&rgb, 8, 8, image::ExtendedColorType::Rgb8)
-        .unwrap();
-    buf.into_inner()
-}
-
 #[test]
 fn a_flate_wrapped_jpeg_decodes_like_the_bare_jpeg() {
     let doc = doc_with(None);
-    let jpeg = red_jpeg();
+    let jpeg = red_8x8_jpeg();
     let bare = decode_image(
         &jpeg,
         &image_dict(8, 8, b"DeviceRGB", name(b"DCTDecode")),
@@ -233,6 +212,31 @@ fn a_flate_compressed_globals_stream_is_read() {
 }
 
 #[test]
+fn jbig2_globals_are_read_through_referenced_parms_and_a_referenced_filter() {
+    let (width, height) = PAST_THE_LIMIT;
+    let doc = PdfDocument::from_bytes(pdf_file(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        b"/FlateDecode".to_vec(),
+        stream_obj("/Filter 3 0 R", &flate(&jbig2_page_info(width, height))),
+        b"<< /JBIG2Globals 4 0 R >>".to_vec(),
+    ]))
+    .unwrap();
+    let mut dict = jbig2_dict(None);
+    let parms = IndirectRef {
+        obj_num: 5,
+        gen_num: 0,
+    };
+    dict.insert(b"DecodeParms".to_vec(), PdfObject::Reference(parms));
+    match decode_image(&blank_jbig2_page(), &dict, &doc) {
+        Err(JustPdfError::StreamDecode { detail, .. }) => {
+            assert!(detail.contains("allocation limit exceeded"), "{detail}");
+        }
+        other => panic!("the globals' oversized page was not read: {other:?}"),
+    }
+}
+
+#[test]
 fn jbig2_globals_are_read_from_the_codec_filters_parms() {
     let doc = doc_with(None);
     let mut d = jbig2_dict(Some(9));
@@ -304,7 +308,7 @@ fn compression_recompresses_a_flate_wrapped_jpeg() {
 #[test]
 fn the_jpeg_bytes_of_a_flate_wrapped_jpeg_are_the_jpeg() {
     use justpdf_core::image::extract_jpeg_bytes;
-    let jpeg = red_jpeg();
+    let jpeg = red_8x8_jpeg();
     let chain = PdfObject::Array(vec![name(b"FlateDecode"), name(b"DCTDecode")]);
     let dict = image_dict(8, 8, b"DeviceRGB", chain);
     assert_eq!(extract_jpeg_bytes(&flate(&jpeg), &dict).unwrap(), jpeg);
@@ -351,7 +355,7 @@ fn an_image_of_no_or_overflowing_size_is_refused() {
 #[test]
 fn a_jpeg_takes_its_size_from_the_codec_not_a_bad_dictionary_size() {
     let dict = image_dict(0, 0, b"DeviceRGB", name(b"DCTDecode"));
-    let decoded = decode_within_10s(&red_jpeg(), dict).unwrap();
+    let decoded = decode_within_10s(&red_8x8_jpeg(), dict).unwrap();
     assert_eq!((decoded.width, decoded.height), (8, 8));
 }
 
@@ -372,7 +376,7 @@ fn rgba_len_is_the_rgba_byte_length_up_to_i32_max() {
 #[test]
 fn a_jpeg_whose_header_is_too_large_is_refused_before_decoding() {
     // The 8×8 red JPEG with its SOF0 header claiming 30000 × 30000.
-    let mut jpeg = red_jpeg();
+    let mut jpeg = red_8x8_jpeg();
     let sof = jpeg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
     jpeg[sof + 5..sof + 9].copy_from_slice(&[0x75, 0x30, 0x75, 0x30]);
     let dict = image_dict(8, 8, b"DeviceRGB", name(b"DCTDecode"));

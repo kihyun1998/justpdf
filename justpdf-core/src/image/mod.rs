@@ -357,7 +357,8 @@ fn jpx_samples(image: &justjp2::Image) -> Result<Vec<u8>> {
 }
 
 /// Decode an image XObject's raw stream data: every filter of `/Filter`
-/// in order, the image codec last; `doc` resolves `/JBIG2Globals`. An image
+/// in order, the image codec last; `doc` resolves `/JBIG2Globals`, and
+/// `/Filter` and `/DecodeParms` as [`PdfDocument::decode_stream`] does. An image
 /// whose size `rgba_len` refuses is `StreamDecode`: the dictionary's size,
 /// checked before decoding, or for DCT the JPEG header's and for JPX and
 /// JBIG2 the codec's. So is an image other than JPX whose
@@ -373,6 +374,7 @@ fn jpx_samples(image: &justjp2::Image) -> Result<Vec<u8>> {
 /// `stream::decode_stream` instead. Past the limit the call fails with
 /// `DecodeLimitExceeded`.
 pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Result<DecodedImage> {
+    let dict = &*doc.with_direct_filters(dict)?;
     let info = image_info(dict).ok_or_else(|| JustPdfError::StreamDecode {
         filter: "image".into(),
         detail: "missing Width or Height in image dict".into(),
@@ -613,7 +615,7 @@ fn jbig2_globals(dict: &PdfDict, doc: &PdfDocument) -> Result<Option<Vec<u8>>> {
         return Err(unreadable("/JBIG2Globals is not a stream reference".into()));
     };
     match doc.resolve(r) {
-        Ok(PdfObject::Stream { dict, data }) => Ok(Some(stream::decode_stream(&data, &dict)?)),
+        Ok(PdfObject::Stream { dict, data }) => Ok(Some(doc.decode_stream(&dict, &data)?)),
         Ok(_) => Err(unreadable(format!(
             "/JBIG2Globals {} {} R is not a stream",
             r.obj_num, r.gen_num

@@ -30,7 +30,7 @@ Decodes each image XObject, works out a target size from the largest size it is 
 ## Code
 - `justpdf-core/src/writer/compress.rs` — `recompress_images`, `should_skip_image`, `can_become_jpeg`, `jpeg_image`, `compute_target_dimensions_with_ctm`, `compute_target_dimensions`, `collect_image_display_sizes`, `multiply_matrix`, `extract_xobject_map`, `to_rgb_pixels`, `encode_jpeg_rgb`, `test_compress_medium_with_image`, `test_compress_high_downscale`, `test_compress_skip_small_image`, `test_safety_no_replace_if_larger`, `test_ctm_dpi_calculation`, `test_ctm_full_page_image`, `test_ctm_within_budget`, `test_ctm_fallback_no_display_size`, `test_multiply_matrix`
 - `justpdf-core/tests/image_decode.rs` — `compression_recompresses_a_flate_wrapped_jpeg`
-- `justpdf-core/tests/compress_image_dict.rs` — both stages: the keys kept, replaced and removed, and the images left alone
+- `justpdf-core/tests/compress_image_dict.rs` — both stages: the keys kept, replaced and removed, the images left alone, and an image whose filters are references (#443)
 - `justpdf-render/tests/render_image_colour.rs` — `compressing_a_sixteen_bit_image_does_not_panic`, `a_compressed_indexed_image_keeps_its_colours`, `compression_applies_decode_exactly_once`
 
 ## Reference behaviour

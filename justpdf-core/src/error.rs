@@ -28,7 +28,7 @@ pub enum JustPdfError {
     #[error("circular reference detected at object {obj_num} {gen_num}")]
     CircularReference { obj_num: u32, gen_num: u16 },
 
-    #[error("tree walk visit limit exceeded at object {obj_num} {gen_num}")]
+    #[error("visit limit exceeded at object {obj_num} {gen_num}")]
     LimitExceeded { obj_num: u32, gen_num: u16 },
 
     #[error("page index {index} out of range (document has {count} pages)")]

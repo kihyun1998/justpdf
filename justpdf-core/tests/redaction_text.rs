@@ -122,6 +122,39 @@ fn only_the_glyphs_in_the_area_go_and_the_rest_keep_their_positions() {
     );
 }
 
+fn redacted_with_filter(filter: &str) -> justpdf_core::Result<Vec<u8>> {
+    let hex: String = b"BT /F1 10 Tf 20 100 Td (SECRET end) Tj ET"
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .chain([">".into()])
+        .collect();
+    let mut all = objects("", [15.0, 95.0, 49.0, 105.0]);
+    all[0].1 = stream(&format!("/Filter {filter}"), &hex);
+    all.push((15, "/ASCIIHexDecode".into()));
+    all.push((16, "/Crypt".into()));
+    let page = format!("/Contents 4 0 R /Annots [6 0 R] /Resources << {FONTS} >>");
+    let doc = PdfDocument::from_bytes(document("", 20, &[page], &all)).unwrap();
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    apply_redactions(&mut modifier, &doc, 0)?;
+    modifier.build()
+}
+
+#[test]
+fn text_in_a_content_stream_whose_filter_is_a_reference_is_erased() {
+    for filter in ["15 0 R", "[15 0 R]"] {
+        let output = redacted_with_filter(filter).unwrap();
+        assert_not_in_file(&output, b"SECRET");
+        assert_not_in_file(&output, b"534543524554");
+        assert_shown(&output, &[run(" end", (50.0, 100.0), (5.0, 0.0))]);
+    }
+}
+
+#[test]
+fn redaction_fails_on_a_content_stream_with_more_filter_references_than_are_followed() {
+    let filter = format!("[{}15 0 R]", "16 0 R ".repeat(8));
+    assert!(redacted_with_filter(&filter).is_err());
+}
+
 #[test]
 fn text_moved_by_a_rotated_cm_and_a_scaled_tm_is_erased_where_it_is_drawn() {
     let output = redacted(
