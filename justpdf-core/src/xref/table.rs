@@ -15,7 +15,7 @@ pub enum XrefEntry {
     /// Compressed object inside an object stream (PDF 1.5+).
     Compressed {
         obj_stream_num: u32,
-        index_within: u16,
+        index_within: u32,
     },
 }
 

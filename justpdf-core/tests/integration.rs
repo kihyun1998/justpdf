@@ -1,5 +1,7 @@
 #[path = "common/bytes.rs"]
 mod bytes;
+#[path = "common/packed.rs"]
+mod packed;
 #[path = "common/page.rs"]
 mod page;
 
@@ -2399,4 +2401,64 @@ fn test_an_object_at_generation_one_resolves_only_at_generation_one() {
         .unwrap(),
         PdfObject::Null
     );
+}
+
+fn with_the_catalog_at_index(index: u32) -> Vec<u8> {
+    let pairs = "9 0 ".repeat(index as usize) + "1 2 ";
+    let data = format!("{pairs}0 << /Type /Catalog /Pages 2 0 R >>");
+    let objstm = format!(
+        "<< /Type /ObjStm /N {} /First {} /Length {} >>\nstream\n{data}\nendstream",
+        index + 1,
+        pairs.len(),
+        data.len()
+    );
+    let pages = "<< /Type /Pages /Kids [] /Count 0 >>";
+    packed::file(&[(2, pages.into()), (3, objstm.into())], &[(1, 3, index)])
+}
+
+#[test]
+fn test_a_catalog_past_index_65535_of_an_object_stream_resolves() {
+    for index in [65_535, 65_536] {
+        let doc = PdfDocument::from_bytes(with_the_catalog_at_index(index)).unwrap();
+        let catalog = doc.resolve(doc.catalog_ref().unwrap()).unwrap();
+        assert_eq!(
+            catalog.as_dict().and_then(|d| d.get_name(b"Type")),
+            Some(b"Catalog".as_slice()),
+            "index {index}: {catalog:?}"
+        );
+    }
+}
+
+#[test]
+fn test_more_than_65536_objects_written_in_one_object_stream_read_back() {
+    let catalog = IndirectRef {
+        obj_num: 1,
+        gen_num: 0,
+    };
+    let first_num = 2;
+    let last_num = first_num + 65_536;
+    let mut objects = vec![(1, PdfObject::Dict(Default::default()))];
+    objects.extend((first_num..=last_num).map(|n| (n, PdfObject::Integer(n.into()))));
+    let packed =
+        justpdf_core::writer::pack_object_streams(&objects, usize::MAX, 1, None, None).unwrap();
+    assert_eq!(packed.compressed.last().unwrap().index, 65_536);
+    let bytes = justpdf_core::writer::serialize::serialize_pdf_with_xref_stream(
+        &packed.objects,
+        &packed.compressed,
+        (1, 7),
+        &catalog,
+        None,
+    )
+    .unwrap();
+
+    let doc = PdfDocument::from_bytes(bytes).unwrap();
+    for obj_num in [first_num, last_num - 1, last_num] {
+        let obj = doc
+            .resolve(&IndirectRef {
+                obj_num,
+                gen_num: 0,
+            })
+            .unwrap();
+        assert_eq!(obj, PdfObject::Integer(obj_num.into()));
+    }
 }

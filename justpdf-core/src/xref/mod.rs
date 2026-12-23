@@ -140,10 +140,19 @@ fn parse_xref_stream(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEntry)
         });
     }
 
-    let w0 = w[0].as_i64().unwrap_or(0) as usize;
-    let w1 = w[1].as_i64().unwrap_or(0) as usize;
-    let w2 = w[2].as_i64().unwrap_or(0) as usize;
-    let entry_size = w0 + w1 + w2;
+    let bad_widths = || JustPdfError::InvalidXref {
+        offset,
+        detail: "a /W width is negative or too large".into(),
+    };
+    let mut widths = [0; 3];
+    for (width, value) in widths.iter_mut().zip(w) {
+        *width = usize::try_from(value.as_i64().unwrap_or(0)).map_err(|_| bad_widths())?;
+    }
+    let [w0, w1, w2] = widths;
+    let entry_size = w0
+        .checked_add(w1)
+        .and_then(|sum| sum.checked_add(w2))
+        .ok_or_else(bad_widths)?;
 
     if entry_size == 0 {
         return Ok((Vec::new(), dict));
@@ -154,14 +163,14 @@ fn parse_xref_stream(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEntry)
         let mut pairs = Vec::new();
         for chunk in idx.chunks(2) {
             if chunk.len() == 2 {
-                let start = chunk[0].as_i64().unwrap_or(0) as u32;
-                let count = chunk[1].as_i64().unwrap_or(0) as u32;
+                let start = chunk[0].as_i64().unwrap_or(0);
+                let count = chunk[1].as_i64().unwrap_or(0);
                 pairs.push((start, count));
             }
         }
         pairs
     } else {
-        let size = dict.get_i64(b"Size").unwrap_or(0) as u32;
+        let size = dict.get_i64(b"Size").unwrap_or(0);
         vec![(0, size)]
     };
 
@@ -179,23 +188,12 @@ fn parse_xref_stream(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEntry)
             let field2 = read_field(&decoded[data_pos + w0 + w1..], w2);
             data_pos += entry_size;
 
-            let obj_num = start + i;
-            let typ = if w0 == 0 { 1 } else { field0 }; // default type is 1
+            let obj_num = start.checked_add(i).and_then(|n| u32::try_from(n).ok());
+            let typ = if w0 == 0 { Some(1) } else { field0 }; // default type is 1
 
-            let entry = match typ {
-                0 => XrefEntry::Free {
-                    next_free: field1 as u32,
-                    gen_num: field2 as u16,
-                },
-                1 => XrefEntry::InUse {
-                    offset: field1 as u64,
-                    gen_num: field2 as u16,
-                },
-                2 => XrefEntry::Compressed {
-                    obj_stream_num: field1 as u32,
-                    index_within: field2 as u16,
-                },
-                _ => continue, // Unknown type, skip
+            let (Some(obj_num), Some(entry)) = (obj_num, xref_stream_entry(typ, field1, field2))
+            else {
+                continue;
             };
 
             entries.push((obj_num, entry));
@@ -205,15 +203,33 @@ fn parse_xref_stream(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEntry)
     Ok((entries, dict))
 }
 
-/// Read a big-endian integer field of `width` bytes from data.
-fn read_field(data: &[u8], width: usize) -> u64 {
-    let mut val: u64 = 0;
-    for i in 0..width {
-        if i < data.len() {
-            val = (val << 8) | data[i] as u64;
-        }
-    }
-    val
+fn xref_stream_entry(
+    typ: Option<u64>,
+    field1: Option<u64>,
+    field2: Option<u64>,
+) -> Option<XrefEntry> {
+    let (field1, field2) = (field1?, field2?);
+    Some(match typ? {
+        0 => XrefEntry::Free {
+            next_free: field1.try_into().ok()?,
+            gen_num: field2.try_into().ok()?,
+        },
+        1 => XrefEntry::InUse {
+            offset: field1,
+            gen_num: field2.try_into().ok()?,
+        },
+        2 => XrefEntry::Compressed {
+            obj_stream_num: field1.try_into().ok()?,
+            index_within: field2.try_into().ok()?,
+        },
+        _ => return None,
+    })
+}
+
+fn read_field(data: &[u8], width: usize) -> Option<u64> {
+    data.iter().take(width).try_fold(0u64, |value, &byte| {
+        Some(value.checked_mul(256)? | u64::from(byte))
+    })
 }
 
 #[cfg(test)]
@@ -235,9 +251,137 @@ mod tests {
 
     #[test]
     fn test_read_field() {
-        assert_eq!(read_field(&[0x00, 0x01], 2), 1);
-        assert_eq!(read_field(&[0x01, 0x00], 2), 256);
-        assert_eq!(read_field(&[], 0), 0);
-        assert_eq!(read_field(&[0xFF], 1), 255);
+        assert_eq!(read_field(&[0x00, 0x01], 2), Some(1));
+        assert_eq!(read_field(&[0x01, 0x00], 2), Some(256));
+        assert_eq!(read_field(&[], 0), Some(0));
+        assert_eq!(read_field(&[0xFF], 1), Some(255));
+    }
+
+    fn entries_of(w: [usize; 3], fields: &[[u128; 3]]) -> Vec<(u32, XrefEntry)> {
+        entries_numbered(&format!("/Size {}", fields.len()), w, fields)
+    }
+
+    fn entries_numbered(
+        numbers: &str,
+        w: [usize; 3],
+        fields: &[[u128; 3]],
+    ) -> Vec<(u32, XrefEntry)> {
+        let mut data = Vec::new();
+        for entry in fields {
+            for (value, width) in entry.iter().zip(w) {
+                data.extend_from_slice(&value.to_be_bytes()[16 - width..]);
+            }
+        }
+        let mut object = format!(
+            "9 0 obj\n<< /Type /XRef /W [{} {} {}] {numbers} /Length {} >>\nstream\n",
+            w[0],
+            w[1],
+            w[2],
+            data.len()
+        )
+        .into_bytes();
+        object.extend_from_slice(&data);
+        object.extend_from_slice(b"\nendstream\nendobj\n");
+        parse_xref_stream(&object, 0).unwrap().0
+    }
+
+    #[test]
+    fn test_an_xref_stream_entry_whose_object_number_does_not_fit_is_skipped() {
+        let max = u32::MAX;
+        for (numbers, expected) in [
+            ("/Index [4294967296 3]", vec![]),
+            ("/Index [4294967295 2 5 1]", vec![(max, 1), (5, 3)]),
+            ("/Index [-1 3]", vec![(0, 2), (1, 3)]),
+            ("/Index [9223372036854775807 2 5 1]", vec![(5, 3)]),
+            ("/Index [7 -1 5 1]", vec![(5, 1)]),
+            ("/Index [0 4294967298]", vec![(0, 1), (1, 2), (2, 3)]),
+            ("/Size 4294967298", vec![(0, 1), (1, 2), (2, 3)]),
+        ] {
+            let entries = entries_numbered(numbers, [1, 1, 1], &[[1, 1, 0], [1, 2, 0], [1, 3, 0]]);
+            let read: Vec<(u32, u64)> = entries
+                .into_iter()
+                .map(|(obj_num, entry)| match entry {
+                    XrefEntry::InUse { offset, .. } => (obj_num, offset),
+                    other => panic!("{numbers}: {other:?}"),
+                })
+                .collect();
+            assert_eq!(read, expected, "{numbers}");
+        }
+    }
+
+    #[test]
+    fn test_xref_stream_widths_that_are_negative_or_overflow_are_an_error() {
+        let max = i64::MAX;
+        for w in [
+            "0 -1 5".to_string(),
+            "1 -1 1".to_string(),
+            "1 4 -1".to_string(),
+            "-1 4 1".to_string(),
+            format!("{max} {max} {max}"),
+        ] {
+            let object = format!(
+                "9 0 obj\n<< /Type /XRef /W [{w}] /Size 2 /Length 8 >>\nstream\n12345678\nendstream\nendobj\n"
+            );
+            let parsed = parse_xref_stream(object.as_bytes(), 0);
+            assert!(
+                matches!(parsed, Err(JustPdfError::InvalidXref { .. })),
+                "/W [{w}]"
+            );
+        }
+    }
+
+    #[test]
+    fn test_an_xref_stream_field_at_the_limit_of_its_type_is_kept() {
+        let (gen_max, max) = (u128::from(u16::MAX), u128::from(u32::MAX));
+        let entries = entries_of(
+            [1, 8, 8],
+            &[
+                [0, max, gen_max],
+                [1, u128::from(u64::MAX), gen_max],
+                [2, max, max],
+            ],
+        );
+
+        assert_eq!(entries.len(), 3);
+        for (obj_num, entry) in entries {
+            let (second, third) = match entry {
+                XrefEntry::Free { next_free, gen_num } => (next_free.into(), gen_num.into()),
+                XrefEntry::InUse { offset, gen_num } => (offset, gen_num.into()),
+                XrefEntry::Compressed {
+                    obj_stream_num,
+                    index_within,
+                } => (obj_stream_num.into(), u64::from(index_within)),
+            };
+            let expected = [
+                (max as u64, gen_max as u64),
+                (u64::MAX, gen_max as u64),
+                (max as u64, max as u64),
+            ][obj_num as usize];
+            assert_eq!((second, third), expected, "object {obj_num}");
+        }
+    }
+
+    #[test]
+    fn test_an_xref_stream_entry_with_a_field_that_does_not_fit_is_skipped() {
+        let (gen_over, over) = (1u128 << 16, 1u128 << 32);
+        for fields in [
+            [0, over, 0],
+            [0, 0, gen_over],
+            [1, 0, gen_over],
+            [2, over, 0],
+            [2, 0, over],
+        ] {
+            let entries = entries_of([1, 8, 8], &[fields, [1, 7, 0]]);
+            assert_eq!(entries.len(), 1, "{fields:?}: {entries:?}");
+            assert_eq!(entries[0].0, 1, "{fields:?}");
+        }
+        for (w, fields) in [
+            ([9, 1, 1], [(1 << 64) + 1, 7, 0]),
+            ([1, 9, 1], [1, (1 << 64) + 7, 0]),
+            ([1, 1, 9], [1, 7, 1 << 64]),
+        ] {
+            let entries = entries_of(w, &[fields]);
+            assert!(entries.is_empty(), "/W {w:?}: {entries:?}");
+        }
     }
 }

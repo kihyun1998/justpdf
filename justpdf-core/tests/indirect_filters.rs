@@ -1,5 +1,7 @@
 #[path = "common/encode.rs"]
 mod encode;
+#[path = "common/packed.rs"]
+mod packed;
 #[path = "common/timeout.rs"]
 mod timeout;
 
@@ -9,42 +11,12 @@ use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::{JustPdfError, PdfDocument};
 
 use encode::{flate, red_8x8_jpeg, stream_obj};
+use packed::file;
 use timeout::within_10s;
 
 const PNG_UP_ROWS: [u8; 10] = [2, 1, 2, 3, 4, 2, 1, 1, 1, 1];
 const SAMPLES: [u8; 8] = [1, 2, 3, 4, 2, 3, 4, 5];
 const STREAM: u32 = 5;
-
-fn file(plain: &[(u32, Vec<u8>)], packed: &[(u32, u32, u16)]) -> Vec<u8> {
-    let numbers = plain.iter().map(|o| o.0).chain(packed.iter().map(|o| o.0));
-    let xref_num = numbers.max().unwrap() + 1;
-    let mut entries = vec![[0u8; 7]; xref_num as usize + 1];
-    let entry = |kind: u8, second: u32, third: u16| {
-        let mut e = [kind, 0, 0, 0, 0, 0, 0];
-        e[1..5].copy_from_slice(&second.to_be_bytes());
-        e[5..].copy_from_slice(&third.to_be_bytes());
-        e
-    };
-    let mut out = b"%PDF-1.7\n".to_vec();
-    for (num, body) in plain {
-        entries[*num as usize] = entry(1, out.len() as u32, 0);
-        out.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    for (num, container, index) in packed {
-        entries[*num as usize] = entry(2, *container, *index);
-    }
-    let xref = out.len();
-    entries[xref_num as usize] = entry(1, xref as u32, 0);
-    out.extend_from_slice(format!("{xref_num} 0 obj\n").as_bytes());
-    out.extend_from_slice(&stream_obj(
-        &format!("/Type /XRef /W [1 4 2] /Size {} /Root 1 0 R", xref_num + 1),
-        &entries.concat(),
-    ));
-    out.extend_from_slice(format!("\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes());
-    out
-}
 
 fn doc_with(stream_entries: &str) -> PdfDocument {
     let bodies: [(u32, &[u8]); 9] = [
@@ -342,6 +314,23 @@ fn nested_object_streams(count: u32) -> PdfDocument {
 }
 
 #[test]
+fn only_the_outermost_object_stream_stays_failed_past_the_nesting_limit() {
+    let doc = nested_object_streams(17);
+    let hits_the_limit = |obj_num| {
+        matches!(
+            doc.resolve(&r(obj_num)),
+            Err(JustPdfError::LimitExceeded { .. })
+        )
+    };
+    assert!(hits_the_limit(10));
+    assert_eq!(
+        doc.resolve(&r(12)).unwrap(),
+        PdfObject::Name(b"Crypt".to_vec())
+    );
+    assert!(hits_the_limit(10));
+}
+
+#[test]
 fn object_streams_nested_past_the_limit_by_their_filters_are_an_error() {
     let doc = nested_object_streams(16);
     assert_eq!(
@@ -383,7 +372,7 @@ fn object_streams_that_fail_are_not_read_again_on_every_path_to_them() {
         let entries = format!("/Type /ObjStm /N 4 /First 16 /Filter [/FlateDecode {refs}]");
         let stream = 14 + 5 * i;
         plain.push((stream, stream_obj(&entries, b"not Flate data")));
-        packed.extend((0..4).map(|k| (10 + 5 * i + k, stream, k as u16)));
+        packed.extend((0..4).map(|k| (10 + 5 * i + k, stream, k)));
     }
     let bytes = file(&plain, &packed);
     let failed = within_10s("a chain of failing object streams", move || {

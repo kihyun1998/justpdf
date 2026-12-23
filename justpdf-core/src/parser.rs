@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -160,9 +160,9 @@ pub struct PdfDocument {
     objects: RwLock<LruCache<IndirectRef, PdfObject>>,
     /// Encryption/security state (None if document is not encrypted).
     security: Option<SecurityState>,
-    /// Cache of decoded object streams by object stream number
-    /// (interior-mutable).
-    decoded_obj_streams: RwLock<HashMap<u32, ObjStm>>,
+    /// Cache of decoded object streams by object stream number, failures
+    /// included (interior-mutable).
+    decoded_obj_streams: RwLock<HashMap<u32, Result<ObjStm>>>,
     /// Decoded font programs by font-file stream reference, failures
     /// included (interior-mutable).
     font_programs: RwLock<HashMap<IndirectRef, Arc<FontProgramCell>>>,
@@ -175,13 +175,76 @@ pub struct PdfDocument {
 type FontProgramCell =
     OnceLock<std::result::Result<Arc<crate::font::FontProgramData>, Option<JustPdfError>>>;
 
-/// A decoded object stream and the offset of each object in it.
+const OFFSET_OUTSIDE_DATA: u32 = u32::MAX;
+
+const SHORTEST_OBJ_STREAM_PAIR: usize = b"1 2 ".len();
+
 struct ObjStm {
-    /// Decoded stream data.
     decoded: Vec<u8>,
-    /// Absolute byte offset in `decoded` of each object, by index within the
-    /// stream; `None` for a pair whose offset is outside `decoded`.
-    offsets: Vec<Option<usize>>,
+    offsets: Vec<u32>,
+}
+
+fn object_stream_failure(obj_stream_num: u32, error: &JustPdfError) -> JustPdfError {
+    let mut failure = error
+        .rebuilt()
+        .unwrap_or_else(|| JustPdfError::InvalidObject {
+            offset: 0,
+            detail: error.to_string(),
+        });
+    let stream = format!("object stream {obj_stream_num}");
+    if let JustPdfError::StreamDecode { detail, .. }
+    | JustPdfError::InvalidToken { detail, .. }
+    | JustPdfError::InvalidObject { detail, .. }
+    | JustPdfError::EncryptionError { detail } = &mut failure
+        && detail
+            .strip_prefix(&stream)
+            .is_none_or(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        *detail = format!("{stream}: {detail}");
+    }
+    failure
+}
+
+struct LoadPath {
+    entered: Vec<IndirectRef>,
+    reached_back_to: usize,
+}
+
+impl LoadPath {
+    const NOWHERE: usize = usize::MAX;
+    const OUTERMOST: usize = 1;
+
+    fn new() -> Self {
+        Self {
+            entered: Vec::new(),
+            reached_back_to: Self::NOWHERE,
+        }
+    }
+
+    fn enter(&mut self, iref: &IndirectRef) -> Result<()> {
+        if let Some(i) = self.entered.iter().position(|r| r == iref) {
+            self.reached_back_to = self.reached_back_to.min(i + 1);
+            return Err(JustPdfError::CircularReference {
+                obj_num: iref.obj_num,
+                gen_num: iref.gen_num,
+            });
+        }
+        self.entered.push(iref.clone());
+        Ok(())
+    }
+
+    fn leave(&mut self, iref: &IndirectRef) {
+        self.entered.retain(|r| r != iref);
+    }
+
+    fn track_dependence<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let requested_at = self.entered.len();
+        let before = std::mem::replace(&mut self.reached_back_to, Self::NOWHERE);
+        let loaded = load(self);
+        let depends_on_path = self.reached_back_to < requested_at;
+        self.reached_back_to = self.reached_back_to.min(before);
+        (loaded, depends_on_path)
+    }
 }
 
 /// Refuse an `/Encrypt` dictionary whose `/Filter` names a security
@@ -200,6 +263,7 @@ fn check_security_handler(encrypt_dict: &PdfDict) -> Result<()> {
 thread_local! {
     /// Number of times [`parse_obj_stream_offsets`] ran on this thread.
     static OBJ_STREAM_OFFSET_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OBJ_STREAM_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 const MAX_VISITED_FOR_FILTERS: usize = 32;
@@ -211,22 +275,15 @@ fn missing_unless_over_limit(loaded: Result<PdfObject>) -> Result<PdfObject> {
     }
 }
 
-/// Number of indices within an object stream that an xref entry can address
-/// (`XrefEntry::Compressed::index_within` is a `u16`).
-const OBJ_STREAM_ADDRESSABLE_INDICES: u64 = u16::MAX as u64 + 1;
-
-/// Parse up to `n` `(object number, offset)` pairs, and at most
-/// [`OBJ_STREAM_ADDRESSABLE_INDICES`], from the head of an object stream's
-/// decoded data into absolute offsets (`first + offset`). Stops at the first
-/// pair that is not two integers, including one that fails to tokenize.
-fn parse_obj_stream_offsets(decoded: &[u8], first: i64, n: u64) -> Vec<Option<usize>> {
+fn parse_obj_stream_offsets(decoded: &[u8], first: i64, n: u64) -> Vec<u32> {
     #[cfg(test)]
     OBJ_STREAM_OFFSET_PARSES.with(|c| c.set(c.get() + 1));
 
     use crate::tokenizer::token::Token;
     let mut tokenizer = Tokenizer::new(decoded);
     let mut offsets = Vec::new();
-    for _ in 0..n.min(OBJ_STREAM_ADDRESSABLE_INDICES) {
+    let pairs_that_fit = decoded.len() / SHORTEST_OBJ_STREAM_PAIR;
+    for _ in 0..n.min(pairs_that_fit as u64) {
         let Ok(Some(Token::Integer(_obj_num))) = tokenizer.next_token() else {
             break;
         };
@@ -237,8 +294,9 @@ fn parse_obj_stream_offsets(decoded: &[u8], first: i64, n: u64) -> Vec<Option<us
             .ok()
             .zip(u64::try_from(offset).ok())
             .and_then(|(first, offset)| first.checked_add(offset))
-            .and_then(|abs| usize::try_from(abs).ok())
-            .filter(|&abs| abs < decoded.len());
+            .filter(|&abs| abs < decoded.len() as u64)
+            .and_then(|abs| u32::try_from(abs).ok())
+            .unwrap_or(OFFSET_OUTSIDE_DATA);
         offsets.push(abs_offset);
     }
     offsets.shrink_to_fit();
@@ -343,7 +401,7 @@ impl PdfDocument {
         };
 
         // Load the encryption dictionary object (without decryption!)
-        let encrypt_obj = self.load_object_raw(&encrypt_ref, &mut HashSet::new())?;
+        let encrypt_obj = self.load_object_raw(&encrypt_ref, &mut LoadPath::new())?;
         let encrypt_dict = match &encrypt_obj {
             PdfObject::Dict(d) => d,
             _ => {
@@ -364,6 +422,10 @@ impl PdfDocument {
         // Try empty password (very common for user-password-only PDFs)
         if let Ok(key) = crypto::auth::authenticate(&state, b"") {
             state.file_key = Some(key);
+            self.decoded_obj_streams
+                .write()
+                .unwrap()
+                .retain(|_, loaded| loaded.is_ok());
         }
 
         self.security = Some(state);
@@ -502,7 +564,7 @@ impl PdfDocument {
             return Ok(PdfObject::Null);
         }
 
-        self.load_object(iref, &mut HashSet::new())
+        self.load_object(iref, &mut LoadPath::new())
     }
 
     /// Whether the xref defines `iref`: its entry is in use and its
@@ -515,16 +577,12 @@ impl PdfDocument {
             == Some(iref.gen_num)
     }
 
-    /// Load an object, tracking visited refs to detect cycles.
+    /// Load an object, tracking the refs entered to detect cycles.
     /// Applies decryption with the object's own key if the document is
     /// encrypted; an object from an object stream comes back already
     /// decrypted with its stream.
-    fn load_object(
-        &self,
-        iref: &IndirectRef,
-        visited: &mut HashSet<IndirectRef>,
-    ) -> Result<PdfObject> {
-        let obj = self.load_object_raw(iref, visited)?;
+    fn load_object(&self, iref: &IndirectRef, path: &mut LoadPath) -> Result<PdfObject> {
+        let obj = self.load_object_raw(iref, path)?;
 
         if matches!(
             self.xref.get(iref.obj_num),
@@ -577,17 +635,8 @@ impl PdfDocument {
     /// Load an object without its own decryption (used for the encryption
     /// dict itself). An object from an object stream comes back decrypted
     /// with its stream.
-    fn load_object_raw(
-        &self,
-        iref: &IndirectRef,
-        visited: &mut HashSet<IndirectRef>,
-    ) -> Result<PdfObject> {
-        if !visited.insert(iref.clone()) {
-            return Err(JustPdfError::CircularReference {
-                obj_num: iref.obj_num,
-                gen_num: iref.gen_num,
-            });
-        }
+    fn load_object_raw(&self, iref: &IndirectRef, path: &mut LoadPath) -> Result<PdfObject> {
+        path.enter(iref)?;
 
         let entry = self
             .xref
@@ -607,92 +656,41 @@ impl PdfDocument {
             XrefEntry::Compressed {
                 obj_stream_num,
                 index_within,
-            } => self.load_compressed_object(obj_stream_num, index_within, visited),
+            } => self.load_compressed_object(obj_stream_num, index_within, path),
             XrefEntry::Free { .. } => Ok(PdfObject::Null),
         }
     }
 
-    /// Load an object from a compressed object stream.
-    /// Uses the decoded object stream cache to avoid re-decoding.
     fn load_compressed_object(
         &self,
         obj_stream_num: u32,
-        index_within: u16,
-        visited: &mut HashSet<IndirectRef>,
+        index_within: u32,
+        path: &mut LoadPath,
     ) -> Result<PdfObject> {
-        // Check the decoded object stream cache first (Task 3).
-        {
-            let cache = self.decoded_obj_streams.read().unwrap();
-            if !cache.contains_key(&obj_stream_num) {
-                drop(cache); // release read lock before acquiring write lock
-
-                let stream_ref = IndirectRef {
-                    obj_num: obj_stream_num,
-                    gen_num: 0,
-                };
-
-                // Load the object stream itself (which may need decryption)
-                let stream_obj = {
-                    let raw = self.load_object_raw(&stream_ref, visited)?;
-                    // Decrypt the object stream if needed
-                    if let Some(ref sec) = self.security {
-                        if sec.is_authenticated() {
-                            crypto::decrypt_object(raw, sec, obj_stream_num, 0)?
-                        } else {
-                            raw
-                        }
-                    } else {
-                        raw
-                    }
-                };
-
-                let (dict, raw_data) = match &stream_obj {
-                    PdfObject::Stream { dict, data } => (dict, data),
-                    _ => {
-                        return Err(JustPdfError::InvalidObject {
-                            offset: 0,
-                            detail: format!("object stream {obj_stream_num} is not a stream"),
-                        });
-                    }
-                };
-
-                // /First is authoritative: byte offset (in decoded data) where
-                // object content begins. Inferring it from tokenizer position
-                // after the index pairs is off-by-N because of whitespace
-                // padding between the last index integer and the data section.
-                let first = dict
-                    .get_i64(b"First")
-                    .ok_or_else(|| JustPdfError::InvalidObject {
-                        offset: 0,
-                        detail: format!("object stream {obj_stream_num} missing /First"),
-                    })?;
-                let n = dict.get_i64(b"N").unwrap_or(0).max(0) as u64;
-
-                let dict =
-                    stream::with_direct_filters(dict, |r| self.load_filter_object(r, visited))?;
-                let decoded = stream::decode_stream(raw_data, &dict)?;
-                let offsets = parse_obj_stream_offsets(&decoded, first, n);
-                self.decoded_obj_streams
-                    .write()
-                    .unwrap()
-                    .insert(obj_stream_num, ObjStm { decoded, offsets });
-            }
+        let cached = self
+            .decoded_obj_streams
+            .read()
+            .unwrap()
+            .contains_key(&obj_stream_num);
+        if !cached {
+            self.cache_object_stream(obj_stream_num, path)?;
         }
 
         let cache = self.decoded_obj_streams.read().unwrap();
-        let obj_stm = cache.get(&obj_stream_num).unwrap();
+        let obj_stm = cache[&obj_stream_num]
+            .as_ref()
+            .map_err(|failure| object_stream_failure(obj_stream_num, failure))?;
 
-        let idx = index_within as usize;
-        let abs_offset = match obj_stm.offsets.get(idx) {
-            Some(Some(abs_offset)) => *abs_offset,
-            Some(None) => {
+        let abs_offset = match obj_stm.offsets.get(index_within as usize) {
+            Some(&OFFSET_OUTSIDE_DATA) => {
                 return Err(JustPdfError::InvalidObject {
                     offset: 0,
                     detail: format!(
-                        "object stream {obj_stream_num} index {idx} has an offset outside its data"
+                        "object stream {obj_stream_num} index {index_within} has an offset outside its data"
                     ),
                 });
             }
+            Some(&abs_offset) => abs_offset as usize,
             None => {
                 return Err(JustPdfError::ObjectNotFound {
                     obj_num: 0,
@@ -705,23 +703,76 @@ impl PdfDocument {
         object::parse_object(&mut tokenizer)
     }
 
-    fn load_filter_object(
-        &self,
-        iref: &IndirectRef,
-        visited: &mut HashSet<IndirectRef>,
-    ) -> Result<PdfObject> {
+    fn cache_object_stream(&self, obj_stream_num: u32, path: &mut LoadPath) -> Result<()> {
+        let (loaded, depends_on_path) =
+            path.track_dependence(|path| self.load_object_stream(obj_stream_num, path));
+        let mut cache = self.decoded_obj_streams.write().unwrap();
+        match loaded {
+            Ok(obj_stm) => {
+                cache.insert(obj_stream_num, Ok(obj_stm));
+                Ok(())
+            }
+            Err(e @ JustPdfError::CircularReference { .. }) => Err(e),
+            Err(e) => {
+                let failure = object_stream_failure(obj_stream_num, &e);
+                if !depends_on_path {
+                    cache
+                        .entry(obj_stream_num)
+                        .or_insert_with(|| Err(object_stream_failure(obj_stream_num, &e)));
+                }
+                Err(failure)
+            }
+        }
+    }
+
+    fn load_object_stream(&self, obj_stream_num: u32, path: &mut LoadPath) -> Result<ObjStm> {
+        let stream_ref = IndirectRef {
+            obj_num: obj_stream_num,
+            gen_num: 0,
+        };
+        let mut stream_obj = self.load_object_raw(&stream_ref, path)?;
+        #[cfg(test)]
+        OBJ_STREAM_LOADS.with(|c| c.set(c.get() + 1));
+        if let Some(ref sec) = self.security
+            && sec.is_authenticated()
+        {
+            stream_obj = crypto::decrypt_object(stream_obj, sec, obj_stream_num, 0)?;
+        }
+
+        let PdfObject::Stream { dict, data } = &stream_obj else {
+            return Err(JustPdfError::InvalidObject {
+                offset: 0,
+                detail: format!("object stream {obj_stream_num} is not a stream"),
+            });
+        };
+        let first = dict
+            .get_i64(b"First")
+            .ok_or_else(|| JustPdfError::InvalidObject {
+                offset: 0,
+                detail: format!("object stream {obj_stream_num} missing /First"),
+            })?;
+        let n = dict.get_i64(b"N").unwrap_or(0).max(0) as u64;
+
+        let dict = stream::with_direct_filters(dict, |r| self.load_filter_object(r, path))?;
+        let decoded = stream::decode_stream(data, &dict)?;
+        let offsets = parse_obj_stream_offsets(&decoded, first, n);
+        Ok(ObjStm { decoded, offsets })
+    }
+
+    fn load_filter_object(&self, iref: &IndirectRef, path: &mut LoadPath) -> Result<PdfObject> {
         if !self.defines(iref) {
             return Ok(PdfObject::Null);
         }
-        if visited.len() >= MAX_VISITED_FOR_FILTERS {
+        if path.entered.len() >= MAX_VISITED_FOR_FILTERS {
+            path.reached_back_to = LoadPath::OUTERMOST;
             return Err(JustPdfError::LimitExceeded {
                 obj_num: iref.obj_num,
                 gen_num: iref.gen_num,
             });
         }
-        let loaded = self.load_object_raw(iref, visited);
+        let loaded = self.load_object_raw(iref, path);
         if loaded.is_ok() {
-            visited.remove(iref);
+            path.leave(iref);
         }
         missing_unless_over_limit(loaded)
     }
@@ -1018,18 +1069,9 @@ mod tests {
     /// text written to the file. `None` keeps the well-formed index
     /// `"2 0 1 <len(obj2)> "` and a `/First` equal to its length.
     fn build_objstm_pdf(n: &str, index_text: Option<&str>, first: Option<&str>) -> Vec<u8> {
-        let mut pdf = Vec::new();
-        pdf.extend_from_slice(b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n");
-
-        // obj 3: regular Page object referenced from the compressed Pages.
-        let obj3_offset = pdf.len();
-        pdf.extend_from_slice(
-            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
-        );
-
         // ObjStm payload: pair[0] = (2, 0), pair[1] = (1, len(obj2_data)).
-        let obj2_data: &[u8] = b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
-        let obj1_data: &[u8] = b"<< /Type /Catalog /Pages 2 0 R >>";
+        let obj2_data = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+        let obj1_data = "<< /Type /Catalog /Pages 2 0 R >>";
 
         // In the default index, the trailing space after the last integer is
         // the padding that makes /First one byte beyond where the tokenizer
@@ -1042,59 +1084,59 @@ mod tests {
             Some(text) => text.to_string(),
             None => index_text.len().to_string(),
         };
+        build_pdf_with_container(&stream_body(
+            &format!("/Type /ObjStm /N {n} /First {first}"),
+            format!("{index_text}{obj2_data}{obj1_data}").as_bytes(),
+        ))
+    }
 
-        let mut objstm_data = Vec::new();
-        objstm_data.extend_from_slice(index_text.as_bytes());
-        objstm_data.extend_from_slice(obj2_data);
-        objstm_data.extend_from_slice(obj1_data);
+    fn stream_body(entries: &str, data: &[u8]) -> Vec<u8> {
+        let mut body = format!("<< {entries} /Length {} >>\nstream\n", data.len()).into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\nendstream");
+        body
+    }
 
-        let obj4_offset = pdf.len();
-        pdf.extend_from_slice(
-            format!(
-                "4 0 obj\n<< /Type /ObjStm /N {} /First {} /Length {} >>\nstream\n",
-                n,
-                first,
-                objstm_data.len()
-            )
-            .as_bytes(),
-        );
-        pdf.extend_from_slice(&objstm_data);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    fn build_pdf_with_container(object_4: &[u8]) -> Vec<u8> {
+        let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>";
+        build_packed_pdf(&[(3, page), (4, object_4)], &[(1, 4, 1), (2, 4, 0)])
+    }
 
-        // obj 5: xref stream covering objects 0..6 with /W [1 2 1] (4 bytes
-        // per entry — enough for this <64KB fixture).
-        let obj5_offset = pdf.len();
-        let mut entries = Vec::new();
-        // obj 0: free
-        entries.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF]);
-        // obj 1: compressed in objstm 4 at idx 1 (Catalog)
-        entries.extend_from_slice(&[0x02, 0x00, 0x04, 0x01]);
-        // obj 2: compressed in objstm 4 at idx 0 (Pages)
-        entries.extend_from_slice(&[0x02, 0x00, 0x04, 0x00]);
-        // obj 3: in-use Page
-        entries.push(0x01);
-        entries.extend_from_slice(&(obj3_offset as u16).to_be_bytes());
-        entries.push(0x00);
-        // obj 4: in-use ObjStm
-        entries.push(0x01);
-        entries.extend_from_slice(&(obj4_offset as u16).to_be_bytes());
-        entries.push(0x00);
-        // obj 5: in-use xref stream itself
-        entries.push(0x01);
-        entries.extend_from_slice(&(obj5_offset as u16).to_be_bytes());
-        entries.push(0x00);
+    fn build_packed_pdf(plain: &[(u8, &[u8])], packed: &[(u8, u8, u8)]) -> Vec<u8> {
+        build_packed_pdf_with("", plain, packed)
+    }
 
-        pdf.extend_from_slice(
-            format!(
-                "5 0 obj\n<< /Type /XRef /W [1 2 1] /Size 6 /Root 1 0 R /Length {} >>\nstream\n",
-                entries.len()
-            )
-            .as_bytes(),
-        );
-        pdf.extend_from_slice(&entries);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-
-        pdf.extend_from_slice(format!("startxref\n{obj5_offset}\n%%EOF\n").as_bytes());
+    fn build_packed_pdf_with(
+        trailer: &str,
+        plain: &[(u8, &[u8])],
+        packed: &[(u8, u8, u8)],
+    ) -> Vec<u8> {
+        let numbers = plain.iter().map(|o| o.0).chain(packed.iter().map(|o| o.0));
+        let xref_num = numbers.max().unwrap() + 1;
+        let mut entries = vec![[0u8; 4]; usize::from(xref_num) + 1];
+        let in_use = |offset: usize| {
+            let [high, low] = u16::try_from(offset).unwrap().to_be_bytes();
+            [1, high, low, 0]
+        };
+        let mut pdf = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        for (num, body) in plain {
+            entries[usize::from(*num)] = in_use(pdf.len());
+            pdf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        for (num, container, index) in packed {
+            entries[usize::from(*num)] = [2, 0, *container, *index];
+        }
+        let xref = pdf.len();
+        entries[usize::from(xref_num)] = in_use(xref);
+        let size = xref_num + 1;
+        pdf.extend_from_slice(format!("{xref_num} 0 obj\n").as_bytes());
+        pdf.extend_from_slice(&stream_body(
+            &format!("/Type /XRef /W [1 2 1] /Size {size} /Root 1 0 R {trailer}"),
+            &entries.concat(),
+        ));
+        pdf.extend_from_slice(format!("\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes());
         pdf
     }
 
@@ -1147,12 +1189,16 @@ mod tests {
         }
     }
 
-    /// `/Type` of object `obj_num` (generation 0) in `doc`.
-    fn resolved_type(doc: &PdfDocument, obj_num: u32) -> Result<Option<Vec<u8>>> {
-        let obj = doc.resolve(&IndirectRef {
+    fn resolve_plain(doc: &PdfDocument, obj_num: u32) -> Result<PdfObject> {
+        doc.resolve(&IndirectRef {
             obj_num,
             gen_num: 0,
-        })?;
+        })
+    }
+
+    /// `/Type` of object `obj_num` (generation 0) in `doc`.
+    fn resolved_type(doc: &PdfDocument, obj_num: u32) -> Result<Option<Vec<u8>>> {
+        let obj = resolve_plain(doc, obj_num)?;
         Ok(obj
             .as_dict()
             .and_then(|d| d.get_name(b"Type"))
@@ -1191,13 +1237,13 @@ mod tests {
     }
 
     #[test]
-    fn test_obj_stream_offsets_stop_at_the_indices_an_xref_entry_can_address() {
-        let decoded = "1 2 ".repeat(70_000).into_bytes();
+    fn test_obj_stream_offsets_take_no_more_memory_than_the_decoded_data() {
+        for (decoded, pairs) in [("1 2 ".repeat(70_000), 70_000), ("1 2 1 2".into(), 1)] {
+            let offsets = parse_obj_stream_offsets(decoded.as_bytes(), 0, u64::MAX);
 
-        let offsets = parse_obj_stream_offsets(&decoded, 0, u64::MAX);
-
-        assert_eq!(offsets.len(), 65_536);
-        assert_eq!(offsets[65_535], Some(2));
+            assert_eq!(offsets, vec![2; pairs]);
+            assert!(offsets.capacity() * size_of::<u32>() <= decoded.len());
+        }
     }
 
     #[test]
@@ -1243,6 +1289,248 @@ mod tests {
             resolved_type(&doc, 1),
             Err(JustPdfError::ObjectNotFound { .. })
         ));
+    }
+
+    fn obj_stream_loads(run: impl FnOnce()) -> usize {
+        let before = OBJ_STREAM_LOADS.with(|c| c.get());
+        run();
+        OBJ_STREAM_LOADS.with(|c| c.get()) - before
+    }
+
+    #[test]
+    fn test_an_object_stream_that_fails_is_loaded_once() {
+        let objstm = "/Type /ObjStm /N 2 /First 8";
+        let stream = |entries: &str| stream_body(entries, b"not Flate data");
+        let decode_error: fn(&JustPdfError) -> bool =
+            |e| matches!(e, JustPdfError::StreamDecode { .. });
+        let invalid_object: fn(&JustPdfError) -> bool =
+            |e| matches!(e, JustPdfError::InvalidObject { .. });
+        for (what, container, is_expected) in [
+            (
+                "corrupt data",
+                stream(&format!("{objstm} /Filter /FlateDecode")),
+                decode_error,
+            ),
+            (
+                "corrupt data, a filter that is its own object",
+                stream(&format!("{objstm} /Filter [2 0 R /FlateDecode]")),
+                decode_error,
+            ),
+            ("no /First", stream("/Type /ObjStm /N 2"), invalid_object),
+            (
+                "not a stream",
+                b"<< /Type /ObjStm >>".to_vec(),
+                invalid_object,
+            ),
+        ] {
+            let doc = PdfDocument::from_bytes(build_pdf_with_container(&container)).unwrap();
+            let loads = obj_stream_loads(|| {
+                let first = resolve_plain(&doc, 2).unwrap_err();
+                assert!(is_expected(&first), "{what}: {first}");
+                assert_eq!(
+                    first.to_string().matches("object stream 4").count(),
+                    1,
+                    "{what}: {first}"
+                );
+                for obj_num in [1, 2] {
+                    let later = resolve_plain(&doc, obj_num).unwrap_err();
+                    assert!(is_expected(&later), "{what}: {later}");
+                    assert_eq!(later.to_string(), first.to_string(), "{what}");
+                }
+            });
+            assert_eq!(loads, 1, "{what}");
+        }
+    }
+
+    #[test]
+    fn test_an_object_stream_is_named_when_the_stream_it_is_in_has_a_longer_number() {
+        let container = stream_body("/Type /ObjStm /N 1", b"0 0 1");
+        let doc = PdfDocument::from_bytes(build_packed_pdf(
+            &[(42, &container)],
+            &[(1, 4, 0), (4, 42, 0)],
+        ))
+        .unwrap();
+        for _ in 0..2 {
+            let error = resolve_plain(&doc, 1).unwrap_err().to_string();
+            assert!(
+                error.contains("object stream 4: object stream 42 missing /First"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_an_object_stream_with_too_many_filter_references_is_loaded_once() {
+        let filters = "3 0 R ".repeat(9);
+        let container = stream_body(
+            &format!("/Type /ObjStm /N 2 /First 8 /Filter [{filters}]"),
+            b"0 0 0 2 1 2 ",
+        );
+        let doc = PdfDocument::from_bytes(build_pdf_with_container(&container)).unwrap();
+        let loads = obj_stream_loads(|| {
+            for obj_num in [2, 1] {
+                let error = resolve_plain(&doc, obj_num).unwrap_err();
+                assert!(
+                    matches!(error, JustPdfError::LimitExceeded { .. }),
+                    "{error}"
+                );
+            }
+        });
+        assert_eq!(loads, 1);
+    }
+
+    #[test]
+    fn test_an_object_stream_that_hits_the_nesting_limit_is_loaded_once() {
+        let nested = |i: u8, entries: &str, data: &[u8]| {
+            let filter = match i {
+                16 => String::new(),
+                _ => format!("/Filter {} 0 R", 12 + 2 * i),
+            };
+            (
+                11 + 2 * i,
+                stream_body(&format!("/Type /ObjStm {entries} {filter}"), data),
+            )
+        };
+        let mut plain = vec![nested(0, "/N 2 /First 8", b"0 0 0 0 /Crypt")];
+        plain.extend((1..17).map(|i| nested(i, "/N 1 /First 4", b"0 0 /Crypt")));
+        let plain: Vec<(u8, &[u8])> = plain.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        let mut packed: Vec<(u8, u8, u8)> = (0..17).map(|i| (10 + 2 * i, 11 + 2 * i, 0)).collect();
+        packed.push((1, 11, 1));
+        let doc = PdfDocument::from_bytes(build_packed_pdf(&plain, &packed)).unwrap();
+
+        for (obj_num, expected_loads) in [(10, 16), (1, 0), (10, 0)] {
+            let loads = obj_stream_loads(|| {
+                let error = resolve_plain(&doc, obj_num).unwrap_err();
+                assert!(
+                    matches!(error, JustPdfError::LimitExceeded { .. }),
+                    "object {obj_num}: {error}"
+                );
+            });
+            assert_eq!(loads, expected_loads, "object {obj_num}");
+        }
+    }
+
+    #[test]
+    fn test_an_object_stream_failure_that_depends_on_the_path_is_not_recorded() {
+        let hex: String = crate::writer::encode_flate(b"0 0 /Crypt")
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let outer = stream_body(
+            "/Type /ObjStm /N 2 /First 8 /Filter 3 0 R",
+            b"0 0 0 3 42 /ASCIIHexDecode",
+        );
+        let inner = stream_body(
+            "/Type /ObjStm /N 1 /First 4 /Filter [2 0 R 7 0 R /FlateDecode]",
+            format!("{hex}>").as_bytes(),
+        );
+        let corrupt = stream_body(
+            "/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode",
+            b"not Flate data",
+        );
+        let doc = PdfDocument::from_bytes(build_packed_pdf(
+            &[(4, &outer), (5, &inner), (6, &corrupt)],
+            &[(1, 4, 0), (2, 4, 1), (3, 5, 0), (7, 6, 0)],
+        ))
+        .unwrap();
+
+        let loads = obj_stream_loads(|| {
+            assert_eq!(resolve_plain(&doc, 1).unwrap(), PdfObject::Integer(42));
+        });
+        assert_eq!(loads, 3, "the outer stream, the inner and the corrupt one");
+        let loads = obj_stream_loads(|| assert!(resolve_plain(&doc, 7).is_err()));
+        assert_eq!(loads, 0, "the corrupt stream fails on any path");
+        let loads = obj_stream_loads(|| {
+            assert_eq!(
+                resolve_plain(&doc, 3).unwrap(),
+                PdfObject::Name(b"Crypt".to_vec())
+            );
+        });
+        assert_eq!(loads, 1, "the inner stream failed only inside the outer");
+    }
+
+    #[test]
+    fn test_a_circular_object_stream_is_not_recorded() {
+        let page = b"<< /Type /Page >>";
+        let doc = PdfDocument::from_bytes(build_packed_pdf(&[(3, page)], &[(1, 4, 0), (4, 4, 0)]))
+            .unwrap();
+        for _ in 0..2 {
+            let error = resolve_plain(&doc, 1).unwrap_err();
+            assert!(
+                matches!(error, JustPdfError::CircularReference { obj_num: 4, .. }),
+                "{error}"
+            );
+        }
+        assert!(doc.decoded_obj_streams.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_the_empty_password_clears_a_failure_recorded_while_opening() {
+        let config = crypto::EncryptionConfig {
+            user_password: Vec::new(),
+            owner_password: b"owner".to_vec(),
+            permissions: crypto::Permissions::allow_all(),
+            method: crypto::EncryptionMethod::RC4_128,
+            encrypt_metadata: true,
+        };
+        let (state, encrypt, _) = config.build(b"0123456789abcdef").unwrap();
+        let mut encrypt_text = Vec::new();
+        crate::writer::serialize::serialize_object(&mut encrypt_text, &PdfObject::Dict(encrypt))
+            .unwrap();
+        let mut with_encrypt = b"8 0 6 3 77 ".to_vec();
+        with_encrypt.extend_from_slice(&encrypt_text);
+        let plain = stream_body(
+            "/Type /ObjStm /N 2 /First 8 /DecodeParms 7 0 R",
+            &with_encrypt,
+        );
+        let encrypted = crypto::encrypt_object(
+            &PdfObject::Stream {
+                dict: PdfDict::new(),
+                data: crate::writer::encode_flate(b"7 0 42").unwrap(),
+            },
+            &state,
+            4,
+            0,
+        )
+        .unwrap();
+        let PdfObject::Stream { data, .. } = encrypted else {
+            panic!("a stream encrypts to a stream");
+        };
+        let encrypted = stream_body("/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode", &data);
+        let doc = PdfDocument::from_bytes(build_packed_pdf_with(
+            "/Encrypt 6 0 R /ID [(0123456789abcdef) (0123456789abcdef)]",
+            &[(3, &plain), (4, &encrypted)],
+            &[(8, 3, 0), (6, 3, 1), (7, 4, 0)],
+        ))
+        .unwrap();
+
+        assert!(doc.is_encrypted() && doc.is_authenticated());
+        assert_eq!(resolve_plain(&doc, 7).unwrap(), PdfObject::Integer(42));
+        assert_eq!(resolve_plain(&doc, 8).unwrap(), PdfObject::Integer(77));
+    }
+
+    #[test]
+    fn test_authenticate_clears_a_recorded_object_stream_failure() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/objstm_string_r4.pdf"
+        );
+        let mut doc = PdfDocument::open(Path::new(path)).unwrap();
+        let info = doc.trailer().get_ref(b"Info").cloned().unwrap();
+        let load = |doc: &PdfDocument| doc.load_object_raw(&info, &mut LoadPath::new());
+
+        let loads = obj_stream_loads(|| {
+            assert!(load(&doc).is_err());
+            assert!(load(&doc).is_err());
+        });
+        assert_eq!(loads, 1);
+
+        doc.authenticate(b"user").unwrap();
+        assert_eq!(
+            doc.resolve(&info).unwrap().as_dict().unwrap().get(b"Title"),
+            Some(&PdfObject::String(b"hello-title".to_vec()))
+        );
     }
 
     #[test]
@@ -1486,10 +1774,10 @@ mod tests {
         // Verify the cache exists and is functional by inserting directly.
         doc.decoded_obj_streams.write().unwrap().insert(
             42,
-            ObjStm {
+            Ok(ObjStm {
                 decoded: vec![1, 2, 3],
                 offsets: Vec::new(),
-            },
+            }),
         );
         assert!(doc.decoded_obj_streams.read().unwrap().contains_key(&42));
         assert_eq!(
@@ -1498,6 +1786,8 @@ mod tests {
                 .unwrap()
                 .get(&42)
                 .unwrap()
+                .as_ref()
+                .unwrap()
                 .decoded,
             &[1, 2, 3]
         );
@@ -1505,10 +1795,10 @@ mod tests {
         // Authentication clear should also clear the stream cache.
         doc.decoded_obj_streams.write().unwrap().insert(
             99,
-            ObjStm {
+            Ok(ObjStm {
                 decoded: vec![4, 5, 6],
                 offsets: Vec::new(),
-            },
+            }),
         );
         // Simulate what authenticate() does:
         doc.objects.write().unwrap().clear();
