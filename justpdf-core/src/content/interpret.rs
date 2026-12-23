@@ -662,11 +662,13 @@ pub(crate) const MAX_FORM_DEPTH: usize = 10;
 pub(crate) const MAX_REPEATED_FORM_COST: usize = 1_000_000;
 
 fn repeat_cost(ops: &[ContentOp]) -> usize {
-    let shown_bytes = |op| {
-        let strings = Show::of(op).items.iter().filter_map(Operand::as_str);
-        strings.map(<[u8]>::len).sum::<usize>()
+    let shown = |op| {
+        let items = Show::of(op).items.iter();
+        items
+            .map(|item| 1 + item.as_str().map_or(0, <[u8]>::len))
+            .sum::<usize>()
     };
-    let cost: usize = ops.iter().map(|op| 1 + shown_bytes(op)).sum();
+    let cost: usize = ops.iter().map(|op| 1 + shown(op)).sum();
     cost.max(1)
 }
 
@@ -1777,9 +1779,13 @@ mod tests {
     }
 
     #[test]
-    fn a_repeat_costs_its_operations_and_the_bytes_it_shows() {
+    fn a_repeat_costs_its_operations_and_the_items_and_bytes_it_shows() {
         let cost = |content: &[u8]| repeat_cost(&parse_content_stream(content).unwrap());
-        assert_eq!(cost(b"(abc) Tj [(de) -5 (f)] TJ (gh) ' 1 2 (i) \""), 4 + 9);
+        assert_eq!(
+            cost(b"(abc) Tj [(de) -5 (f)] TJ (gh) ' 1 2 (i) \""),
+            4 + 6 + 9
+        );
+        assert_eq!(cost(b"[1 2 3] TJ"), 1 + 3);
         assert_eq!(cost(b"/Name gs (not shown) Do"), 2);
         assert_eq!(cost(b""), 1);
     }

@@ -480,8 +480,9 @@ pub struct TextExtractOptions {
 ///
 /// Text in the Form XObjects the page draws is included, each time one is
 /// drawn, up to ten forms deep. Once the repeated drawings on the page add
-/// up to 1,000,000, counting their operations and the bytes of the strings
-/// they show, further repeats are left out without an error.
+/// up to 1,000,000, counting their operations, the strings and `TJ` array
+/// elements they show and the bytes of those strings, further repeats are left
+/// out without an error.
 pub fn extract_page_text(doc: &PdfDocument, page: &PageInfo) -> Result<PageText> {
     extract_page_text_with_options(doc, page, &TextExtractOptions::default())
 }
