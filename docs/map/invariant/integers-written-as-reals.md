@@ -12,12 +12,12 @@ Each site reads its own value with `get_i64`, `as_i64` or a match and picks its 
 
 ## Where it does not hold yet
 - [Encryption model](../territory/encryption-model.md) — `EncryptionDict::from_dict` reads `/Length` with `get_i64` (*inferred*). Tracked: #429
-- Four sites that match `PdfObject::Integer` themselves (*measured* 2026-12-23, #442's review). No issue tracks them.
+- Four sites that match `PdfObject::Integer` themselves (*measured* 2026-12-23, #442's review). Tracked: #516
   - `object/mod.rs`, a stream's `/Length`: with `endstream` inside the data, `20.0` cuts it to 4 bytes where `20` gives 20.
   - `form/parse.rs`, `/MaxLen`: `10.0` reads as 0, and a parent's value is lost.
   - `font/encoding.rs`, a code in `/Differences`: `[65.0 /A]` gives no entry.
   - `outline/types.rs`, a destination's page number: `[2.0 /Fit]` gives no destination.
-- Every other `get_i64` and `as_i64` read, such as an image's `/Width` and `/Height` or a page's `/Rotate` (*inferred*, none run). No issue tracks them.
+- Every other `get_i64` and `as_i64` read, such as an image's `/Width` and `/Height` or a page's `/Rotate` (*inferred*, none run). Tracked: #516
 
 ## What a violation looks like
 Flate data with `/DecodeParms << /Predictor 12.0 /Columns 4.0 >>` decoded to `[2,1,2,3,4,2,1,1,1,1]`, its row filter bytes left in, instead of `[1,2,3,4,2,3,4,5]` (*measured* 2026-12-22, before #442).

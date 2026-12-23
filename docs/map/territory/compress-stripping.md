@@ -60,7 +60,7 @@ Decided on #58 (maintainer, 2026-10-07 and, for those marked +, 2026-12-22):
 - A file embedded through another route stays: RichMedia assets, and the `/MCAF` property lists PDF 2.0 marked content uses for associated files (inferred).
 - The structure tree root's own `/AF` (PDF 2.0) goes in a PDF/UA document; only its elements' stay (inferred).
 - Every preset Flate-encodes the catalog's XMP, which PDF/A-1 forbids (veraPDF 1B, clause 6.7.2 test 2), while the report names the declared PDF/A-1 (*measured* by check-it, 2026-12-22). It was so before #58; not fixed there, since it changes what `low` and `medium` write. Tracked: #497
-- An XMP whose `/Filter` is an indirect reference declares nothing and is removed, since compression decodes it without the document, and [Stream filters](stream-filters.md) then ignores references (*measured* by check-it, 2026-12-22; #443 left this read as it is). Not tracked by an issue.
+- An XMP whose `/Filter` is an indirect reference declares nothing and is removed, since compression decodes it without the document, and [Stream filters](stream-filters.md) then ignores references (*measured* by check-it, 2026-12-22; #443 left this read as it is). Tracked: #512
 - `metadata_items_stripped` can differ between two runs on one file where scripts reach the same nested actions through a shared `/Next` list, since the objects are stripped in an order that changes from run to run: 97 of 3,000 random action graphs, four runs each (*measured* 2026-12-22). No script was left in any of them. The order is #499.
 - With `structural` off no GC runs, so what this pass unlinks is still written as unreferenced objects (inferred).
 - Other stages are not checked against the declared standard; only the strip knobs hold back.
