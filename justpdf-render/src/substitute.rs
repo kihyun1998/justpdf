@@ -46,3 +46,53 @@ pub fn base14_program(name: &[u8]) -> Option<Arc<FontProgramData>> {
 pub fn base14_program(_name: &[u8]) -> Option<Arc<FontProgramData>> {
     None
 }
+
+#[cfg(all(test, feature = "base14-fonts"))]
+mod tests {
+    use super::*;
+    use justpdf_core::font::{Encoding, cff_simple_glyph, standard14_widths};
+    use justpdf_core::ttf_parser::cff;
+
+    #[test]
+    fn standard14_widths_are_the_substitutes_advances() {
+        for name in [
+            "Courier",
+            "Courier-Bold",
+            "Courier-Oblique",
+            "Courier-BoldOblique",
+            "Helvetica",
+            "Helvetica-Bold",
+            "Helvetica-Oblique",
+            "Helvetica-BoldOblique",
+            "Times-Roman",
+            "Times-Bold",
+            "Times-Italic",
+            "Times-BoldItalic",
+            "Symbol",
+            "ZapfDingbats",
+        ] {
+            let program = base14_program(name.as_bytes()).unwrap();
+            let table = cff::Table::parse(&program.data).unwrap();
+            let base = match name {
+                "Symbol" | "ZapfDingbats" => None,
+                _ => Some(Encoding::WinAnsiEncoding),
+            };
+            let widths = standard14_widths(name.as_bytes());
+            let mut compared = 0;
+            for code in 0..=255u8 {
+                // `apple` in the substitute, no glyph in the AFM.
+                if (name, code) == ("Symbol", 0x80) {
+                    continue;
+                }
+                let Some(gid) = cff_simple_glyph(&table, code, base, &[]).filter(|g| g.0 != 0)
+                else {
+                    continue;
+                };
+                let advance = f64::from(table.glyph_width(gid).unwrap());
+                assert_eq!(widths[usize::from(code)], advance, "{name} {code:#04X}");
+                compared += 1;
+            }
+            assert!(compared > 180, "{name}: {compared} codes compared");
+        }
+    }
+}

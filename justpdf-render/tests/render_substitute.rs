@@ -38,6 +38,7 @@ fn dark(px: &[u8], x: usize, y: usize) -> bool {
 mod with_substitutes {
     use super::*;
     use common::Stream;
+    use justpdf_render::render_page_to_svg;
 
     const NIMBUS_SANS: &[u8] = include_bytes!("../fonts/urw/NimbusSans-Regular.cff");
     const NIMBUS_SANS_BOLD: &[u8] = include_bytes!("../fonts/urw/NimbusSans-Bold.cff");
@@ -148,6 +149,35 @@ mod with_substitutes {
             substitute,
             pixels(&non_embedded("Helvetica", &widths_722(), "4848"))
         );
+    }
+
+    #[test]
+    fn without_widths_glyphs_advance_by_the_fonts_afm_widths() {
+        for (base_font, encoding, shown, first, width) in [
+            ("Helvetica-Bold", "", "6969", 105, 278),
+            ("Times-Italic", "", "6D69", 109, 722),
+            ("Helvetica", "/Encoding /WinAnsiEncoding", "E969", 233, 556),
+            (
+                "Helvetica",
+                "/Encoding << /Differences [65 /B] >>",
+                "4169",
+                65,
+                667,
+            ),
+            ("Symbol", "", "6161", 97, 631),
+            ("ZapfDingbats", "", "7878", 120, 138),
+        ] {
+            let widths =
+                |w: u32| format!("{encoding} /FirstChar {first} /LastChar {first} /Widths [{w}]");
+            let without = non_embedded(base_font, encoding, shown);
+            let with = non_embedded(base_font, &widths(width), shown);
+            let wider = non_embedded(base_font, &widths(width + 20), shown);
+            assert!(pixels(&without) == pixels(&with), "{base_font} {encoding}");
+            assert!(pixels(&without) != pixels(&wider), "{base_font} {encoding}");
+            let svg = |doc| render_page_to_svg(doc, 0).unwrap();
+            assert_eq!(svg(&without), svg(&with), "{base_font} {encoding}");
+            assert_ne!(svg(&without), svg(&wider), "{base_font} {encoding}");
+        }
     }
 
     #[test]

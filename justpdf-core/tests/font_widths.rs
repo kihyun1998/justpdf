@@ -1,14 +1,16 @@
-//! Text extraction reads a simple font's indirect `/Widths` and `/FirstChar`.
+//! Text extraction places a simple font's glyphs by its `/Widths`, direct or
+//! indirect, and a Standard 14 font's without `/Widths` by its AFM widths.
 
 use justpdf_core::PdfDocument;
 use justpdf_core::page::get_page;
 use justpdf_core::text::extract_page_text;
 
-/// A one-page PDF showing `(ABC)` at 10 pt from x = 10 in Helvetica as `/F1`,
-/// whose dictionary ends with `entries`; `extra` are objects numbered from 6.
-fn pdf(entries: &str, extra: &[&str]) -> PdfDocument {
-    let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {entries} >>");
-    let content = "BT /F1 10 Tf 10 100 Td (ABC) Tj ET";
+/// A one-page PDF showing the string operand `shown` at 10 pt from x = 10 in
+/// `base_font` as `/F1`, whose dictionary ends with `entries`; `extra` are
+/// objects numbered from 6.
+fn pdf(base_font: &str, entries: &str, shown: &str, extra: &[&str]) -> PdfDocument {
+    let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} {entries} >>");
+    let content = format!("BT /F1 10 Tf 10 100 Td {shown} Tj ET");
     let stream = format!(
         "<< /Length {} >>\nstream\n{content}\nendstream",
         content.len()
@@ -45,11 +47,16 @@ fn pdf(entries: &str, extra: &[&str]) -> PdfDocument {
     PdfDocument::from_bytes(out).unwrap()
 }
 
-/// The x of each extracted character, rounded to 0.01 pt.
+/// The x of each character extracted from `(ABC)` in Helvetica, rounded to
+/// 0.01 pt.
 fn char_xs(entries: &str, extra: &[&str]) -> Vec<f64> {
-    let doc = pdf(entries, extra);
-    let page = get_page(&doc, 0).unwrap();
-    extract_page_text(&doc, &page)
+    xs(&pdf("Helvetica", entries, "(ABC)", extra))
+}
+
+/// The x of each extracted character, rounded to 0.01 pt.
+fn xs(doc: &PdfDocument) -> Vec<f64> {
+    let page = get_page(doc, 0).unwrap();
+    extract_page_text(doc, &page)
         .unwrap()
         .chars
         .iter()
@@ -91,4 +98,101 @@ fn a_widths_reference_that_does_not_resolve_is_ignored() {
     // Object 9 does not exist: Helvetica's built-in widths apply, as with no /Widths.
     let unresolved = char_xs("/FirstChar 65 /LastChar 67 /Widths 9 0 R", &[]);
     assert_eq!(unresolved, char_xs("", &[]));
+}
+
+/// The advance, in 1/1000 units, of the first glyph of `shown`, a string of
+/// two, in `base_font` with no `/Widths`.
+fn advance(base_font: &str, entries: &str, shown: &str) -> f64 {
+    let xs = xs(&pdf(base_font, entries, shown, &[]));
+    assert_eq!(xs.len(), 2, "{base_font} {entries} {shown}");
+    ((xs[1] - xs[0]) * 100.0).round()
+}
+
+#[test]
+fn a_standard_14_font_without_widths_advances_by_its_own_variant() {
+    for (base_font, shown, width) in [
+        ("Helvetica", "(ii)", 222.0),
+        ("Helvetica-Bold", "(ii)", 278.0),
+        ("Helvetica-Oblique", "(ii)", 222.0),
+        ("Helvetica-BoldOblique", "(ii)", 278.0),
+        ("Times-Roman", "(mm)", 778.0),
+        ("Times-Bold", "(mm)", 833.0),
+        ("Times-Italic", "(mm)", 722.0),
+        ("Times-BoldItalic", "(mm)", 778.0),
+        ("Courier-Bold", "(ii)", 600.0),
+        ("ABCDEF+Helvetica-Bold", "(ii)", 278.0),
+    ] {
+        assert_eq!(advance(base_font, "", shown), width, "{base_font}");
+    }
+}
+
+#[test]
+fn a_standard_14_font_without_widths_advances_by_the_glyph_its_encoding_names() {
+    for (entries, shown, width) in [
+        // eacute
+        ("/Encoding /WinAnsiEncoding", "<E9E9>", 556.0),
+        // Eacute in MacRomanEncoding, not in StandardEncoding
+        ("/Encoding /MacRomanEncoding", "<8383>", 667.0),
+        // With no /Encoding, StandardEncoding: AE, quoteright.
+        ("", "<E1E1>", 1000.0),
+        ("", "<2727>", 222.0),
+        // quotesingle
+        ("/Encoding /WinAnsiEncoding", "<2727>", 191.0),
+        ("/Encoding << /Differences [65 /i] >>", "(AA)", 222.0),
+        // A code /Differences does not name keeps the base encoding's name.
+        (
+            "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /i] >>",
+            "<E9E9>",
+            556.0,
+        ),
+    ] {
+        assert_eq!(advance("Helvetica", entries, shown), width, "{entries}");
+    }
+}
+
+#[test]
+fn symbol_and_zapf_dingbats_without_widths_advance_by_their_built_in_encodings() {
+    for (base_font, entries, shown, width) in [
+        // alpha, a1
+        ("Symbol", "", "(aa)", 631.0),
+        ("ZapfDingbats", "", "(!!)", 974.0),
+        // An encoding dictionary without /BaseEncoding keeps the built-in one.
+        (
+            "Symbol",
+            "/Encoding << /Differences [65 /beta] >>",
+            "(aa)",
+            631.0,
+        ),
+        (
+            "Symbol",
+            "/Encoding << /Differences [65 /beta] >>",
+            "(AA)",
+            549.0,
+        ),
+    ] {
+        assert_eq!(
+            advance(base_font, entries, shown),
+            width,
+            "{base_font} {entries}"
+        );
+    }
+}
+
+#[test]
+fn a_glyph_without_an_afm_width_keeps_the_fonts_default() {
+    for (base_font, width) in [
+        ("Helvetica-Bold", 278.0),
+        ("Times-Italic", 250.0),
+        ("Courier", 600.0),
+        ("Symbol", 500.0),
+    ] {
+        let entries = "/Encoding << /Differences [65 /uni0416] >>";
+        assert_eq!(advance(base_font, entries, "(AA)"), width, "{base_font}");
+    }
+}
+
+#[test]
+fn a_standard_14_font_with_widths_keeps_them() {
+    let entries = "/FirstChar 105 /LastChar 105 /Widths [900]";
+    assert_eq!(advance("Helvetica-Bold", entries, "(ii)"), 900.0);
 }

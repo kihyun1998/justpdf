@@ -9,6 +9,7 @@ pub mod opentype;
 mod program;
 pub mod recovery;
 mod standard14;
+mod standard14_tables;
 pub mod subset;
 pub mod type3;
 mod vertical_metrics;
@@ -235,7 +236,7 @@ pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
     let widths = if subtype == b"CIDFontType0" || subtype == b"CIDFontType2" {
         parse_cid_widths(dict)
     } else {
-        parse_widths(dict, &base_font, is_std14)
+        parse_widths(dict, &base_font, is_std14, &differences)
     };
 
     let descriptor = dict
@@ -471,7 +472,12 @@ fn parse_cid_widths(dict: &PdfDict) -> FontWidths {
     }
 }
 
-fn parse_widths(dict: &PdfDict, base_font: &[u8], is_std14: bool) -> FontWidths {
+fn parse_widths(
+    dict: &PdfDict,
+    base_font: &[u8],
+    is_std14: bool,
+    differences: &[(u8, Vec<u8>)],
+) -> FontWidths {
     // Simple font widths
     if let (Some(first_char), Some(widths_arr)) =
         (dict.get_i64(b"FirstChar"), dict.get_array(b"Widths"))
@@ -488,15 +494,16 @@ fn parse_widths(dict: &PdfDict, base_font: &[u8], is_std14: bool) -> FontWidths 
     }
 
     // Standard 14: use built-in widths
-    if is_std14 {
-        let widths = standard14_widths(base_font);
-        if !widths.is_empty() {
-            return FontWidths::Simple {
-                first_char: 0,
-                widths,
-                default_width: 600.0,
-            };
-        }
+    if let Some(font) = standard14::standard14_font(base_font) {
+        return FontWidths::Simple {
+            first_char: 0,
+            widths: standard14::encoded_standard14_widths(
+                font,
+                explicit_base_encoding(dict),
+                differences,
+            ),
+            default_width: 600.0,
+        };
     }
 
     FontWidths::None {

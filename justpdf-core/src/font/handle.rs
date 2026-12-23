@@ -243,7 +243,7 @@ impl FontEntry {
                 encoding,
             } => {
                 let code = encoding.code_or_fallback(ch);
-                super::standard14_widths(base_font.as_bytes())[code as usize]
+                super::standard14::standard14_width_table(base_font.as_bytes())[usize::from(code)]
             }
             FontKind::Embedded { program, .. } => self.glyph(program, ch).advance,
         }

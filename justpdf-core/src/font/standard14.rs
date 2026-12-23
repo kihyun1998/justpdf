@@ -1,3 +1,10 @@
+use std::sync::LazyLock;
+
+use super::encoding_tables::{STANDARD_GLYPH_NAMES, SYMBOL_GLYPH_NAMES, ZAPF_DINGBATS_GLYPH_NAMES};
+use super::recovery::standard14_variant;
+use super::standard14_tables::STANDARD14_GLYPH_WIDTHS;
+use super::{Encoding, encoding_glyph_name};
+
 /// Check if a font name is one of the PDF Standard 14 fonts.
 pub fn is_standard14(name: &[u8]) -> bool {
     // Strip subset prefix (e.g., "ABCDEF+Helvetica" → "Helvetica")
@@ -38,22 +45,84 @@ pub fn standard14_ascent_descent(name: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
-/// Get approximate glyph widths for Standard 14 fonts.
-/// Returns widths for char codes 0-255 in 1/1000 units.
-pub fn standard14_widths(name: &[u8]) -> Vec<f64> {
-    let name = strip_subset_prefix(name);
+/// A Standard 14 font: its name, and its AFM widths by glyph name in 1/1000
+/// units, sorted by name. The Courier fonts list none: every glyph of theirs
+/// has the font's default width.
+pub(super) type Standard14Font = (&'static str, &'static [(&'static str, u16)]);
 
-    if name.starts_with(b"Courier") {
-        // Courier: monospaced, all glyphs 600
-        vec![600.0; 256]
-    } else if name.starts_with(b"Helvetica") {
-        helvetica_widths(name)
-    } else if name.starts_with(b"Times") {
-        times_widths(name)
-    } else {
-        // Symbol, ZapfDingbats, or unknown: use 500 as default
-        vec![500.0; 256]
-    }
+/// The Standard 14 font `name` names, a subset tag aside.
+pub(super) fn standard14_font(name: &[u8]) -> Option<&'static Standard14Font> {
+    let name = strip_subset_prefix(name);
+    STANDARD14_GLYPH_WIDTHS
+        .iter()
+        .find(|(font, _)| font.as_bytes() == name)
+}
+
+/// The AFM widths of a Standard 14 font for char codes 0-255, in 1/1000
+/// units: by WinAnsiEncoding for the Courier, Helvetica and Times families,
+/// by the built-in encoding for Symbol and ZapfDingbats. A code with no glyph
+/// has the width 600 in Courier, 278 in Helvetica, 250 in Times and 500 in the
+/// other two; every code is 500 in a font of another name.
+pub fn standard14_widths(name: &[u8]) -> Vec<f64> {
+    standard14_width_table(name).to_vec()
+}
+
+/// [`standard14_widths`], shared.
+pub(super) fn standard14_width_table(name: &[u8]) -> &'static [f64] {
+    static BY_CODE: LazyLock<Vec<(&str, Vec<f64>)>> = LazyLock::new(|| {
+        STANDARD14_GLYPH_WIDTHS
+            .iter()
+            .map(|font| {
+                let base = match font.0 {
+                    "Symbol" | "ZapfDingbats" => None,
+                    _ => Some(Encoding::WinAnsiEncoding),
+                };
+                (font.0, encoded_standard14_widths(font, base, &[]))
+            })
+            .collect()
+    });
+
+    let table = |name: &[u8]| {
+        BY_CODE
+            .iter()
+            .find(|(font, _)| font.as_bytes() == name)
+            .map(|(_, widths)| widths.as_slice())
+    };
+    let name = strip_subset_prefix(name);
+    table(name)
+        .or_else(|| table(standard14_variant(name)?))
+        .unwrap_or(&[500.0; 256])
+}
+
+/// The widths of `font` for char codes 0-255 under the base encoding
+/// `explicit_base`, if its dictionary names one, and `differences`: each
+/// code's is that of the glyph [`cff_simple_glyph`] draws for it in a program
+/// of that font.
+///
+/// [`cff_simple_glyph`]: super::cff_simple_glyph
+pub(super) fn encoded_standard14_widths(
+    font: &Standard14Font,
+    explicit_base: Option<Encoding>,
+    differences: &[(u8, Vec<u8>)],
+) -> Vec<f64> {
+    let (name, glyph_widths) = *font;
+    let (built_in, default_width) = match name {
+        "Symbol" => (&SYMBOL_GLYPH_NAMES, 500),
+        "ZapfDingbats" => (&ZAPF_DINGBATS_GLYPH_NAMES, 500),
+        _ if name.starts_with("Courier") => (&STANDARD_GLYPH_NAMES, 600),
+        _ if name.starts_with("Helvetica") => (&STANDARD_GLYPH_NAMES, 278),
+        _ => (&STANDARD_GLYPH_NAMES, 250),
+    };
+    (0..=255u8)
+        .map(|code| {
+            let glyph = encoding_glyph_name(code, explicit_base, differences)
+                .unwrap_or(built_in[usize::from(code)]);
+            let width = glyph_widths
+                .binary_search_by_key(&glyph, |&(name, _)| name)
+                .map_or(default_width, |i| glyph_widths[i].1);
+            f64::from(width)
+        })
+        .collect()
 }
 
 /// `name` without its subset tag: six upper-case letters and `+`.
@@ -63,103 +132,6 @@ pub(super) fn strip_subset_prefix(name: &[u8]) -> &[u8] {
     } else {
         name
     }
-}
-
-/// Simplified Helvetica widths (most common glyphs).
-fn helvetica_widths(_variant: &[u8]) -> Vec<f64> {
-    let mut w = vec![278.0; 256]; // default width
-
-    // Space and common ASCII
-    w[32] = 278.0; // space
-    w[33] = 278.0; // !
-    w[34] = 355.0; // "
-    w[35] = 556.0; // #
-    w[36] = 556.0; // $
-    w[37] = 889.0; // %
-    w[38] = 667.0; // &
-    w[39] = 191.0; // '
-    w[40] = 333.0; // (
-    w[41] = 333.0; // )
-    w[42] = 389.0; // *
-    w[43] = 584.0; // +
-    w[44] = 278.0; // ,
-    w[45] = 333.0; // -
-    w[46] = 278.0; // .
-    w[47] = 278.0; // /
-
-    // Digits 0-9: all 556
-    for w_i in &mut w[48..=57] {
-        *w_i = 556.0;
-    }
-
-    w[58] = 278.0; // :
-    w[59] = 278.0; // ;
-    w[60] = 584.0; // <
-    w[61] = 584.0; // =
-    w[62] = 584.0; // >
-    w[63] = 556.0; // ?
-    w[64] = 1015.0; // @
-
-    // Uppercase A-Z
-    let upper = [
-        667.0, 667.0, 722.0, 722.0, 667.0, 611.0, 778.0, 722.0, 278.0, 500.0, 667.0, 556.0, 833.0,
-        722.0, 778.0, 667.0, 778.0, 722.0, 667.0, 611.0, 722.0, 667.0, 944.0, 667.0, 667.0, 611.0,
-    ];
-    for (i, &width) in upper.iter().enumerate() {
-        w[65 + i] = width;
-    }
-
-    // Lowercase a-z
-    let lower = [
-        556.0, 556.0, 500.0, 556.0, 556.0, 278.0, 556.0, 556.0, 222.0, 222.0, 500.0, 222.0, 833.0,
-        556.0, 556.0, 556.0, 556.0, 333.0, 500.0, 278.0, 556.0, 500.0, 722.0, 500.0, 500.0, 500.0,
-    ];
-    for (i, &width) in lower.iter().enumerate() {
-        w[97 + i] = width;
-    }
-
-    w
-}
-
-/// Simplified Times-Roman widths.
-fn times_widths(_variant: &[u8]) -> Vec<f64> {
-    let mut w = vec![250.0; 256]; // default width
-
-    w[32] = 250.0; // space
-    w[33] = 333.0; // !
-    w[34] = 408.0; // "
-    w[35] = 500.0; // #
-    w[36] = 500.0; // $
-    w[37] = 833.0; // %
-    w[38] = 778.0; // &
-    w[39] = 180.0; // '
-    w[40] = 333.0; // (
-    w[41] = 333.0; // )
-
-    // Digits 0-9: all 500
-    for w_i in &mut w[48..=57] {
-        *w_i = 500.0;
-    }
-
-    // Uppercase A-Z (Times-Roman approximate)
-    let upper = [
-        722.0, 667.0, 667.0, 722.0, 611.0, 556.0, 722.0, 722.0, 333.0, 389.0, 722.0, 611.0, 889.0,
-        722.0, 722.0, 556.0, 722.0, 667.0, 556.0, 611.0, 722.0, 722.0, 944.0, 722.0, 722.0, 611.0,
-    ];
-    for (i, &width) in upper.iter().enumerate() {
-        w[65 + i] = width;
-    }
-
-    // Lowercase a-z (Times-Roman approximate)
-    let lower = [
-        444.0, 500.0, 444.0, 500.0, 444.0, 333.0, 500.0, 500.0, 278.0, 278.0, 500.0, 278.0, 778.0,
-        500.0, 500.0, 500.0, 500.0, 333.0, 389.0, 278.0, 500.0, 500.0, 722.0, 500.0, 500.0, 444.0,
-    ];
-    for (i, &width) in lower.iter().enumerate() {
-        w[97 + i] = width;
-    }
-
-    w
 }
 
 #[cfg(test)]
@@ -197,5 +169,40 @@ mod tests {
         assert_eq!(widths[32], 278.0); // space
         assert_eq!(widths[65], 667.0); // A
         assert_eq!(widths[97], 556.0); // a
+    }
+
+    #[test]
+    fn text_font_widths_are_by_win_ansi_code() {
+        let widths = standard14_widths(b"Helvetica-Bold");
+        assert_eq!(widths[0x69], 278.0); // i
+        assert_eq!(widths[0x80], 556.0); // Euro
+        assert_eq!(widths[0x97], 1000.0); // emdash
+        assert_eq!(standard14_widths(b"Times-Italic")[0xE9], 444.0); // eacute
+    }
+
+    #[test]
+    fn symbol_and_zapf_dingbats_widths_are_by_built_in_code() {
+        assert_eq!(standard14_widths(b"Symbol")[0x61], 631.0); // alpha
+        assert_eq!(standard14_widths(b"ZapfDingbats")[0x21], 974.0); // a1
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_family_takes_the_variant_its_style_words_pick() {
+        for (name, variant) in [
+            (&b"Helvetica-Narrow-Bold"[..], &b"Helvetica-Bold"[..]),
+            (b"Times-BoldOblique", b"Times-BoldItalic"),
+            (b"ABCDEF+Times", b"Times-Roman"),
+        ] {
+            assert_eq!(standard14_widths(name), standard14_widths(variant));
+        }
+        assert_ne!(
+            standard14_widths(b"Helvetica-Bold"),
+            standard14_widths(b"Helvetica")
+        );
+    }
+
+    #[test]
+    fn a_name_of_no_family_is_500_throughout() {
+        assert_eq!(standard14_widths(b"Arial"), vec![500.0; 256]);
     }
 }

@@ -90,6 +90,25 @@ fn strip_subset_prefix(name: &[u8]) -> &[u8] {
     }
 }
 
+/// The Standard 14 font `name`, without a subset tag, stands for: the variant
+/// its style words pick for a name that starts with Courier, Helvetica or
+/// Times, Symbol and ZapfDingbats for exactly those names, else `None`.
+pub(super) fn standard14_variant(name: &[u8]) -> Option<&'static [u8]> {
+    let family = match name {
+        b"Symbol" => return Some(b"Symbol"),
+        b"ZapfDingbats" => return Some(b"ZapfDingbats"),
+        n if n.starts_with(b"Courier") => "Courier",
+        n if n.starts_with(b"Helvetica") => "Helvetica",
+        n if n.starts_with(b"Times") => "Times",
+        _ => return None,
+    };
+    Some(select_variant(
+        family,
+        is_bold_name(name),
+        is_italic_name(name),
+    ))
+}
+
 /// Select the appropriate Standard 14 variant given a base family and style flags.
 fn select_variant(family: &str, bold: bool, italic: bool) -> &'static [u8] {
     match family {
@@ -134,22 +153,10 @@ pub fn find_substitute(font_name: &[u8]) -> &'static [u8] {
 
     // Exact Standard 14 names pass through (but callers would normally not
     // reach here for those).
-    if super::standard14::is_standard14(font_name) {
-        // Return the canonical name. We match on the stripped name.
-        return match name {
-            n if n.starts_with(b"Courier") => {
-                select_variant("Courier", is_bold_name(n), is_italic_name(n))
-            }
-            n if n.starts_with(b"Helvetica") => {
-                select_variant("Helvetica", is_bold_name(n), is_italic_name(n))
-            }
-            n if n.starts_with(b"Times") => {
-                select_variant("Times", is_bold_name(n), is_italic_name(n))
-            }
-            b"Symbol" => b"Symbol",
-            b"ZapfDingbats" => b"ZapfDingbats",
-            _ => b"Helvetica",
-        };
+    if super::standard14::is_standard14(font_name)
+        && let Some(variant) = standard14_variant(name)
+    {
+        return variant;
     }
 
     // Special symbol/dingbats fonts first — these should not be mapped to text fonts.
@@ -229,23 +236,15 @@ pub fn find_substitute(font_name: &[u8]) -> &'static [u8] {
 
 /// Get a fallback `FontInfo` using a Standard 14 substitute.
 ///
-/// This creates a usable `FontInfo` with approximate widths from the
-/// selected Standard 14 font, suitable for rendering when the original
+/// This creates a usable `FontInfo` with the widths of the selected
+/// Standard 14 font, suitable for rendering when the original
 /// font data is missing or damaged.
 pub fn fallback_font_info(font_name: &[u8]) -> FontInfo {
     let substitute = find_substitute(font_name);
-    let widths_vec = standard14_widths(substitute);
-
-    let widths = if widths_vec.is_empty() {
-        FontWidths::None {
-            default_width: 500.0,
-        }
-    } else {
-        FontWidths::Simple {
-            first_char: 0,
-            widths: widths_vec,
-            default_width: 600.0,
-        }
+    let widths = FontWidths::Simple {
+        first_char: 0,
+        widths: standard14_widths(substitute),
+        default_width: 600.0,
     };
 
     let bold = is_bold_name(font_name);

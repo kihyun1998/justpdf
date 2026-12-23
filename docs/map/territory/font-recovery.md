@@ -18,7 +18,7 @@ Status: from reading the source; no record.
 - **Input bound.** The name comes from the file; matching is linear in its length over a fixed list of patterns (inferred).
 
 ## Code
-- `justpdf-core/src/font/recovery.rs` — `find_substitute`, `fallback_font_info`, `select_variant`, `is_bold_name`, `is_italic_name`, `is_monospace_name`, `is_serif_name`, `is_symbol_name`, `is_dingbats_name`, `contains_ci`, `strip_subset_prefix`
+- `justpdf-core/src/font/recovery.rs` — `find_substitute`, `fallback_font_info`, `standard14_variant`, `select_variant`, `is_bold_name`, `is_italic_name`, `is_monospace_name`, `is_serif_name`, `is_symbol_name`, `is_dingbats_name`, `contains_ci`, `strip_subset_prefix`
 - `justpdf-render/src/interpreter.rs` — `resolve_font` (the substitution call)
 - `justpdf-render/src/substitute.rs` — `base14_program`
 
@@ -32,8 +32,8 @@ Measured: the 8 tests in `justpdf-render/tests/render_substitute.rs` pass at 88b
 
 ## Blast radius
 - [Glyph rendering](glyph-rendering.md) — draws a simple font with no usable program from the URW program for the name `find_substitute` returns; a change to the name rules changes which face such text is drawn in.
-- [Font loading](font-loading.md) — the substitute draws with the font's `/Widths`, or with the approximate `standard14_widths` when it has none; a substitute whose real advances differ from those widths shows uneven spacing (#292).
-- [Text extraction](text-extraction.md) — does not substitute; widths for a font without `/Widths` come from `parse_font_info`, not from here.
+- [Font loading](font-loading.md) — the substitute draws with the font's `/Widths`, or, for a Standard 14 font without them, with its AFM widths; a substitute whose real advances differ from those widths shows uneven spacing. Where they differ is listed there.
+- [Text extraction](text-extraction.md) — does not substitute; widths for a font without `/Widths` come from `parse_font_info`, which finds a Standard 14 font by its exact name and does not read the name rules here. `standard14_widths` does, through `standard14_variant`, for a name that only starts with a family.
 
 ## Known holes / open
 - A non-embedded Type0 (CJK) font gets no substitute and is drawn as boxes. Tracked: #293.

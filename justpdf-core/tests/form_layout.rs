@@ -202,6 +202,21 @@ fn q_centres_or_right_aligns_the_value_and_the_widget_q_comes_first() {
 }
 
 #[test]
+fn punctuation_in_a_value_is_measured_by_its_glyphs_widths() {
+    // Two underscores, 556 each.
+    let width = 1.112 * 10.0;
+    let mut m = modifier(vec![("Helv", helvetica())], Vec::new());
+    for da in [Some("/Helv 10 Tf 0 g"), None] {
+        let mut f = field(&mut m, FieldType::Text, "__", "", Vec::new());
+        f.default_appearance = da.map(str::to_string);
+        f.quadding = 2;
+        let td = operands(&content(&mut m, &f), "Td");
+        let x = BOX[0] + BOX[2] - width - 2.0;
+        assert!(close(td[0], x), "{da:?}: {td:?}, expected {x}");
+    }
+}
+
+#[test]
 fn the_acroform_q_applies_to_a_field_without_its_own() {
     let mut m = modifier(
         vec![("Helv", helvetica())],
