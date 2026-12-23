@@ -11,7 +11,7 @@ Each site reads its own value with `get_i64`, `as_i64` or a match and picks its 
 - [Object model](../territory/object-model.md) — the reader itself.
 
 ## Where it does not hold yet
-- [Encryption model](../territory/encryption-model.md) — `EncryptionDict::from_dict` reads `/Length` with `get_i64` (*inferred*). Tracked: #445
+- [Encryption model](../territory/encryption-model.md) — `EncryptionDict::from_dict` reads `/Length` with `get_i64` (*inferred*). Tracked: #516
 - Four sites that match `PdfObject::Integer` themselves (*measured* 2026-12-23, #442's review). Tracked: #516
   - `object/mod.rs`, a stream's `/Length`: with `endstream` inside the data, `20.0` cuts it to 4 bytes where `20` gives 20.
   - `form/parse.rs`, `/MaxLen`: `10.0` reads as 0, and a parent's value is lost.
