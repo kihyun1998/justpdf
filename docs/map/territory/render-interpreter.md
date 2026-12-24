@@ -11,7 +11,7 @@ The rules below come from reading the source and from the issues cited; no decis
 
 - **There is no device abstraction.** `RenderInterpreter` holds a `&mut PixmapDevice` directly, and the crate defines no device `trait` (inferred, `grep trait` over `justpdf-render/src`). It also reaches into `PixmapDevice::pixmap`: transparency groups, soft masks and tiles swap their own pixmap in, and shadings write pixels into it. SVG output is not a device but a second interpreter ([SVG renderer](svg-renderer.md)).
 - **`execute_op` is one `match` on the operator string.** An operator it does not name falls to `_ => {}` and is ignored, `ri` and `i` included, so rendering intent and flatness are not applied (inferred, `execute_op`).
-- `Tr` is read only to test for invisible text (`TextState::is_invisible`): mode 3, and for a Type3 font as [its note](type3-fonts.md) says. Modes 1 and 2 fill instead of stroking, and modes 4–7 add no clip (inferred).
+- `Tr` is read only to test for invisible text (`TextState::is_invisible`): mode 3, and for a Type3 font as [its note](type3-fonts.md) says. Modes 1 and 2 fill instead of stroking, and modes 4–7 add no clip (inferred); mode 7, which should paint nothing, paints as mode 0 does (*measured* 2026-12-24 at 89f8256, Helvetica). Tracked: #524
 - `d0`/`d1` are no-ops in the dispatch: what they mean is in [Type3 fonts](type3-fonts.md).
 - `v` takes its first control point from its own first operand pair instead of the current point, which the dispatch does not track; the code comment calls it lossy (inferred, the `v` arm of `execute_op`).
 - **`cs`/`CS` resolve a colour space by name** (`colour_space`, #231). DeviceGray/RGB/CMYK (and `G`/`RGB`/`CMYK`) by name; `/Pattern` as the pattern space; any other name is looked up in the current scope's `/Resources /ColorSpace` (forms, patterns and annotation appearances included) and resolved with `ColorSpace::resolve`. A name with no resource is DeviceRGB (re-verified, `colour_space`).
@@ -62,7 +62,7 @@ ISO 32000-2 §8.6.8 for the initial colour a colour space sets (#231). No compar
 
 ## Known holes / open
 - `interpreter.rs` has three unit tests, all for `mask_bounds`; `graphics_state.rs` and `resources.rs` have none. The behaviour is pinned by integration tests that read pixels (about 40 files under `tests/`; measured 2026-10-30: `cargo test -p justpdf-render --features parallel` passes at `88b2a08`).
-- Rendering intent (`ri`, `/RI`), flatness (`i`, `/FL`) and text render modes other than 0 and 3 are not applied (inferred, above).
+- Rendering intent (`ri`, `/RI`), flatness (`i`, `/FL`) and text render modes other than 0 and 3 are not applied (inferred, above). Modes 4 to 7 are tracked: #524
 - Tiles and soft mask forms do not count toward `nesting_depth`; a long chain of distinct ones nests without limit (inferred, not measured).
 - Vertical writing (WMode 1) is drawn as a horizontal run. Tracked: #324
 - Word spacing is added to every code 32, including a two-byte code of a Type0 font (inferred, `render_text_string`). Tracked: #324

@@ -1477,6 +1477,11 @@ impl<'a> RenderInterpreter<'a> {
             }
         }
 
+        let has_own_mask = dict.get(b"SMask").is_some() || dict.get(b"Mask").is_some();
+        if has_own_mask {
+            premultiply(&mut rgba_data);
+        }
+
         let img_pixmap = match tiny_skia::Pixmap::from_vec(rgba_data, size) {
             Some(p) => p,
             None => return Ok(()),
@@ -1497,7 +1502,7 @@ impl<'a> RenderInterpreter<'a> {
             .concat(&self.page_transform);
 
         let bm = self.blend_mode();
-        let mask = if dict.get(b"SMask").is_some() || dict.get(b"Mask").is_some() {
+        let mask = if has_own_mask {
             self.state.clip.clone()
         } else {
             self.draw_mask()
@@ -2713,6 +2718,15 @@ fn image_to_rgba(img: &image::DecodedImage) -> Vec<u8> {
         .chunks_exact(3)
         .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
         .collect()
+}
+
+/// tiny-skia takes pixels whose colour is multiplied by their alpha.
+fn premultiply(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let color =
+            tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3]).premultiply();
+        pixel.copy_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+    }
 }
 
 /// Parse a CIDToGIDMap stream: 2 bytes (big-endian) per CID entry.

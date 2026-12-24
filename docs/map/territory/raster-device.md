@@ -24,7 +24,7 @@ Read from the source; no record states it.
 **None.**
 
 ## Cross-cutting invariants
-**None.**
+- [Premultiplied pixels](../invariant/premultiplied-pixels.md)
 
 ## Blast radius
 - [Render interpreter](render-interpreter.md) — swaps and writes `pixmap` directly, so it assumes one page-sized tiny-skia pixmap behind the device.

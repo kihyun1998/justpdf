@@ -68,6 +68,51 @@ fn a_flate_explicit_mask_masks_part_of_the_image() {
     assert_ne!(rgb(&doc, 25, 50), rgb(&doc, 75, 50));
 }
 
+/// The colour an 8×8 image of `colour`, masked by the 8×8 image `mask` its
+/// `/{key}` names, leaves on a ground painted by `ground`.
+fn masked_image_on(ground: &str, colour: [u8; 3], key: &str, mask: Obj<'_>) -> [u8; 3] {
+    let [r, g, b] = colour;
+    let dict = format!("{RGB_8X8} /Filter [/ASCIIHexDecode /FlateDecode] /{key} 6 0 R");
+    let doc = page(
+        "<< /XObject << /Im0 5 0 R >> >>",
+        &format!("{ground} 0 0 100 100 re f q 100 0 0 100 0 0 cm /Im0 Do Q"),
+        vec![Stream(&dict, &hex_flate(&solid(r, g, b, 64))), mask],
+    );
+    rgb(&doc, 50, 50)
+}
+
+const BLACK_GROUND: &str = "0 g";
+const WHITE_GROUND: &str = "1 g";
+const GRAY_8X8: &str = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/ASCIIHexDecode /FlateDecode]";
+
+#[test]
+fn a_fully_masked_image_leaves_the_ground_as_it_is() {
+    let smask = hex_flate(&[0; 64]);
+    let mask = hex_flate(&[0xFF; 8]);
+    let mask_dict = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ImageMask true /Filter [/ASCIIHexDecode /FlateDecode]";
+    for (ground, expected) in [(BLACK_GROUND, [0, 0, 0]), (WHITE_GROUND, WHITE)] {
+        for (key, dict, data) in [("SMask", GRAY_8X8, &smask), ("Mask", mask_dict, &mask)] {
+            assert_eq!(
+                masked_image_on(ground, [200, 0, 0], key, Stream(dict, data)),
+                expected,
+                "/{key} on {ground}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_half_transparent_image_mixes_with_the_ground() {
+    let smask = hex_flate(&[0x80; 64]);
+    for (ground, expected) in [(BLACK_GROUND, [50, 50, 0]), (WHITE_GROUND, [177, 177, 127])] {
+        let got = masked_image_on(ground, [100, 100, 0], "SMask", Stream(GRAY_8X8, &smask));
+        assert!(
+            (0..3).all(|c| got[c].abs_diff(expected[c]) <= 1),
+            "on {ground}: {got:?} is not {expected:?}"
+        );
+    }
+}
+
 #[test]
 fn a_flate_stencil_mask_paints_only_its_marked_samples() {
     // Each row: the left four samples 0 (painted), the right four 1.
