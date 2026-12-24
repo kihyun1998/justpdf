@@ -3,19 +3,25 @@
 //! `/M` and `/ContactInfo` in the signature dictionary, so `detect_signatures`
 //! finds it and `verify_signature` accepts it (#37).
 
+#[path = "common/false_count.rs"]
+mod false_count;
 #[path = "common/missing.rs"]
 mod missing;
 #[path = "common/pdf.rs"]
 mod pdf;
+#[path = "common/shared_nodes.rs"]
+mod shared_nodes;
 #[path = "common/signer.rs"]
 mod signer;
 
+use false_count::page_tree_with_an_inner_count;
 use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::object::{IndirectRef, PdfObject};
 use justpdf_core::sign::{SigningOptions, detect_signatures, sign_pdf, verify_signature};
 use missing::without_object;
 use pdf::pdf;
+use shared_nodes::{PAGES, shared_node_page_tree};
 use signer::{CERT, KEY};
 
 const ONE_PAGE: &[(u32, &str)] = &[
@@ -221,6 +227,43 @@ fn the_widget_goes_on_the_chosen_page_only() {
     assert_eq!(
         widget.as_dict().unwrap().get(b"P"),
         Some(&PdfObject::Reference(obj(4)))
+    );
+}
+
+fn sign_page(source: &[(u32, String)], page: usize) -> Result<Vec<u8>, JustPdfError> {
+    let options = SigningOptions {
+        page,
+        ..Default::default()
+    };
+    sign_pdf(&pdf(source), KEY, &[CERT], &options)
+}
+
+#[test]
+fn signing_is_refused_where_the_pages_cannot_be_listed() {
+    let damaged = page_tree_with_an_inner_count("/Kids [30 0 R 20 0 R 99 0 R] /Count 3", 1, "");
+    let result = sign_page(&damaged, 1).map(|signed| signed.len());
+    assert!(
+        matches!(result, Err(JustPdfError::InvalidObject { .. })),
+        "{result:?}"
+    );
+
+    let result = sign_page(&shared_node_page_tree(), PAGES - 1).map(|signed| signed.len());
+    assert!(
+        matches!(result, Err(JustPdfError::LimitExceeded { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_index_past_the_listed_pages_is_not_signed_under_a_count_that_is_too_large() {
+    let source = page_tree_with_an_inner_count("/Kids [30 0 R 20 0 R] /Count 6", 5, "");
+    let result = sign_page(&source, 5).map(|signed| signed.len());
+    assert!(
+        matches!(
+            result,
+            Err(JustPdfError::PageOutOfRange { index: 5, count: 3 })
+        ),
+        "{result:?}"
     );
 }
 

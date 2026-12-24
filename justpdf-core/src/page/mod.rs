@@ -106,6 +106,12 @@ pub struct PageInfo {
 
 /// Walk the page tree and collect all pages in order.
 ///
+/// This expands the whole tree and does not read `/Count`, unlike
+/// [`page_count`] and [`get_page`]. Where a file lists the same nodes many
+/// times under an honest `/Count` of N, `page_count` is N and
+/// `get_page(doc, N - 1)` finds the last page, while this can fail with
+/// `LimitExceeded`.
+///
 /// Fails with `CircularReference` when a `/Pages` node lists one of its own
 /// ancestors as a kid, and with `LimitExceeded` when shared nodes make the
 /// walk read more than a few times the size of the tree.
@@ -142,8 +148,20 @@ pub fn collect_pages(doc: &PdfDocument) -> Result<Vec<PageInfo>> {
     Ok(pages)
 }
 
-/// Get the total page count from the Pages dict /Count; 0 when it is
-/// missing or negative.
+/// Get the number of pages: the root `/Count` of the page tree, or, where that
+/// is not a non-negative integer, the number of pages a walk of the tree counts.
+///
+/// A usable root `/Count` is returned as it is, without checking it against the
+/// tree, so [`collect_pages`] can find another number of pages, or fail.
+///
+/// The walk does not read the `/Count` of inner nodes, by which [`get_page`]
+/// skips subtrees; where one is false, `get_page` can find no page at an index
+/// below this number. [`find_page`] finds one.
+///
+/// The walk fails with `CircularReference` when a `/Pages` node lists one of
+/// its own ancestors as a kid, with `LimitExceeded` when shared nodes make it
+/// read more than a few times the size of the tree, and with `InvalidObject`
+/// when a node is not a dictionary.
 pub fn page_count(doc: &PdfDocument) -> Result<usize> {
     let catalog_ref = doc
         .catalog_ref()
@@ -170,7 +188,49 @@ pub fn page_count(doc: &PdfDocument) -> Result<usize> {
         detail: "Pages is not a dict".into(),
     })?;
 
-    Ok(subtree_count(pages_dict).unwrap_or(0))
+    match subtree_count(pages_dict) {
+        Some(count) => Ok(count),
+        None => count_pages(
+            doc,
+            &pages_ref,
+            false,
+            &mut HashSet::new(),
+            &mut VisitBudget::default(),
+        ),
+    }
+}
+
+fn is_page(dict: &PdfDict, inherits_media_box: bool) -> bool {
+    dict.get_name(b"Type") == Some(b"Page") || dict.contains_key(b"MediaBox") || inherits_media_box
+}
+
+fn count_pages(
+    doc: &PdfDocument,
+    node_ref: &IndirectRef,
+    inherits_media_box: bool,
+    ancestors: &mut HashSet<IndirectRef>,
+    budget: &mut VisitBudget,
+) -> Result<usize> {
+    let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
+    let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
+        offset: 0,
+        detail: "page tree node is not a dict".into(),
+    })?;
+
+    if dict.get_name(b"Type") != Some(b"Pages") {
+        return Ok(usize::from(is_page(dict, inherits_media_box)));
+    }
+
+    let inherits_media_box = inherits_media_box || own_media_box(dict).is_some();
+    enter_pages_node(ancestors, node_ref)?;
+    let mut count = 0;
+    for kid in dict.get_array(b"Kids").into_iter().flatten() {
+        if let Some(kid_ref) = kid.as_reference() {
+            count += count_pages(doc, kid_ref, inherits_media_box, ancestors, budget)?;
+        }
+    }
+    ancestors.remove(node_ref);
+    Ok(count)
 }
 
 /// A `/Pages` node's `/Count`, when it is a non-negative integer.
@@ -180,12 +240,18 @@ fn subtree_count(dict: &PdfDict) -> Option<usize> {
 
 /// Get a single page by 0-based index without collecting all pages.
 ///
+/// Pages are numbered by `/Count`: a subtree is skipped as holding as many
+/// pages as its `/Count` says. Where one is false, the index of a page here is
+/// not its index in [`collect_pages`]; [`find_page`] follows that one.
+///
 /// This walks the page tree, counting pages as it goes, and returns the
 /// `PageInfo` for the requested page as soon as it is found.  For documents
 /// with many pages this avoids allocating and resolving every page object when
 /// only a single page is needed.
 ///
-/// A `/Count` that is missing or negative skips no subtree.
+/// A `/Count` that is missing or negative skips no subtree. Any other is
+/// trusted, so this can find a page of a file whose tree [`collect_pages`]
+/// refuses to expand.
 ///
 /// Fails with `PageOutOfRange` when `index` is not below the root `/Count`,
 /// or, where the root has no `/Count`, when the tree holds no page at
@@ -252,6 +318,31 @@ pub fn get_page(doc: &PdfDocument, index: usize) -> Result<PageInfo> {
     })
 }
 
+/// Get a single page by the 0-based index it has in [`collect_pages`]'s list.
+///
+/// Where `collect_pages` fails, or its list holds no page at `index`, this is
+/// what [`get_page`] returns: its page, such as one of a tree `collect_pages`
+/// refuses to expand, or its error, such as `PageOutOfRange` past the last page.
+///
+/// Every call walks the page tree. To look up many pages, call `collect_pages`
+/// once and `get_page` for the indices its list does not give.
+pub fn find_page(doc: &PdfDocument, index: usize) -> Result<PageInfo> {
+    let pages = collect_pages(doc).unwrap_or_default();
+    match pages.into_iter().nth(index) {
+        Some(page) => Ok(page),
+        None => get_page(doc, index),
+    }
+}
+
+pub(crate) fn listed_page(doc: &PdfDocument, index: usize) -> Result<PageInfo> {
+    let pages = collect_pages(doc)?;
+    let count = pages.len();
+    pages
+        .into_iter()
+        .nth(index)
+        .ok_or(JustPdfError::PageOutOfRange { index, count })
+}
+
 /// Recursively walk the page tree looking for the page at `target` index.
 /// `counter` tracks how many leaf pages have been seen so far.
 /// Returns `Ok(Some(page))` as soon as the target page is found, or
@@ -306,10 +397,7 @@ fn walk_page_tree_find(
             ancestors.remove(node_ref);
             Ok(None)
         }
-        _ if node_type == b"Page"
-            || dict.contains_key(b"MediaBox")
-            || inherited.media_box.is_some() =>
-        {
+        _ if is_page(dict, inherited.media_box.is_some()) => {
             let current_index = *counter;
             *counter += 1;
 
@@ -361,11 +449,7 @@ impl InheritedAttrs {
     fn with_overrides(&self, dict: &PdfDict) -> Self {
         let mut child = self.clone();
 
-        if let Some(arr) = dict.get_array(b"MediaBox")
-            && let Some(rect) = Rect::from_pdf_array(arr)
-        {
-            child.media_box = Some(rect);
-        }
+        child.media_box = own_media_box(dict).or(child.media_box);
         if let Some(arr) = dict.get_array(b"CropBox")
             && let Some(rect) = Rect::from_pdf_array(arr)
         {
@@ -380,6 +464,10 @@ impl InheritedAttrs {
 
         child
     }
+}
+
+fn own_media_box(dict: &PdfDict) -> Option<Rect> {
+    dict.get_array(b"MediaBox").and_then(Rect::from_pdf_array)
 }
 
 /// Records `node_ref` as an ancestor of the kids about to be walked.
@@ -429,10 +517,7 @@ fn walk_page_tree(
             }
             ancestors.remove(node_ref);
         }
-        _ if node_type == b"Page"
-            || dict.contains_key(b"MediaBox")
-            || inherited.media_box.is_some() =>
-        {
+        _ if is_page(dict, inherited.media_box.is_some()) => {
             let updated = inherited.with_overrides(dict);
 
             let media_box = updated.media_box.unwrap_or(Rect {

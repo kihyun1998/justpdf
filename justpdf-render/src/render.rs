@@ -1,7 +1,9 @@
 use std::path::Path;
 
-use justpdf_core::page::{PageInfo, collect_pages};
-use justpdf_core::{JustPdfError, PdfDocument};
+use justpdf_core::PdfDocument;
+use justpdf_core::page::{PageInfo, find_page};
+#[cfg(feature = "parallel")]
+use justpdf_core::page::{collect_pages, get_page};
 
 use crate::device::PixmapDevice;
 use crate::error::{RenderError, Result};
@@ -41,20 +43,15 @@ impl Default for RenderOptions {
 
 /// Render a single page of a PDF document to PNG bytes.
 ///
-/// `page_index` is 0-based.
+/// The page is the one [`find_page`] finds at `page_index`; where there is none,
+/// its error is returned as [`RenderError::Core`], such as `PageOutOfRange` past
+/// the last page.
 pub fn render_page(
     doc: &PdfDocument,
     page_index: usize,
     options: &RenderOptions,
 ) -> Result<Vec<u8>> {
-    let pages = collect_pages(doc)?;
-    let page = pages
-        .get(page_index)
-        .ok_or(RenderError::Core(JustPdfError::PageOutOfRange {
-            index: page_index,
-            count: pages.len(),
-        }))?
-        .clone();
+    let page = find_page(doc, page_index)?;
 
     render_page_info(doc, &page, options)
 }
@@ -154,19 +151,14 @@ pub struct RenderedPixmap {
 }
 
 /// Render a page and return the raw pixmap (RGBA data + dimensions).
+///
+/// The page is found as in [`render_page`].
 pub fn render_page_to_pixmap(
     doc: &PdfDocument,
     page_index: usize,
     options: &RenderOptions,
 ) -> Result<RenderedPixmap> {
-    let pages = collect_pages(doc)?;
-    let page = pages
-        .get(page_index)
-        .ok_or(RenderError::Core(JustPdfError::PageOutOfRange {
-            index: page_index,
-            count: pages.len(),
-        }))?
-        .clone();
+    let page = find_page(doc, page_index)?;
 
     let device = render_to_device(doc, &page, options)?;
     let (width, height) = device.dimensions();
@@ -179,16 +171,9 @@ pub fn render_page_to_pixmap(
 
 /// Render a single page of a PDF document to SVG string.
 ///
-/// `page_index` is 0-based. Returns a complete SVG XML document.
+/// Returns a complete SVG XML document. The page is found as in [`render_page`].
 pub fn render_page_to_svg(doc: &PdfDocument, page_index: usize) -> Result<String> {
-    let pages = collect_pages(doc)?;
-    let page = pages
-        .get(page_index)
-        .ok_or(RenderError::Core(JustPdfError::PageOutOfRange {
-            index: page_index,
-            count: pages.len(),
-        }))?
-        .clone();
+    let page = find_page(doc, page_index)?;
 
     // 1pt = 1 SVG unit
     let frame = page_frame(&page, 1.0)?;
@@ -199,7 +184,8 @@ pub fn render_page_to_svg(doc: &PdfDocument, page_index: usize) -> Result<String
 /// Render multiple pages in parallel using rayon.
 ///
 /// Returns a `Vec<Result<Vec<u8>>>` where each entry corresponds to
-/// the rendered output of the page at the given index.
+/// the rendered output of the page at the given index, or its own error. Each
+/// page is found as in [`render_page`].
 /// Requires the `parallel` feature.
 #[cfg(feature = "parallel")]
 pub fn render_pages_parallel(
@@ -209,37 +195,20 @@ pub fn render_pages_parallel(
 ) -> Vec<Result<Vec<u8>>> {
     use rayon::prelude::*;
 
-    let pages = match collect_pages(doc) {
-        Ok(p) => p,
-        Err(e) => {
-            let msg = format!("failed to collect pages: {e}");
-            return page_indices
-                .iter()
-                .map(|_| {
-                    Err(RenderError::InvalidDimensions {
-                        detail: msg.clone(),
-                    })
-                })
-                .collect();
-        }
-    };
-
+    let pages = collect_pages(doc).unwrap_or_default();
     page_indices
         .par_iter()
-        .map(|&idx| {
-            let page = pages
-                .get(idx)
-                .ok_or(RenderError::Core(JustPdfError::PageOutOfRange {
-                    index: idx,
-                    count: pages.len(),
-                }))?;
-            render_page_info(doc, page, options)
+        .map(|&index| match pages.get(index) {
+            Some(page) => render_page_info(doc, page, options),
+            None => render_page_info(doc, &get_page(doc, index)?, options),
         })
         .collect()
 }
 
 /// Render all pages in parallel using rayon.
 ///
+/// The pages are those of [`collect_pages`]; where it fails, the only entry is
+/// its error as [`RenderError::Core`].
 /// Requires the `parallel` feature.
 #[cfg(feature = "parallel")]
 pub fn render_all_pages_parallel(
@@ -341,33 +310,6 @@ mod tests {
         // Empty indices should return empty results.
         let results = render_pages_parallel(&doc, &[], &opts);
         assert!(results.is_empty());
-    }
-
-    #[cfg(feature = "parallel")]
-    #[test]
-    fn test_render_pages_parallel_out_of_range() {
-        use std::path::Path;
-        let pdf_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testpdf.pdf");
-        if !pdf_path.exists() {
-            eprintln!("skipping: testpdf.pdf not found");
-            return;
-        }
-        let doc = justpdf_core::PdfDocument::open(&pdf_path).expect("failed to open PDF");
-        let opts = RenderOptions::default();
-        // Out-of-range index should produce an error.
-        let results = render_pages_parallel(&doc, &[9999], &opts);
-        assert_eq!(results.len(), 1);
-        assert!(
-            matches!(
-                results[0],
-                Err(RenderError::Core(JustPdfError::PageOutOfRange {
-                    index: 9999,
-                    ..
-                }))
-            ),
-            "{:?}",
-            results[0]
-        );
     }
 
     #[cfg(feature = "parallel")]

@@ -5,7 +5,7 @@ use justpdf_core::PdfDocument;
 use justpdf_core::content::{ContentOp, Operand, parse_content_stream};
 use justpdf_core::object::PdfObject;
 use justpdf_core::page::PageInfo;
-use justpdf_core::page::{Rect, collect_pages};
+use justpdf_core::page::{Rect, find_page};
 
 use crate::error::{RenderError, Result};
 use crate::graphics_state::Matrix;
@@ -226,14 +226,12 @@ impl BBoxDevice {
 }
 
 /// Compute the content bounding box for a page (in PDF user space coordinates).
+///
+/// The page is the one [`find_page`] finds at `page_index`; where there is none,
+/// its error is returned as [`RenderError::Core`], such as `PageOutOfRange` past
+/// the last page.
 pub fn compute_page_bbox(doc: &PdfDocument, page_index: usize) -> Result<Option<Rect>> {
-    let pages = collect_pages(doc)?;
-    let page = pages
-        .get(page_index)
-        .ok_or_else(|| RenderError::InvalidDimensions {
-            detail: format!("page index {page_index} out of range"),
-        })?
-        .clone();
+    let page = find_page(doc, page_index)?;
 
     let media_box = page.crop_box.unwrap_or(page.media_box);
     let page_transform = crate::render::compute_page_transform(&media_box, 1.0, page.rotate);

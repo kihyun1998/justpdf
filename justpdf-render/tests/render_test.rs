@@ -1,10 +1,18 @@
+mod common;
+#[path = "../../justpdf-core/tests/common/shared_nodes.rs"]
+mod shared_nodes;
+
 use std::path::Path;
 
 use justpdf_core::{JustPdfError, PdfDocument};
 use justpdf_render::error::RenderError;
+#[cfg(feature = "parallel")]
+use justpdf_render::render_pages_parallel;
 use justpdf_render::{
-    OutputFormat, RenderOptions, render_page, render_page_to_pixmap, render_page_to_svg,
+    OutputFormat, RenderOptions, compute_page_bbox, render_page, render_page_to_pixmap,
+    render_page_to_svg,
 };
+use shared_nodes::{PAGES, shared_node_page_tree};
 
 #[test]
 fn test_render_page_produces_png() {
@@ -71,6 +79,130 @@ fn test_render_page_out_of_range() {
     assert!(is_out_of_range(&err), "render_page_to_pixmap: {err:?}");
     let err = render_page_to_svg(&doc, 999).unwrap_err();
     assert!(is_out_of_range(&err), "render_page_to_svg: {err:?}");
+}
+
+#[test]
+fn the_bbox_of_a_page_past_the_last_is_out_of_range() {
+    let doc = common::page("<< >>", "", vec![]);
+    let result = compute_page_bbox(&doc, 1);
+    assert!(
+        matches!(
+            result,
+            Err(RenderError::Core(JustPdfError::PageOutOfRange {
+                index: 1,
+                count: 1
+            }))
+        ),
+        "{result:?}"
+    );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn pages_rendered_in_parallel_carry_their_own_errors() {
+    let doc = common::page("<< >>", "", vec![]);
+    let results = render_pages_parallel(&doc, &[0, 99], &RenderOptions::default());
+    assert!(
+        matches!(
+            results[..],
+            [
+                Ok(_),
+                Err(RenderError::Core(JustPdfError::PageOutOfRange {
+                    index: 99,
+                    count: 1
+                }))
+            ]
+        ),
+        "{results:?}"
+    );
+
+    let cyclic = common::pdf(&[
+        common::Plain("<< /Type /Catalog /Pages 2 0 R >>"),
+        common::Plain("<< /Type /Pages /Kids [3 0 R] /Count 5 >>"),
+        common::Plain("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 2 0 R] /Count 5 >>"),
+        common::Plain("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>"),
+    ]);
+    let results = render_pages_parallel(&cyclic, &[1, 0], &RenderOptions::default());
+    assert!(
+        matches!(
+            results[..],
+            [
+                Err(RenderError::Core(JustPdfError::CircularReference {
+                    obj_num: 2,
+                    gen_num: 0
+                })),
+                Ok(_)
+            ]
+        ),
+        "{results:?}"
+    );
+}
+
+fn shared_node_document() -> PdfDocument {
+    let objects = shared_node_page_tree();
+    let bodies: Vec<_> = objects
+        .iter()
+        .map(|(_, body)| common::Plain(body))
+        .collect();
+    let doc = common::pdf(&bodies);
+    assert!(justpdf_core::page::collect_pages(&doc).is_err());
+    doc
+}
+
+fn two_pages_under_a_count_of_1() -> PdfDocument {
+    common::pdf(&[
+        common::Plain("<< /Type /Catalog /Pages 2 0 R >>"),
+        common::Plain("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>"),
+        common::Plain("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"),
+        common::Plain("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"),
+    ])
+}
+
+#[test]
+fn a_page_collect_pages_does_not_give_is_rendered_where_get_page_finds_it() {
+    let doc = shared_node_document();
+    let options = RenderOptions::default();
+    let last = PAGES - 1;
+    let results = [
+        ("render_page", render_page(&doc, last, &options).map(drop)),
+        (
+            "render_page_to_pixmap",
+            render_page_to_pixmap(&doc, last, &options).map(drop),
+        ),
+        (
+            "render_page_to_svg",
+            render_page_to_svg(&doc, last).map(drop),
+        ),
+        ("compute_page_bbox", compute_page_bbox(&doc, last).map(drop)),
+    ];
+    for (name, result) in results {
+        assert!(result.is_ok(), "{name}: {result:?}");
+    }
+}
+
+#[test]
+fn a_page_past_a_count_that_is_too_small_is_rendered() {
+    let doc = two_pages_under_a_count_of_1();
+    let options = RenderOptions::default();
+    render_page(&doc, 1, &options).unwrap();
+    let pixmap = render_page_to_pixmap(&doc, 1, &options).unwrap();
+    assert_eq!((pixmap.width, pixmap.height), (200, 200));
+    let svg = render_page_to_svg(&doc, 1).unwrap();
+    assert!(svg.contains("0 0 200 200"), "{svg}");
+    compute_page_bbox(&doc, 1).unwrap();
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn pages_rendered_in_parallel_are_found_as_one_page_is() {
+    let options = RenderOptions::default();
+    let shared = shared_node_document();
+    let results = render_pages_parallel(&shared, &[0, PAGES - 1], &options);
+    assert_eq!(results.iter().filter(|page| page.is_ok()).count(), 2);
+
+    let two = two_pages_under_a_count_of_1();
+    let results = render_pages_parallel(&two, &[0, 1], &options);
+    assert_eq!(results.iter().filter(|page| page.is_ok()).count(), 2);
 }
 
 #[test]

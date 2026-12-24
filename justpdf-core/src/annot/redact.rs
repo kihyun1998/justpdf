@@ -9,7 +9,7 @@ use crate::content::interpret::{
 use crate::content::{ContentOp, Operand, content_op, parse_content_stream, write_content};
 use crate::error::{JustPdfError, Result};
 use crate::object::{Number, PdfDict, PdfObject};
-use crate::page::{Rect, collect_pages};
+use crate::page::{Rect, listed_page};
 use crate::parser::PdfDocument;
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
@@ -41,6 +41,12 @@ use super::types::AnnotColor;
 /// in it, a `/Rect` or the page content is an object the xref lists but the
 /// file does not hold.
 ///
+/// The page is the one at `page_index` in the list of
+/// [`collect_pages`](crate::page::collect_pages). An index past that list is
+/// [`JustPdfError::PageOutOfRange`]. Where the pages cannot be listed, the error
+/// of `collect_pages` is returned, also for a page that
+/// [`get_page`](crate::page::get_page) finds and that can be rendered.
+///
 /// Once this has found a Redact annotation and read the page content,
 /// [`incremental_save`](crate::writer::incremental_save) refuses `modifier`
 /// with [`JustPdfError::RedactionsApplied`]: the original revision it keeps
@@ -59,12 +65,7 @@ pub fn apply_redactions(
         });
     }
 
-    let pages = collect_pages(doc)?;
-    let page = pages
-        .get(page_index)
-        .ok_or_else(|| JustPdfError::AnnotationError {
-            detail: format!("page index {page_index} out of range"),
-        })?;
+    let page = listed_page(doc, page_index)?;
 
     let page_obj = doc.resolve(&page.page_ref)?;
     let page_dict = match page_obj.as_dict() {

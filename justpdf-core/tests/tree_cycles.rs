@@ -3,7 +3,7 @@
 use justpdf_core::embedded_file::read_embedded_files;
 use justpdf_core::form::parse_acroform;
 use justpdf_core::outline::{read_named_destinations, read_outlines};
-use justpdf_core::page::{collect_pages, get_page, page_count};
+use justpdf_core::page::{collect_pages, find_page, get_page, page_count};
 use justpdf_core::page_label::read_page_labels;
 use justpdf_core::sign::detect_signatures;
 use justpdf_core::{JustPdfError, PdfDocument};
@@ -331,12 +331,40 @@ fn assert_limit<T>(result: justpdf_core::Result<T>) {
 }
 
 fn doubling_page_tree(count: &str) -> PdfDocument {
+    doubling_page_tree_with(|_| format!("/Count {count}"))
+}
+
+fn doubling_page_tree_with(count_at_level: impl Fn(usize) -> String) -> PdfDocument {
     doubling(
         &["<< /Type /Catalog /Pages 2 0 R >>"],
         16,
-        |_, next| format!("<< /Type /Pages /Kids [{next} 0 R {next} 0 R] /Count {count} >>"),
+        |level, next| {
+            let count = count_at_level(level);
+            format!("<< /Type /Pages /Kids [{next} 0 R {next} 0 R] {count} >>")
+        },
         "<< /Type /Page /MediaBox [0 0 100 100] >>",
     )
+}
+
+fn honest_count(level: usize) -> String {
+    format!("/Count {}", 1 << (16 - level))
+}
+
+#[test]
+fn an_honest_count_over_shared_nodes_serves_pages_collect_pages_refuses() {
+    let doc = doubling_page_tree_with(honest_count);
+    assert_eq!(page_count(&doc).unwrap(), 65536);
+    assert_eq!(get_page(&doc, 65535).unwrap().index, 65535);
+    assert_limit(collect_pages(&doc));
+}
+
+#[test]
+fn page_count_stops_at_visit_limit_without_a_root_count() {
+    let doc = doubling_page_tree_with(|level| match level {
+        0 => String::new(),
+        _ => honest_count(level),
+    });
+    assert_limit(page_count(&doc));
 }
 
 #[test]
@@ -403,12 +431,99 @@ fn get_page_walks_through_missing_count() {
 }
 
 #[test]
-fn page_count_reads_negative_count_as_zero() {
+fn page_count_counts_the_nodes_collect_pages_collects() {
     let doc = pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [] /Count -1 >>",
+        "<< /Type /Pages /Kids [3 0 R 5 0 R 6 0 R << /Type /Page >>] >>",
+        "<< /Type /Pages /Kids [4 0 R] /MediaBox [0 0 100 100] >>",
+        "<< /Contents [] >>",
+        "<< /MediaBox [0 0 100 100] >>",
+        "<< /Contents [] >>",
     ]);
-    assert_eq!(page_count(&doc).unwrap(), 0);
+    assert_eq!(collect_pages(&doc).unwrap().len(), 2);
+    assert_eq!(page_count(&doc).unwrap(), 2);
+}
+
+#[test]
+fn page_count_rejects_page_tree_cycle_without_a_root_count() {
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] >>",
+        "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 2 0 R] /Count 5 >>",
+        "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>",
+    ]);
+    assert_cycle(page_count(&doc), 2);
+}
+
+#[test]
+fn a_page_s_own_media_box_replaces_the_inherited_one() {
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] >>",
+    ]);
+    assert_eq!(collect_pages(&doc).unwrap()[0].media_box.width(), 50.0);
+    assert_eq!(get_page(&doc, 0).unwrap().media_box.width(), 50.0);
+}
+
+#[test]
+fn page_count_counts_the_tree_without_a_usable_root_count() {
+    for count in ["", "/Count /Foo", "/Count -1", "/Count 4 0 R"] {
+        let doc = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            &format!("<< /Type /Pages /Kids [3 0 R] {count} >>"),
+            "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R 6 0 R] >>",
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>",
+        ]);
+        assert_eq!(page_count(&doc).unwrap(), 3, "{count:?}");
+        assert_eq!(get_page(&doc, 2).unwrap().page_ref.obj_num, 6, "{count:?}");
+    }
+}
+
+#[test]
+fn find_page_numbers_pages_as_collect_pages_does_under_a_false_count() {
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+        "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    ]);
+    let found = [0, 1, 2].map(|index| find_page(&doc, index).unwrap().page_ref.obj_num);
+    assert_eq!(found, [4, 5, 6]);
+    assert_eq!(get_page(&doc, 1).unwrap().page_ref.obj_num, 6);
+}
+
+#[test]
+fn find_page_answers_as_get_page_where_collect_pages_gives_no_page() {
+    let shared = doubling_page_tree_with(honest_count);
+    assert_eq!(find_page(&shared, 65535).unwrap().index, 65535);
+
+    let cyclic = cyclic_page_tree();
+    assert_eq!(find_page(&cyclic, 0).unwrap().page_ref.obj_num, 4);
+    assert_cycle(find_page(&cyclic, 3), 2);
+
+    let overstated = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    ]);
+    let below_count = find_page(&overstated, 1);
+    assert!(
+        matches!(below_count, Err(JustPdfError::InvalidObject { .. })),
+        "{below_count:?}"
+    );
+    let at_count = find_page(&overstated, 2);
+    assert!(
+        matches!(
+            at_count,
+            Err(JustPdfError::PageOutOfRange { index: 2, count: 2 })
+        ),
+        "{at_count:?}"
+    );
 }
 
 fn doubling_field_tree(ft: &str) -> PdfDocument {
@@ -565,6 +680,7 @@ fn collect_pages_is_charged_by_leaf_size() {
         ),
     );
     assert_limit(collect_pages(&doc));
+    assert_limit(page_count(&doc));
 }
 
 #[test]
@@ -578,4 +694,5 @@ fn collect_pages_reads_the_wide_shared_leaf_fixture() {
         "<< /Type /Page >>",
     );
     assert_eq!(collect_pages(&doc).unwrap().len(), 900);
+    assert_eq!(page_count(&doc).unwrap(), 900);
 }

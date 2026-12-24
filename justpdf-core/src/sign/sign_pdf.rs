@@ -37,6 +37,11 @@ const BYTE_RANGE_PLACEHOLDER: &str = "[0 0000000000 0000000000 0000000000]";
 /// Returns the signed PDF bytes, or [`JustPdfError::ObjectNotFound`] when the
 /// form's `/Fields` or a field in it is an object the xref lists but the file
 /// does not hold.
+///
+/// The page to sign is the one at `options.page` in the list of
+/// [`collect_pages`](crate::page::collect_pages). An index past that list is
+/// [`JustPdfError::PageOutOfRange`]. Where the pages cannot be listed, the error
+/// of `collect_pages` is returned.
 pub fn sign_pdf(
     pdf_data: &[u8],
     private_key_der: &[u8],
@@ -161,15 +166,7 @@ fn build_pdf_with_placeholder(
         .catalog_ref()
         .ok_or(JustPdfError::TrailerNotFound)?
         .clone();
-    let pages = crate::page::collect_pages(&doc)?;
-    let page_ref = pages
-        .get(options.page)
-        .ok_or(JustPdfError::PageOutOfRange {
-            index: options.page,
-            count: pages.len(),
-        })?
-        .page_ref
-        .clone();
+    let page_ref = crate::page::listed_page(&doc, options.page)?.page_ref;
 
     // New objects are numbered above every number the source uses
     let first_new = doc

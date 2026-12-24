@@ -64,6 +64,12 @@ pub struct Document {
 
 impl Document {
     /// Open a PDF file from a path.
+    ///
+    /// This and every other constructor collect all pages with
+    /// [`collect_pages`](justpdf_core::page::collect_pages), so a file whose page
+    /// tree reuses nodes many times is refused with
+    /// [`JustPdfError::LimitExceeded`], also where its `/Count` is honest and
+    /// `justpdf_core::page::get_page` finds its pages.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let inner = PdfDocument::open(path.as_ref())?;
         let pages = justpdf_core::page::collect_pages(&inner)?;
@@ -769,6 +775,20 @@ mod tests {
         let page = doc.page(0).unwrap();
         let svg = page.render_svg().unwrap();
         assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"));
+    }
+
+    #[test]
+    fn a_page_past_a_count_that_is_too_small_renders_to_svg_and_raw_pixels() {
+        let mut builder = DocumentBuilder::new();
+        builder.add_page(PageBuilder::new(100.0, 100.0));
+        builder.add_page(PageBuilder::new(200.0, 200.0));
+        let mut pdf = builder.build().unwrap();
+        let at = pdf.windows(8).position(|w| w == b"/Count 2").unwrap();
+        pdf[at + 7] = b'1';
+        let doc = Document::from_bytes(pdf).unwrap();
+        let page = doc.page(1).unwrap();
+        assert!(page.render_svg().unwrap().contains("0 0 200 200"));
+        assert_eq!(page.render_raw(72.0).unwrap().width, 200);
     }
 
     #[test]

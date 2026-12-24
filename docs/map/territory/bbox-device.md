@@ -16,6 +16,7 @@ Read from the source; no record states it.
   - text: for `Tj`, `'` and `TJ`, the text origin and a point `font_size` above it, with `Ts` added after the CTM. String width, `"`, `Tz`, `TL`, `T*` and the text render mode are not read, so invisible text (mode 3) counts;
   - `Do`: the unit square through the CTM, for an image and a Form XObject alike.
 - Not read: `W`/`W*` (the box is not clipped), `sh`, `BI`, `gs`, optional content, and annotations.
+- The page is found with `find_page` ([Page tree](page-tree.md)); its error comes back as `RenderError::Core` (*measured*, `the_bbox_of_a_page_past_the_last_is_out_of_range`; #133).
 - What bounds the input: nothing beyond the decoded content stream core returns (inferred).
 
 ## Code
@@ -37,4 +38,3 @@ Read from the source; no record states it.
 - Public as `compute_page_bbox`, but nothing in the workspace or the bindings calls it (re-verified: `git grep compute_page_bbox` outside `justpdf-render/src` finds only `.out-of-scope/`).
 - `Do` extends the box by the unit square through the CTM for a Form XObject too: the form's content, `/Matrix` and `/BBox` are not read (inferred, `process_ops`). The raster renderer's `/BBox` clip (#365) has no counterpart here.
 - Text is a vertical segment at the text origin, not the glyphs' extent (inferred, above).
-- A page index out of range is `RenderError::InvalidDimensions`, not `PageOutOfRange` (re-verified, `compute_page_bbox`). Decided in #150: look the page up with `get_page`, inheriting #134's `PageOutOfRange`/`InvalidObject` rule, wrapped in `RenderError::Core`. Tracked: #133

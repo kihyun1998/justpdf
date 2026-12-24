@@ -1,5 +1,7 @@
 #[path = "common/bytes.rs"]
 mod bytes;
+#[path = "common/false_count.rs"]
+mod false_count;
 #[path = "common/file.rs"]
 mod file;
 #[path = "common/missing.rs"]
@@ -10,8 +12,11 @@ mod page;
 mod pdf;
 #[path = "common/redact.rs"]
 mod redact;
+#[path = "common/shared_nodes.rs"]
+mod shared_nodes;
 
 use bytes::contains;
+use false_count::page_tree_with_an_inner_count;
 use file::{assert_not_in_file, stream};
 use justpdf_core::PdfDocument;
 use justpdf_core::annot::redact::apply_redactions;
@@ -23,6 +28,7 @@ use justpdf_core::writer::DocumentModifier;
 use missing::without_object;
 use page::page_content;
 use redact::{document, with_redactions_applied};
+use shared_nodes::{PAGES, shared_node_page_tree};
 
 type Shown = Vec<(String, f64, f64)>;
 
@@ -721,6 +727,82 @@ fn redaction_fails_when_an_object_it_needs_is_nowhere_in_the_file() {
         }
     }
     assert_eq!(failed, [(4, 4), (4, 6), (4, 9), (10, 4), (10, 10)]);
+
+    let without_page = apply(without_object(document("", 20, &[page(4)], &all), 20));
+    assert!(
+        matches!(without_page, Err(JustPdfError::InvalidObject { .. })),
+        "{without_page:?}"
+    );
+}
+
+fn secret_on_the_second_page(root: &str, inner_count: usize) -> PdfDocument {
+    let mut all = objects(
+        "BT /F1 10 Tf 20 100 Td (SECRET) Tj ET",
+        [0.0, 0.0, 200.0, 200.0],
+    );
+    all.extend(page_tree_with_an_inner_count(
+        root,
+        inner_count,
+        &format!("/Contents 4 0 R /Annots [6 0 R] /Resources << {FONTS} >>"),
+    ));
+    PdfDocument::from_bytes(pdf::pdf(&all)).unwrap()
+}
+
+#[test]
+fn the_page_at_an_index_is_redacted_where_a_count_below_the_root_is_false() {
+    let doc = secret_on_the_second_page("/Kids [30 0 R 20 0 R] /Count 3", 1);
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    apply_redactions(&mut modifier, &doc, 1).unwrap();
+    assert_not_in_file(&modifier.build().unwrap(), b"SECRET");
+}
+
+#[test]
+fn redaction_is_refused_where_the_pages_cannot_be_listed() {
+    let damaged = secret_on_the_second_page("/Kids [30 0 R 20 0 R 99 0 R] /Count 3", 1);
+    let mut modifier = DocumentModifier::from_document(&damaged).unwrap();
+    let results = [0, 1, 2].map(|index| apply_redactions(&mut modifier, &damaged, index));
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(result, Err(JustPdfError::InvalidObject { .. }))),
+        "{results:?}"
+    );
+
+    let shared = PdfDocument::from_bytes(pdf::pdf(&shared_node_page_tree())).unwrap();
+    let mut modifier = DocumentModifier::from_document(&shared).unwrap();
+    let result = apply_redactions(&mut modifier, &shared, PAGES - 1);
+    assert!(
+        matches!(result, Err(JustPdfError::LimitExceeded { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_index_past_the_listed_pages_is_not_redacted_under_a_count_that_is_too_large() {
+    let doc = secret_on_the_second_page("/Kids [30 0 R 20 0 R] /Count 6", 5);
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    let result = apply_redactions(&mut modifier, &doc, 5);
+    assert!(
+        matches!(
+            result,
+            Err(JustPdfError::PageOutOfRange { index: 5, count: 3 })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn redacting_a_page_past_the_last_is_out_of_range() {
+    let doc = PdfDocument::from_bytes(source("", [0.0; 4])).unwrap();
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    let result = apply_redactions(&mut modifier, &doc, 1);
+    assert!(
+        matches!(
+            result,
+            Err(JustPdfError::PageOutOfRange { index: 1, count: 1 })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]
