@@ -1,9 +1,11 @@
 mod table;
 
+use std::collections::HashSet;
+
 pub use table::{Xref, XrefEntry};
 
 use crate::error::{JustPdfError, Result};
-use crate::object::{PdfDict, PdfObject};
+use crate::object::{self, PdfDict, PdfObject};
 use crate::stream;
 use crate::tokenizer::Tokenizer;
 use crate::tokenizer::reader::PdfReader;
@@ -42,7 +44,8 @@ pub fn find_startxref(data: &[u8]) -> Result<usize> {
     Err(JustPdfError::StartXrefNotFound)
 }
 
-/// Load the complete xref (following /Prev chain) and merged trailer.
+/// Load the complete xref (following the /Prev chain, and /XRefStm in
+/// hybrid-reference files) and merged trailer.
 pub fn load_xref(data: &[u8]) -> Result<Xref> {
     let startxref = find_startxref(data)?;
     load_xref_at(data, startxref)
@@ -52,7 +55,8 @@ pub fn load_xref(data: &[u8]) -> Result<Xref> {
 fn load_xref_at(data: &[u8], offset: usize) -> Result<Xref> {
     let mut merged = Xref::new();
     let mut current_offset = Some(offset);
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = HashSet::new();
+    let mut visited_hidden = HashSet::new();
 
     while let Some(off) = current_offset {
         if !visited.insert(off) {
@@ -68,33 +72,26 @@ fn load_xref_at(data: &[u8], offset: usize) -> Result<Xref> {
         }
 
         // Determine if this is a traditional xref table or an xref stream
-        let reader = PdfReader::new_at(data, off);
-        let remaining = reader.remaining();
-
-        if remaining.starts_with(b"xref") {
-            // Traditional xref table
-            let (entries, trailer) = table::parse_xref_table(data, off)?;
-            // Entries from earlier xref sections don't override later ones
-            for (obj_num, entry) in entries {
-                merged.entries.entry(obj_num).or_insert(entry);
-            }
-            // First trailer wins for main keys, /Prev is used for chaining
-            let prev = trailer.get_i64(b"Prev").map(|v| v as usize);
-            if merged.trailer.is_empty() {
-                merged.trailer = trailer;
-            }
-            current_offset = prev;
+        let is_table = data[off..].starts_with(b"xref");
+        let (mut entries, trailer) = if is_table {
+            table::parse_xref_table(data, off)?
         } else {
-            // Xref stream
-            let (entries, trailer) = parse_xref_stream(data, off)?;
-            for (obj_num, entry) in entries {
-                merged.entries.entry(obj_num).or_insert(entry);
-            }
-            let prev = trailer.get_i64(b"Prev").map(|v| v as usize);
-            if merged.trailer.is_empty() {
-                merged.trailer = trailer;
-            }
-            current_offset = prev;
+            parse_xref_stream(data, off)?
+        };
+        if is_table && let Some(hidden) = parse_hidden_stream(data, &trailer, &mut visited_hidden) {
+            let (free, in_use): (Vec<_>, Vec<_>) = entries
+                .into_iter()
+                .partition(|(_, entry)| entry.defined_generation().is_none());
+            entries = [in_use, hidden, free].concat();
+        }
+        // Entries from earlier xref sections don't override later ones
+        for (obj_num, entry) in entries {
+            merged.entries.entry(obj_num).or_insert(entry);
+        }
+        // First trailer wins for main keys, /Prev is used for chaining
+        current_offset = trailer.get_i64(b"Prev").map(|v| v as usize);
+        if merged.trailer.is_empty() {
+            merged.trailer = trailer;
         }
     }
 
@@ -105,10 +102,24 @@ fn load_xref_at(data: &[u8], offset: usize) -> Result<Xref> {
     Ok(merged)
 }
 
+fn parse_hidden_stream(
+    data: &[u8],
+    trailer: &PdfDict,
+    visited: &mut HashSet<usize>,
+) -> Option<Vec<(u32, XrefEntry)>> {
+    let offset = usize::try_from(trailer.get_i64(b"XRefStm")?).ok()?;
+    let mut tokenizer = Tokenizer::new_at(data, offset);
+    object::parse_indirect_header(&mut tokenizer).ok()?;
+    let body = tokenizer.pos();
+    if !visited.insert(body) {
+        return None;
+    }
+    let (entries, _) = parse_xref_stream(data, offset).ok()?;
+    Some(entries)
+}
+
 /// Parse an xref stream object at the given offset.
 fn parse_xref_stream(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEntry)>, PdfDict)> {
-    use crate::object;
-
     let mut tokenizer = Tokenizer::new_at(data, offset);
     let (_iref, obj) = object::parse_indirect_object(&mut tokenizer)?;
 
