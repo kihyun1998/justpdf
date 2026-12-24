@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Obj, RED, Stream, WHITE, numbers, page, pixels, rgb};
+use common::{Obj, Plain, RED, Stream, WHITE, numbers, page, pixels, rgb};
 use justpdf_core::PdfDocument;
 use justpdf_core::writer::encode::make_stream;
 use justpdf_render::render_page_to_svg;
@@ -367,6 +367,52 @@ fn the_rows_a_mask_does_not_hold_read_as_0() {
         ),
     ] {
         assert_eq!([rgb(&doc, 50, 3), rgb(&doc, 50, 60)], [top, rest], "{what}");
+    }
+}
+
+/// PDFium 4.30.0 draws the image whatever the `/Filter` of the empty stream,
+/// and hides it under a mask of one byte.
+#[test]
+fn an_smask_whose_stream_is_empty_is_ignored() {
+    let gray = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray";
+    for entries in [
+        "/BitsPerComponent 8",
+        "/BitsPerComponent 8 /Filter /FlateDecode",
+        "/BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 /Rows 8 >>",
+    ] {
+        let smask = format!("{gray} {entries}");
+        let doc = red_image_under(8, 8, "SMask", Stream(&smask, ""));
+        assert_eq!(across(&doc), [RED; 4], "{entries}");
+    }
+    let one_byte = image_dict(8, 8, "/ColorSpace /DeviceGray /BitsPerComponent 8");
+    let doc = red_image_under(8, 8, "SMask", Stream(&one_byte, "FF>"));
+    assert_eq!(across(&doc), [WHITE; 4], "one byte");
+}
+
+/// ISO 32000-1 Table 89: an `/SMask` overrides the `/Mask`. PDFium 4.30.0 does
+/// not go back to the `/Mask` when it cannot use the `/SMask`, but reads it when
+/// the `/SMask` is no stream.
+#[test]
+fn the_mask_of_an_image_with_an_smask_is_not_read() {
+    let image = image_dict(
+        8,
+        8,
+        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Mask 7 0 R",
+    );
+    let red = hex(&solid(255, 0, 0, 64));
+    let left = packed(&[0, 0, 0, 0, 1, 1, 1, 1], 1, 8);
+    let mask = image_dict(8, 8, "/ImageMask true");
+    let gray = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let opaque = image_dict(8, 8, "/ColorSpace /DeviceGray /BitsPerComponent 8");
+    let no_jpeg = format!("{gray} /Filter /DCTDecode");
+    for (what, smask, expected) in [
+        ("opaque", Stream(&opaque, &hex(&[255; 64])), [RED; 4]),
+        ("empty", Stream(gray, ""), [RED; 4]),
+        ("not decodable", Stream(&no_jpeg, "no JPEG"), [RED; 4]),
+        ("no stream", Plain("null"), LEFT_RED),
+    ] {
+        let doc = image_page(Stream(&image, &red), vec![smask, Stream(&mask, &left)]);
+        assert_eq!(across(&doc), expected, "{what}");
     }
 }
 

@@ -37,9 +37,11 @@ impl ImagePixels {
 
 /// The pixels of the image with dictionary `dict` and raw stream bytes
 /// `data`; a stencil's painted samples are `fill`, the others transparent.
-/// The image and its masks are brought to the largest width and height among
-/// them by nearest pixel, or to the image's own where `image::rgba_len`
-/// refuses that size. A mask that does not decode is left out.
+/// The mask is the `/SMask`, or the `/Mask` of an image without an `/SMask`
+/// stream. The image and its mask are brought to the larger width and height of
+/// the two by nearest pixel, or to the image's own where `image::rgba_len`
+/// refuses that size. An `/SMask` without data, or a mask that does not decode,
+/// is left out.
 pub(crate) fn image_pixels(
     dict: &PdfDict,
     data: &[u8],
@@ -64,16 +66,17 @@ pub(crate) fn image_pixels(
     }
 
     let decoded = image::decode_image(data, dict, doc).map_err(RenderError::Core)?;
-    let smask = mask_stream(dict, b"SMask", doc)
-        .and_then(|(dict, data)| Coverage::soft(&dict, &data, doc).ok());
-    let mask = mask_stream(dict, b"Mask", doc)
-        .and_then(|(dict, data)| Coverage::stencil(&dict, &data, doc).ok());
-    let masks: Vec<Coverage> = smask.into_iter().chain(mask).collect();
+    let mask = match mask_stream(dict, b"SMask", doc) {
+        Some((_, data)) if data.is_empty() => None,
+        Some((dict, data)) => Coverage::soft(&dict, &data, doc).ok(),
+        None => mask_stream(dict, b"Mask", doc)
+            .and_then(|(dict, data)| Coverage::stencil(&dict, &data, doc).ok()),
+    };
 
     let own = (decoded.width, decoded.height);
-    let largest = masks
-        .iter()
-        .fold(own, |(w, h), m| (w.max(m.width), h.max(m.height)));
+    let largest = mask
+        .as_ref()
+        .map_or(own, |m| (own.0.max(m.width), own.1.max(m.height)));
     let size = match image::rgba_len(largest.0, largest.1) {
         Some(_) => largest,
         None => own,
@@ -84,9 +87,9 @@ pub(crate) fn image_pixels(
     for_each_nearest(&mut rgba, size, own, |pixel, i| {
         pixel[..3].copy_from_slice(&rgb[i * 3..][..3]);
     });
-    for mask in &masks {
+    if let Some(mask) = mask {
         for_each_nearest(&mut rgba, size, (mask.width, mask.height), |pixel, i| {
-            pixel[3] = (pixel[3] as u16 * mask.alpha[i] as u16 / 255) as u8;
+            pixel[3] = mask.alpha[i];
         });
     }
     Ok(ImagePixels {
