@@ -9,7 +9,7 @@ use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::page::PageInfo;
 
 use crate::error::Result;
-use crate::graphics_state::{FontKey, PatternSelection};
+use crate::graphics_state::{FontHolder, FontKey, PatternSelection};
 
 /// A resource object found by name.
 pub(crate) struct Resource {
@@ -25,18 +25,57 @@ pub(crate) struct FontSelection {
     pub dict: Option<PdfDict>,
 }
 
-/// A resource dictionary entry as written, and the nearest indirect object
-/// holding it.
+/// A resource dictionary entry as written, and what holds it.
 struct Entry {
     value: PdfObject,
-    holder: Option<IndirectRef>,
+    holder: Option<FontHolder>,
 }
 
-/// One `/Resources` dictionary, the nearest indirect object holding it,
-/// and the fonts `Tf` has selected by name while it was innermost.
+/// One `/Resources` dictionary and what holds it.
+#[derive(Clone)]
+pub(crate) struct Resources {
+    dict: Arc<PdfDict>,
+    holder: Option<FontHolder>,
+}
+
+impl Resources {
+    /// The `/Resources` value `obj`, which `holder` holds; `None` when it is
+    /// not a dictionary.
+    pub fn resolve(
+        doc: &PdfDocument,
+        obj: Option<&PdfObject>,
+        holder: Option<FontHolder>,
+    ) -> Option<Self> {
+        let (dict, own_ref) = match obj? {
+            PdfObject::Dict(d) => (d.clone(), None),
+            PdfObject::Reference(r) => match doc.resolve(r).ok()? {
+                PdfObject::Dict(d) => (d, Some(r)),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Self {
+            dict: Arc::new(dict),
+            holder: own_ref.cloned().map(FontHolder::Object).or(holder),
+        })
+    }
+
+    /// The `/Resources` of the stream with dictionary `dict` and reference
+    /// `stream`.
+    pub fn of_stream(
+        doc: &PdfDocument,
+        dict: &PdfDict,
+        stream: Option<&IndirectRef>,
+    ) -> Option<Self> {
+        let holder = stream.cloned().map(FontHolder::Object);
+        Self::resolve(doc, dict.get(b"Resources"), holder)
+    }
+}
+
+/// One `/Resources` dictionary and the fonts `Tf` has selected by name while
+/// it was innermost.
 struct Scope {
-    resources: PdfDict,
-    holder: Option<IndirectRef>,
+    resources: Resources,
     fonts: HashMap<Vec<u8>, Option<FontKey>>,
 }
 
@@ -51,35 +90,22 @@ impl ResourceScopes {
     /// The page's resources as the only scope.
     pub fn for_page(doc: &PdfDocument, page: &PageInfo) -> Self {
         let mut scopes = Self::default();
-        if let Some((resources, holder)) = resolve_dict(doc, page.resources_ref.as_ref()) {
-            scopes.scopes.push(Scope {
-                resources,
-                holder: holder.or_else(|| Some(page.page_ref.clone())),
-                fonts: HashMap::new(),
-            });
+        if let Some(resources) = Resources::resolve(
+            doc,
+            page.resources_ref.as_ref(),
+            Some(FontHolder::Object(page.page_ref.clone())),
+        ) {
+            scopes.enter(resources);
         }
         scopes
     }
 
-    /// Enters the scope of the stream with dictionary `stream_dict`: its
-    /// `/Resources`, when it has them. Returns whether a scope was entered.
-    pub fn enter(
-        &mut self,
-        doc: &PdfDocument,
-        stream_dict: &PdfDict,
-        stream_ref: Option<&IndirectRef>,
-    ) -> bool {
-        match resolve_dict(doc, stream_dict.get(b"Resources")) {
-            Some((resources, holder)) => {
-                self.scopes.push(Scope {
-                    resources,
-                    holder: holder.or_else(|| stream_ref.cloned()),
-                    fonts: HashMap::new(),
-                });
-                true
-            }
-            None => false,
-        }
+    /// Enters the scope of `resources`.
+    pub fn enter(&mut self, resources: Resources) {
+        self.scopes.push(Scope {
+            resources,
+            fonts: HashMap::new(),
+        });
     }
 
     /// Leaves the scope last entered.
@@ -174,34 +200,19 @@ impl ResourceScopes {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| match scope.resources.get(category)? {
+            .find_map(|scope| match scope.resources.dict.get(category)? {
                 PdfObject::Dict(d) => Some(Entry {
                     value: d.get(name)?.clone(),
-                    holder: scope.holder.clone(),
+                    holder: scope.resources.holder.clone(),
                 }),
                 PdfObject::Reference(r) => match doc.resolve(r).ok()? {
                     PdfObject::Dict(d) => Some(Entry {
                         value: d.get(name)?.clone(),
-                        holder: Some(r.clone()),
+                        holder: Some(FontHolder::Object(r.clone())),
                     }),
                     _ => None,
                 },
                 _ => None,
             })
-    }
-}
-
-/// `obj` as a dictionary, with its reference when it is one.
-fn resolve_dict(
-    doc: &PdfDocument,
-    obj: Option<&PdfObject>,
-) -> Option<(PdfDict, Option<IndirectRef>)> {
-    match obj? {
-        PdfObject::Dict(d) => Some((d.clone(), None)),
-        PdfObject::Reference(r) => match doc.resolve(r).ok()? {
-            PdfObject::Dict(d) => Some((d, Some(r.clone()))),
-            _ => None,
-        },
-        _ => None,
     }
 }

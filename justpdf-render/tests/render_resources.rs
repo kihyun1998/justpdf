@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Plain, RED, Stream, WHITE, page, pdf, rgb};
+use common::{Obj, Plain, RED, Stream, WHITE, page, pdf, rgb};
 use justpdf_render::render_page_to_svg;
 
 const BLACK: [u8; 3] = [0, 0, 0];
@@ -20,19 +20,22 @@ const BARE_FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
 const FILL_RED: &str = "1 0 0 rg 0 0 100 100 re f";
 const FILL_BLUE: &str = "0 0 1 rg 0 0 100 100 re f";
 
-/// A Type3 font with no `/CharProcs` named `base`, whose one glyph (`A`) is
-/// `width` thousandths of an em wide. Its glyph is drawn as a filled
-/// rectangle that wide.
-fn font(base: &str, width: u32) -> String {
+/// A Type3 font whose one glyph (`A`) is the CharProc `glyph`, an object
+/// number.
+fn font(glyph: u32) -> String {
     format!(
-        "<< /Type /Font /Subtype /Type3 /BaseFont /{base} /FontBBox [0 0 1000 1000] \
-         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> \
-         /Encoding << /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [{width}] >>"
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A {glyph} 0 R >> \
+         /Encoding << /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [1000] >>"
     )
 }
 
-/// Shows `A` at 50 pt from (10, 40) in red. A 1000-wide glyph covers
-/// (50, 50); a 100-wide one ends at x = 15.
+/// CharProcs painting 0.6 em up from the baseline, 1 em and 0.1 em wide.
+const WIDE: Obj = Stream("", "0 0 1000 600 re f");
+const NARROW: Obj = Stream("", "0 0 100 600 re f");
+
+/// Shows `A` at 50 pt from (10, 40) in red. [`WIDE`] covers (50, 50);
+/// [`NARROW`] ends at x = 15.
 const SHOW_A: &str = "BT 1 0 0 rg 10 40 Td (A) Tj ET";
 
 // ---- Form XObjects -------------------------------------------------------
@@ -257,32 +260,37 @@ fn annotation_appearance_draws_a_name_only_its_resources_hold() {
 /// Form 5 shows text in `/F1`, which only its own `/Resources` name.
 #[test]
 fn form_shows_text_in_a_font_only_its_resources_hold() {
-    let resources = format!("<< /Font << /F1 {} >> >>", font("Wide", 1000));
+    let resources = format!("<< /Font << /F1 {} >> >>", font(6));
     let doc = page(
         "<< /XObject << /Outer 5 0 R >> >>",
         "/Outer Do",
-        vec![Stream(&form(&resources), &format!("/F1 50 Tf {SHOW_A}"))],
+        vec![
+            Stream(&form(&resources), &format!("/F1 50 Tf {SHOW_A}")),
+            WIDE,
+        ],
     );
     assert_eq!(rgb(&doc, 50, 50), RED);
 }
 
 /// `/F1` is a narrow font on the page and a wide one in form 5. The page
-/// shows text in its own (y 70–100), form 5 shows text in its own (y 30–70),
-/// then the page selects `/F1` again and shows text in its own (y 0–30).
+/// shows text in its own (y 70–100), form 5 shows text in its own (y 30–60),
+/// then the page selects `/F1` again and shows text in its own (y 0–20).
 #[test]
 fn form_font_wins_over_the_same_page_font_name() {
     let page_resources = format!(
         "<< /XObject << /Outer 5 0 R >> /Font << /F1 {} >> >>",
-        font("Narrow", 100)
+        font(6)
     );
-    let form_resources = format!("<< /Font << /F1 {} >> >>", font("Wide", 1000));
+    let form_resources = format!("<< /Font << /F1 {} >> >>", font(7));
     let doc = page(
         &page_resources,
-        "/F1 50 Tf BT 1 0 0 rg 10 0 Td (A) Tj ET /Outer Do          /F1 50 Tf BT 1 0 0 rg 10 80 Td (A) Tj ET",
-        vec![Stream(
-            &form(&form_resources),
-            &format!("/F1 50 Tf {SHOW_A}"),
-        )],
+        "/F1 50 Tf BT 1 0 0 rg 10 0 Td (A) Tj ET /Outer Do \
+         /F1 50 Tf BT 1 0 0 rg 10 80 Td (A) Tj ET",
+        vec![
+            Stream(&form(&form_resources), &format!("/F1 50 Tf {SHOW_A}")),
+            NARROW,
+            WIDE,
+        ],
     );
     assert_eq!(rgb(&doc, 12, 90), RED);
     assert_eq!(rgb(&doc, 50, 90), WHITE);
@@ -298,13 +306,13 @@ fn form_font_wins_over_the_same_page_font_name() {
 fn form_text_keeps_the_font_object_the_caller_selected() {
     let page_resources = format!(
         "<< /XObject << /Outer 5 0 R >> /Font << /F1 {} >> >>",
-        font("Wide", 1000)
+        font(6)
     );
-    let form_resources = format!("<< /Font << /F1 {} >> >>", font("Narrow", 100));
+    let form_resources = format!("<< /Font << /F1 {} >> >>", font(7));
     let doc = page(
         &page_resources,
         "/F1 50 Tf /Outer Do",
-        vec![Stream(&form(&form_resources), SHOW_A)],
+        vec![Stream(&form(&form_resources), SHOW_A), WIDE, NARROW],
     );
     assert_eq!(rgb(&doc, 50, 50), RED);
 }
@@ -335,18 +343,22 @@ fn svg_form_resolves_names_in_its_resources() {
 fn svg_form_text_uses_the_font_in_its_resources() {
     let page_resources = format!(
         "<< /XObject << /Outer 5 0 R >> /Font << /F1 {} >> >>",
-        font("Narrow", 100)
+        font(6)
     );
-    let form_resources = format!("<< /Font << /F1 {} >> >>", font("Wide", 1000));
+    let form_resources = format!("<< /Font << /F1 {} >> >>", font(7));
     let doc = page(
         &page_resources,
         "/F1 50 Tf BT 10 0 Td (A) Tj ET /Outer Do",
-        vec![Stream(
-            &form(&form_resources),
-            &format!("/F1 50 Tf {SHOW_A}"),
-        )],
+        vec![
+            Stream(&form(&form_resources), &format!("/F1 50 Tf {SHOW_A}")),
+            NARROW,
+            WIDE,
+        ],
     );
     let svg = render_page_to_svg(&doc, 0).unwrap();
-    assert_eq!(svg.matches("font-family=\"Narrow\"").count(), 1, "{svg}");
-    assert_eq!(svg.matches("font-family=\"Wide\"").count(), 1, "{svg}");
+    let (_, drawn) = svg.split_once("</defs>").unwrap();
+    let narrow = drawn.find("L100 0 L100 600");
+    let wide = drawn.find("L1000 0 L1000 600");
+    assert!(narrow.is_some() && narrow < wide, "{svg}");
+    assert_eq!(drawn.matches("<path").count(), 2, "{svg}");
 }

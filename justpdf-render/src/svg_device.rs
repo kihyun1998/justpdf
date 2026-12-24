@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
+use std::sync::Arc;
 
 use justpdf_core::PdfDocument;
 use justpdf_core::color::{Color as PdfColor, ColorSpace};
@@ -16,18 +17,23 @@ use justpdf_core::ocg::OCConfig;
 use justpdf_core::page::{PageInfo, Rect};
 
 use crate::error::{RenderError, Result};
-use crate::graphics_state::{FontKey, GraphicsState, LineCap, LineJoin, Matrix, PdfBlendMode};
+use crate::graphics_state::{
+    FontKey, GraphicsState, LineCap, LineJoin, MAX_XOBJECT_DEPTH, Matrix, PdfBlendMode,
+};
 use crate::optional_content;
-use crate::resources::ResourceScopes;
+use crate::resources::{ResourceScopes, Resources};
+use crate::type3::{Type3Glyphs, sets_colour};
 
 /// Resolved font for SVG rendering.
 struct ResolvedFont {
     info: FontInfo,
-    cmap: Option<ToUnicodeCMap>,
+    cmap: Option<Arc<ToUnicodeCMap>>,
     #[allow(dead_code)]
     font_data: Option<Vec<u8>>,
     /// A Type0 font's encoding CMap, codes to CIDs.
     cid_encoding: Option<EncodingCMap>,
+    /// A Type3 font's glyphs.
+    type3: Option<Arc<Type3Glyphs>>,
 }
 
 /// SVG rendering interpreter: walks content stream ops and builds SVG XML.
@@ -56,10 +62,13 @@ pub struct SvgRenderer<'a> {
     active_clip_id: Option<String>,
     /// Stack of clip path IDs.
     clip_id_stack: Vec<Option<String>>,
-    /// Form XObject recursion depth limit.
+    /// How many Form XObjects and Type3 glyphs are being executed.
     xobject_depth: u32,
-    /// Form XObjects being executed, outermost first.
-    running_forms: Vec<IndirectRef>,
+    /// Form XObjects and Type3 glyphs being executed, outermost first.
+    running_streams: Vec<IndirectRef>,
+    /// Whether the stream being executed describes a shape, as a Type3
+    /// glyph's `d1` does: operators that set a colour are ignored.
+    shape_only: bool,
     /// The document's default optional content configuration.
     oc_config: Option<OCConfig>,
     /// Marked-content nesting inside a hidden `/OC` section; while above 0,
@@ -95,7 +104,8 @@ impl<'a> SvgRenderer<'a> {
             active_clip_id: None,
             clip_id_stack: Vec::new(),
             xobject_depth: 0,
-            running_forms: Vec::new(),
+            running_streams: Vec::new(),
+            shape_only: false,
             oc_config: optional_content::default_config(doc),
             oc_skip_depth: 0,
             page_width,
@@ -168,7 +178,7 @@ impl<'a> SvgRenderer<'a> {
             .resources
             .select_font(self.doc, name, |key| fonts.contains_key(key))?;
         if let Some(dict) = &selection.dict {
-            let font = self.resolve_font(dict).ok()?;
+            let font = self.resolve_font(dict, &selection.key).ok()?;
             self.fonts.insert(selection.key.clone(), font);
         }
         Some(selection.key)
@@ -182,22 +192,23 @@ impl<'a> SvgRenderer<'a> {
             let PdfObject::Dict(dict) = self.doc.resolve(font_ref).ok()? else {
                 return None;
             };
-            let font = self.resolve_font(&dict).ok()?;
+            let font = self.resolve_font(&dict, &key).ok()?;
             self.fonts.insert(key.clone(), font);
         }
         Some(key)
     }
 
-    fn resolve_font(&mut self, fd: &PdfDict) -> Result<ResolvedFont> {
+    fn resolve_font(&mut self, fd: &PdfDict, key: &FontKey) -> Result<ResolvedFont> {
         let doc = self.doc;
         let fd = &resolve_font_entries(fd, |r| doc.resolve(r).ok());
         let mut info = parse_font_info(fd);
+        let type3 = (info.subtype == b"Type3").then(|| Arc::new(Type3Glyphs::new(doc, fd, key)));
 
         let cmap = if let Some(PdfObject::Reference(tu_ref)) = fd.get(b"ToUnicode") {
             let tu_ref = tu_ref.clone();
             if let Ok(PdfObject::Stream { dict, data }) = self.doc.resolve(&tu_ref) {
                 let decoded = self.doc.decode_stream(&dict, &data).ok();
-                decoded.map(|d| ToUnicodeCMap::parse(&d))
+                decoded.map(|d| Arc::new(ToUnicodeCMap::parse(&d)))
             } else {
                 None
             }
@@ -225,6 +236,7 @@ impl<'a> SvgRenderer<'a> {
             cmap,
             font_data: None, // SVG uses <text>, not glyph outlines
             cid_encoding,
+            type3,
         })
     }
 
@@ -303,6 +315,10 @@ impl<'a> SvgRenderer<'a> {
     fn execute_op(&mut self, op: &ContentOp) -> Result<()> {
         let operator = op.operator_str();
         let operands = &op.operands;
+
+        if self.shape_only && sets_colour(operator) {
+            return Ok(());
+        }
 
         match operator {
             // --- Graphics state ---
@@ -960,7 +976,9 @@ impl<'a> SvgRenderer<'a> {
         let char_spacing = self.state.text.char_spacing;
         let word_spacing = self.state.text.word_spacing;
         let text_rise = self.state.text.text_rise;
-        let render_mode = self.state.text.render_mode;
+        let cmap = font.cmap.clone();
+        let type3 = font.type3.clone();
+        let invisible = self.state.text.is_invisible(type3.is_some());
         // Decode char codes and their CIDs
         let (char_codes, cids): (Vec<u32>, Vec<u32>) = match &font.cid_encoding {
             Some(cmap) => cmap
@@ -970,9 +988,6 @@ impl<'a> SvgRenderer<'a> {
                 .unzip(),
             None => string_bytes.iter().map(|&b| (b as u32, b as u32)).unzip(),
         };
-
-        // Collect Unicode text using the CMap
-        let cmap = font.cmap.as_ref();
 
         // Get widths
         let widths: Vec<f64> = cids
@@ -987,18 +1002,15 @@ impl<'a> SvgRenderer<'a> {
             let width = widths[i];
             let w0 = width / 1000.0;
 
-            if render_mode != 3 && self.oc_skip_depth == 0 {
-                // Try to get Unicode text
-                let text_char = if let Some(cm) = cmap {
-                    cm.lookup(*code)
-                } else if *code < 128 {
+            if !invisible && self.oc_skip_depth == 0 {
+                if let Some(type3) = &type3 {
+                    self.render_type3_glyph(type3, *code as u8);
+                } else if let Some(text) = match &cmap {
+                    Some(cmap) => cmap.lookup(*code),
                     // Basic ASCII fallback
-                    char::from_u32(*code).map(|c| c.to_string())
-                } else {
-                    None
-                };
-
-                if let Some(text) = text_char {
+                    None if *code < 128 => char::from_u32(*code).map(|c| c.to_string()),
+                    None => None,
+                } {
                     // Emit a <text> element
                     let trm = Matrix {
                         a: font_size * horiz_scaling,
@@ -1072,6 +1084,22 @@ impl<'a> SvgRenderer<'a> {
         }
     }
 
+    /// Runs the CharProc of `code` at the current text position. Nothing is
+    /// drawn for a code without one, for a glyph that is already being drawn,
+    /// or past the depth limit Form XObjects have.
+    fn render_type3_glyph(&mut self, type3: &Type3Glyphs, code: u8) {
+        let Some(glyph) = type3.glyph(self.doc, code) else {
+            return;
+        };
+        self.with_form_or_glyph(&glyph.stream, type3.resources.clone(), |this| {
+            this.nested_stream(|this| {
+                type3.start(glyph, &mut this.state);
+                this.shape_only |= glyph.shape_only;
+                let _ = this.execute_ops(&glyph.ops);
+            });
+        });
+    }
+
     fn adjust_text_position(&mut self, amount: f64) {
         let font_size = self.state.text.font_size;
         let horiz_scaling = self.state.text.horiz_scaling;
@@ -1106,22 +1134,40 @@ impl<'a> SvgRenderer<'a> {
                 dict,
                 data,
             } => {
-                if self.xobject_depth > 10 || self.running_forms.contains(&obj_ref) {
-                    return Ok(());
-                }
-                self.xobject_depth += 1;
-                let entered = self.resources.enter(self.doc, &dict, Some(&obj_ref));
-                self.running_forms.push(obj_ref);
-                let _ = self.render_form_xobject(&dict, &data);
-                if entered {
-                    self.resources.leave();
-                }
-                self.running_forms.pop();
-                self.xobject_depth -= 1;
+                let resources = Resources::of_stream(self.doc, &dict, Some(&obj_ref));
+                self.with_form_or_glyph(&obj_ref, resources, |this| {
+                    let _ = this.render_form_xobject(&dict, &data);
+                });
             }
         }
 
         Ok(())
+    }
+
+    /// Runs `f` with the Form XObject or Type3 glyph `stream` recorded as being
+    /// executed, inside the scope of its `resources`. Does nothing when `stream`
+    /// is being executed already or is nested past `MAX_XOBJECT_DEPTH`.
+    fn with_form_or_glyph(
+        &mut self,
+        stream: &IndirectRef,
+        resources: Option<Resources>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        if self.xobject_depth > MAX_XOBJECT_DEPTH || self.running_streams.contains(stream) {
+            return;
+        }
+        self.xobject_depth += 1;
+        self.running_streams.push(stream.clone());
+        let entered = resources.is_some();
+        if let Some(resources) = resources {
+            self.resources.enter(resources);
+        }
+        f(self);
+        if entered {
+            self.resources.leave();
+        }
+        self.running_streams.pop();
+        self.xobject_depth -= 1;
     }
 
     fn resolve_xobject(&mut self, name: &[u8]) -> Result<Option<XObjectData>> {
@@ -1213,10 +1259,37 @@ impl<'a> SvgRenderer<'a> {
 
     fn render_form_xobject(&mut self, dict: &PdfDict, data: &[u8]) -> Result<()> {
         let ops = parse_content_stream(data).map_err(RenderError::Core)?;
+        self.nested_stream(|this| {
+            if let Some(matrix_arr) = dict.get_array(b"Matrix")
+                && matrix_arr.len() >= 6
+            {
+                let m = Matrix {
+                    a: matrix_arr[0].as_f64().unwrap_or(1.0),
+                    b: matrix_arr[1].as_f64().unwrap_or(0.0),
+                    c: matrix_arr[2].as_f64().unwrap_or(0.0),
+                    d: matrix_arr[3].as_f64().unwrap_or(1.0),
+                    e: matrix_arr[4].as_f64().unwrap_or(0.0),
+                    f: matrix_arr[5].as_f64().unwrap_or(0.0),
+                };
+                this.state.ctm = m.concat(&this.state.ctm);
+            }
+            if let Some(bbox) = dict.get_array(b"BBox").and_then(Rect::from_pdf_array) {
+                let to_page = this.effective_transform();
+                let corners = rect_corners(bbox.llx, bbox.lly, bbox.urx, bbox.ury)
+                    .map(|(x, y)| to_page.transform_point(x, y));
+                this.apply_clip(&quad_path(corners), "nonzero", "");
+            }
+            let _ = this.execute_ops(&ops);
+        });
+        Ok(())
+    }
 
-        // Run the form on a copy of the state, where Q cannot pop below it,
-        // with no path, pending clip or hidden section open; afterwards unwind
-        // to the depth on entry and restore the caller's
+    /// Runs `f` as a nested content stream: on a copy of the graphics state
+    /// with no path, pending clip or hidden section open, where `Q` cannot pop
+    /// below the state on entry. Afterwards the stacks are unwound to their
+    /// depth on entry and the caller's state, path, pending clip and
+    /// `shape_only` are restored.
+    fn nested_stream(&mut self, f: impl FnOnce(&mut Self)) {
         let depth = self.state_stack.len();
         self.state_stack.push(self.state.clone());
         self.clip_id_stack.push(self.active_clip_id.clone());
@@ -1224,28 +1297,11 @@ impl<'a> SvgRenderer<'a> {
         let path = self.path_data.take();
         let pending_clip = self.pending_clip.take();
         let oc_skip = std::mem::replace(&mut self.oc_skip_depth, 0);
+        let shape_only = self.shape_only;
 
-        if let Some(matrix_arr) = dict.get_array(b"Matrix")
-            && matrix_arr.len() >= 6
-        {
-            let m = Matrix {
-                a: matrix_arr[0].as_f64().unwrap_or(1.0),
-                b: matrix_arr[1].as_f64().unwrap_or(0.0),
-                c: matrix_arr[2].as_f64().unwrap_or(0.0),
-                d: matrix_arr[3].as_f64().unwrap_or(1.0),
-                e: matrix_arr[4].as_f64().unwrap_or(0.0),
-                f: matrix_arr[5].as_f64().unwrap_or(0.0),
-            };
-            self.state.ctm = m.concat(&self.state.ctm);
-        }
-        if let Some(bbox) = dict.get_array(b"BBox").and_then(Rect::from_pdf_array) {
-            let to_page = self.effective_transform();
-            let corners = rect_corners(bbox.llx, bbox.lly, bbox.urx, bbox.ury)
-                .map(|(x, y)| to_page.transform_point(x, y));
-            self.apply_clip(&quad_path(corners), "nonzero", "");
-        }
-        let _ = self.execute_ops(&ops);
+        f(self);
 
+        self.shape_only = shape_only;
         self.state_stack.truncate(depth + 1);
         self.clip_id_stack.truncate(depth + 1);
         if let Some(s) = self.state_stack.pop() {
@@ -1258,8 +1314,6 @@ impl<'a> SvgRenderer<'a> {
         self.path_data = path;
         self.pending_clip = pending_clip;
         self.oc_skip_depth = oc_skip;
-
-        Ok(())
     }
 
     // -----------------------------------------------------------------------

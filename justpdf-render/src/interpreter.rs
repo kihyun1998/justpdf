@@ -22,11 +22,12 @@ use crate::device::PixmapDevice;
 use crate::error::{RenderError, Result};
 use crate::glyph_cache::GlyphCache;
 use crate::graphics_state::{
-    FontKey, GraphicsState, LineCap, LineJoin, Matrix, PatternSelection, PdfBlendMode, SharedMask,
-    SoftMask, SoftMaskSubtype,
+    FontKey, GraphicsState, LineCap, LineJoin, MAX_XOBJECT_DEPTH, Matrix, PatternSelection,
+    PdfBlendMode, SharedMask, SoftMask, SoftMaskSubtype,
 };
 use crate::optional_content;
-use crate::resources::ResourceScopes;
+use crate::resources::{ResourceScopes, Resources};
+use crate::type3::{Type3Glyphs, sets_colour};
 
 /// Resolved font for rendering.
 struct ResolvedFont {
@@ -48,6 +49,8 @@ struct ResolvedFont {
     symbolic: bool,
     /// A Type0 font's encoding CMap, codes to CIDs.
     cid_encoding: Option<EncodingCMap>,
+    /// A Type3 font's glyphs.
+    type3: Option<Arc<Type3Glyphs>>,
 }
 
 /// The rendering interpreter: walks content stream ops and renders onto a device.
@@ -67,7 +70,7 @@ pub struct RenderInterpreter<'a> {
     /// Current path being constructed.
     path_builder: Option<PathBuilder>,
     pending_clip: Option<FillRule>,
-    /// Form XObject recursion depth limit.
+    /// How many Form XObjects and Type3 glyphs are being executed.
     xobject_depth: u32,
     /// The `state_stack` depth `Q` cannot pop below: that on entry to the
     /// content stream being executed.
@@ -76,8 +79,11 @@ pub struct RenderInterpreter<'a> {
     /// made from.
     combined_mask: Option<(SharedMask, SharedMask, SharedMask)>,
     /// Content streams being executed (Form XObjects, tiling patterns, soft
-    /// mask forms), outermost first.
+    /// mask forms, Type3 glyphs), outermost first.
     running_streams: Vec<IndirectRef>,
+    /// Whether the stream being executed describes a shape, as a Type3
+    /// glyph's `d1` does: operators that set a colour are ignored.
+    shape_only: bool,
     /// Cache for pre-built glyph paths.
     glyph_cache: GlyphCache,
     /// Optional content configuration for layer visibility.
@@ -107,6 +113,7 @@ impl<'a> RenderInterpreter<'a> {
             state_floor: 0,
             combined_mask: None,
             running_streams: Vec::new(),
+            shape_only: false,
             glyph_cache: GlyphCache::with_default_capacity(),
             oc_config,
             oc_skip_depth: 0,
@@ -259,7 +266,7 @@ impl<'a> RenderInterpreter<'a> {
             .resources
             .select_font(self.doc, name, |key| fonts.contains_key(key))?;
         if let Some(dict) = &selection.dict {
-            let font = self.resolve_font(dict).ok()?;
+            let font = self.resolve_font(dict, &selection.key).ok()?;
             self.fonts.insert(selection.key.clone(), font);
         }
         Some(selection.key)
@@ -273,16 +280,17 @@ impl<'a> RenderInterpreter<'a> {
             let PdfObject::Dict(dict) = self.doc.resolve(font_ref).ok()? else {
                 return None;
             };
-            let font = self.resolve_font(&dict).ok()?;
+            let font = self.resolve_font(&dict, &key).ok()?;
             self.fonts.insert(key.clone(), font);
         }
         Some(key)
     }
 
-    fn resolve_font(&mut self, fd: &PdfDict) -> Result<ResolvedFont> {
+    fn resolve_font(&mut self, fd: &PdfDict, key: &FontKey) -> Result<ResolvedFont> {
         let doc = self.doc;
         let fd = &resolve_font_entries(fd, |r| doc.resolve(r).ok());
         let mut info = parse_font_info(fd);
+        let type3 = (info.subtype == b"Type3").then(|| Arc::new(Type3Glyphs::new(doc, fd, key)));
         let encoding = fd.get(b"Encoding").map(|_| info.encoding);
         let explicit_base = justpdf_core::font::explicit_base_encoding(fd);
         let symbolic = self
@@ -363,6 +371,7 @@ impl<'a> RenderInterpreter<'a> {
             cff_cid_to_gid,
             symbolic,
             cid_encoding,
+            type3,
         })
     }
 
@@ -521,6 +530,10 @@ impl<'a> RenderInterpreter<'a> {
     fn execute_op(&mut self, op: &ContentOp) -> Result<()> {
         let operator = op.operator_str();
         let operands = &op.operands;
+
+        if self.shape_only && sets_colour(operator) {
+            return Ok(());
+        }
 
         match operator {
             // --- Graphics state ---
@@ -1061,9 +1074,10 @@ impl<'a> RenderInterpreter<'a> {
         let char_spacing = self.state.text.char_spacing;
         let word_spacing = self.state.text.word_spacing;
         let text_rise = self.state.text.text_rise;
-        let render_mode = self.state.text.render_mode;
 
         let is_cid = font.cid_encoding.is_some();
+        let type3 = font.type3.clone();
+        let invisible = self.state.text.is_invisible(type3.is_some());
 
         // Pre-compute char codes, CIDs, widths, and font data while borrowing fonts immutably
         let (char_codes, cids): (Vec<u32>, Vec<u32>) = match &font.cid_encoding {
@@ -1124,14 +1138,17 @@ impl<'a> RenderInterpreter<'a> {
             let width = widths[i];
             let w0 = width / 1000.0;
 
-            if render_mode != 3 && self.oc_skip_depth == 0 {
-                self.render_glyph(
-                    w0 * font_size,
-                    font_size,
-                    text_rise,
-                    source.as_ref().zip(font_program.as_ref().map(|p| p.hash)),
-                    glyphs.as_ref().map(|g| g[i].clone()),
-                )?;
+            if !invisible && self.oc_skip_depth == 0 {
+                match &type3 {
+                    Some(type3) => self.render_type3_glyph(type3, *code as u8),
+                    None => self.render_glyph(
+                        w0 * font_size,
+                        font_size,
+                        text_rise,
+                        source.as_ref().zip(font_program.as_ref().map(|p| p.hash)),
+                        glyphs.as_ref().map(|g| g[i].clone()),
+                    )?,
+                }
             }
 
             // Advance text matrix
@@ -1147,6 +1164,26 @@ impl<'a> RenderInterpreter<'a> {
         }
 
         Ok(())
+    }
+
+    /// Runs the CharProc of `code` at the current text position. Nothing is
+    /// drawn for a code without one, for a glyph that is already being drawn,
+    /// or past the depth limit Form XObjects have.
+    fn render_type3_glyph(&mut self, type3: &Type3Glyphs, code: u8) {
+        let Some(glyph) = type3.glyph(self.doc, code) else {
+            return;
+        };
+        self.with_form_or_glyph(&glyph.stream, type3.resources.clone(), |this| {
+            this.nested_stream(|this| {
+                type3.start(glyph, &mut this.state);
+                if glyph.shape_only {
+                    this.shape_only = true;
+                } else {
+                    this.stream_start = StreamStart::of(&this.state);
+                }
+                let _ = this.execute_ops(&glyph.ops);
+            });
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1290,11 +1327,40 @@ impl<'a> RenderInterpreter<'a> {
         stream: Option<&IndirectRef>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let entered = self.resources.enter(self.doc, dict, stream);
-        let out = f(self);
-        if entered {
-            self.resources.leave();
+        let resources = Resources::of_stream(self.doc, dict, stream);
+        self.with_resources(resources, f)
+    }
+
+    /// Runs `f` with the Form XObject or Type3 glyph `stream` recorded as being
+    /// executed, inside the scope of its `resources`. Does nothing when `stream`
+    /// is being executed already or is nested past `MAX_XOBJECT_DEPTH`.
+    fn with_form_or_glyph(
+        &mut self,
+        stream: &IndirectRef,
+        resources: Option<Resources>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        if self.xobject_depth > MAX_XOBJECT_DEPTH {
+            return;
         }
+        self.xobject_depth += 1;
+        self.with_running_stream(Some(stream), |this| this.with_resources(resources, f));
+        self.xobject_depth -= 1;
+    }
+
+    /// Runs `f` inside the scope of `resources`, or in the current one when
+    /// there are none.
+    fn with_resources<T>(
+        &mut self,
+        resources: Option<Resources>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let Some(resources) = resources else {
+            return f(self);
+        };
+        self.resources.enter(resources);
+        let out = f(self);
+        self.resources.leave();
         out
     }
 
@@ -1321,21 +1387,15 @@ impl<'a> RenderInterpreter<'a> {
                 dict,
                 data,
             } => {
-                if self.xobject_depth > 10 {
-                    return Ok(()); // nested too deep
-                }
-                self.xobject_depth += 1;
-                self.state_stack.push(self.state.clone());
-                self.clip_to_bbox(&dict);
-                self.with_running_stream(Some(&obj_ref), |this| {
-                    this.with_stream_resources(&dict, Some(&obj_ref), |this| {
-                        let _ = this.render_form_xobject(&dict, &data);
-                    });
+                let resources = Resources::of_stream(self.doc, &dict, Some(&obj_ref));
+                self.with_form_or_glyph(&obj_ref, resources, |this| {
+                    this.state_stack.push(this.state.clone());
+                    this.clip_to_bbox(&dict);
+                    let _ = this.render_form_xobject(&dict, &data);
+                    if let Some(saved) = this.state_stack.pop() {
+                        this.state = saved;
+                    }
                 });
-                if let Some(saved) = self.state_stack.pop() {
-                    self.state = saved;
-                }
-                self.xobject_depth -= 1;
             }
         }
 
@@ -1822,7 +1882,8 @@ impl<'a> RenderInterpreter<'a> {
     /// with no current path, pending clip or hidden optional-content section
     /// open, where `Q` cannot pop below the state on entry.
     /// Afterwards the stack is unwound to its depth on entry and the caller's
-    /// state, path and pending clip are restored, whatever `f` returned.
+    /// state, path, pending clip and `shape_only` are restored, whatever `f`
+    /// returned.
     fn nested_stream<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let depth = self.state_stack.len();
         self.state_stack.push(self.state.clone());
@@ -1831,7 +1892,9 @@ impl<'a> RenderInterpreter<'a> {
         let pending_clip = self.pending_clip.take();
         let oc_skip = std::mem::replace(&mut self.oc_skip_depth, 0);
         let stream_start = self.stream_start;
+        let shape_only = self.shape_only;
         let out = f(self);
+        self.shape_only = shape_only;
         self.stream_start = stream_start;
         self.oc_skip_depth = oc_skip;
         self.state_stack.truncate(depth + 1);
@@ -2120,6 +2183,7 @@ impl<'a> RenderInterpreter<'a> {
         // Render the mask form unclipped, with blend Normal, alpha 1 and no
         // soft mask
         self.nested_stream(|this| {
+            this.shape_only = false;
             this.state.clip = None;
             this.reset_transparency();
             this.state.ctm = form_matrix(form_dict).concat(&this.state.ctm);
@@ -2290,6 +2354,7 @@ impl<'a> RenderInterpreter<'a> {
                 let copy =
                     Matrix::translate(i as f64 * xstep - bbox.llx, j as f64 * ystep - bbox.lly);
                 self.nested_stream(|this| {
+                    this.shape_only = false;
                     this.state.ctm = copy;
                     this.state.fill_alpha = start.fill_alpha;
                     this.state.stroke_alpha = start.stroke_alpha;

@@ -141,16 +141,36 @@ impl Matrix {
     }
 }
 
+/// The deepest nesting of Form XObjects and Type3 glyphs drawn; the next level
+/// is skipped.
+pub(crate) const MAX_XOBJECT_DEPTH: u32 = 10;
+
 /// The font `Tf` selected: its dictionary's reference, or for a direct
-/// dictionary, the indirect object holding the `/Font` entry and its name
-/// there.
+/// dictionary, what holds the `/Font` entry and its name there.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FontKey {
     Object(IndirectRef),
     Direct {
-        holder: Option<IndirectRef>,
+        holder: Option<FontHolder>,
         name: Vec<u8>,
     },
+}
+
+/// What holds a direct font dictionary: the nearest indirect object, or the
+/// `/Resources` of a Type3 font that is itself a direct dictionary.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FontHolder {
+    Object(IndirectRef),
+    Type3(Box<FontKey>),
+}
+
+impl From<FontKey> for FontHolder {
+    fn from(key: FontKey) -> Self {
+        match key {
+            FontKey::Object(r) => Self::Object(r),
+            direct => Self::Type3(Box::new(direct)),
+        }
+    }
 }
 
 /// The pattern `scn`/`SCN` selected.
@@ -332,6 +352,14 @@ impl Default for GraphicsState {
     }
 }
 
+impl TextState {
+    /// Whether the text render mode paints nothing: mode 3, and mode 7 for a
+    /// Type3 font, whose glyphs cannot add to the clip.
+    pub(crate) fn is_invisible(&self, type3: bool) -> bool {
+        self.render_mode == 3 || (type3 && self.render_mode == 7)
+    }
+}
+
 impl GraphicsState {
     pub fn fill_color_rgba(&self) -> [u8; 4] {
         let rgb = self.fill_color.to_rgb(&self.fill_cs);
@@ -341,6 +369,15 @@ impl GraphicsState {
             (rgb[2].clamp(0.0, 1.0) * 255.0) as u8,
             (self.fill_alpha.clamp(0.0, 1.0) * 255.0) as u8,
         ]
+    }
+
+    /// Makes strokes paint as fills do: in the fill colour, or its pattern,
+    /// at the fill alpha.
+    pub(crate) fn stroke_as_fill(&mut self) {
+        self.stroke_color = self.fill_color.clone();
+        self.stroke_cs = self.fill_cs.clone();
+        self.stroke_pattern = self.fill_pattern.clone();
+        self.stroke_alpha = self.fill_alpha;
     }
 
     pub fn stroke_color_rgba(&self) -> [u8; 4] {

@@ -1,3 +1,4 @@
+use super::{Encoding, encoding_glyph_name, explicit_base_encoding};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::Rect;
 
@@ -14,12 +15,16 @@ pub struct Type3Font {
     /// Font matrix (transforms glyph space to text space).
     /// Default is `[0.001 0 0 0.001 0 0]`.
     pub font_matrix: [f64; 6],
-    /// Font bounding box `[llx lly urx ury]`.
-    pub font_bbox: [f64; 4],
+    /// Font bounding box `[llx lly urx ury]`, `None` unless `/FontBBox` is
+    /// four numbers.
+    pub font_bbox: Option<[f64; 4]>,
     /// Character procedures: maps glyph name to content stream reference.
     pub char_procs: Vec<(Vec<u8>, IndirectRef)>,
-    /// Encoding: maps character code to glyph name.
+    /// The encoding dictionary's `/Differences`: code and glyph name pairs
+    /// that override `base_encoding`.
     pub encoding: Vec<(u8, Vec<u8>)>,
+    /// The encoding `/Encoding` or its `/BaseEncoding` names.
+    pub base_encoding: Option<Encoding>,
     /// First character code defined.
     pub first_char: u8,
     /// Last character code defined.
@@ -32,10 +37,11 @@ pub struct Type3Font {
 
 /// Parse a Type3 font dictionary into a `Type3Font`.
 ///
-/// Returns `None` if the dictionary lacks required entries (`/CharProcs`, `/FontBBox`).
+/// Indirect entries must be resolved first, by
+/// [`resolve_font_entries`](super::resolve_font_entries). Returns `None` if
+/// the dictionary lacks `/CharProcs`.
 pub fn parse_type3_font(dict: &PdfDict) -> Option<Type3Font> {
-    // /FontBBox — required
-    let font_bbox = parse_bbox(dict)?;
+    let font_bbox = parse_bbox(dict);
 
     // /FontMatrix — optional, default [0.001 0 0 0.001 0 0]
     let font_matrix = parse_font_matrix(dict);
@@ -45,6 +51,7 @@ pub fn parse_type3_font(dict: &PdfDict) -> Option<Type3Font> {
 
     // /Encoding — parse /Differences
     let encoding = parse_encoding_differences(dict);
+    let base_encoding = explicit_base_encoding(dict);
 
     // /FirstChar, /LastChar, /Widths
     let first_char = dict.get_i64(b"FirstChar").unwrap_or(0) as u8;
@@ -62,6 +69,7 @@ pub fn parse_type3_font(dict: &PdfDict) -> Option<Type3Font> {
         font_bbox,
         char_procs,
         encoding,
+        base_encoding,
         first_char,
         last_char,
         widths,
@@ -138,12 +146,15 @@ impl Type3Font {
         }
     }
 
-    /// Look up the glyph name for a character code using the encoding.
+    /// Look up the glyph name for a character code: the last `/Differences`
+    /// entry for it, else the name the base encoding gives it.
     pub fn glyph_name(&self, char_code: u8) -> Option<&[u8]> {
         self.encoding
             .iter()
+            .rev()
             .find(|(code, _)| *code == char_code)
             .map(|(_, name)| name.as_slice())
+            .or_else(|| encoding_glyph_name(char_code, self.base_encoding, &[]).map(str::as_bytes))
     }
 
     /// Look up the content stream reference for a glyph by name.
@@ -255,7 +266,7 @@ mod tests {
         let font = parse_type3_font(&dict).expect("should parse Type3 font");
 
         assert_eq!(font.font_matrix, [0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
-        assert_eq!(font.font_bbox, [0.0, 0.0, 1000.0, 1000.0]);
+        assert_eq!(font.font_bbox, Some([0.0, 0.0, 1000.0, 1000.0]));
         assert_eq!(font.first_char, 32);
         assert_eq!(font.last_char, 98);
         assert_eq!(font.widths.len(), 67);
@@ -353,19 +364,85 @@ mod tests {
     }
 
     #[test]
-    fn test_missing_font_bbox() {
-        let mut dict = PdfDict::new();
-        let mut char_procs = PdfDict::new();
-        char_procs.insert(
-            b"a".to_vec(),
-            PdfObject::Reference(IndirectRef {
-                obj_num: 1,
-                gen_num: 0,
-            }),
+    fn a_font_without_a_usable_font_bbox_is_read() {
+        let mut dict = make_type3_dict();
+        dict.insert(
+            b"FontBBox".to_vec(),
+            PdfObject::Array(vec![PdfObject::Null; 4]),
         );
-        dict.insert(b"CharProcs".to_vec(), PdfObject::Dict(char_procs));
-        // No FontBBox => should return None
+        let font = parse_type3_font(&dict).expect("should parse");
+        assert_eq!(font.font_bbox, None);
+
+        dict.remove(b"FontBBox");
+        let font = parse_type3_font(&dict).expect("should parse");
+        assert_eq!(font.font_bbox, None);
+        assert_eq!(font.resolve_char_proc(97).map(|r| r.obj_num), Some(10));
+    }
+
+    fn with_encoding(encoding: PdfObject) -> Type3Font {
+        let mut dict = make_type3_dict();
+        dict.insert(b"Encoding".to_vec(), encoding);
+        parse_type3_font(&dict).expect("should parse")
+    }
+
+    #[test]
+    fn the_last_difference_for_a_code_names_its_glyph() {
+        let mut encoding = PdfDict::new();
+        encoding.insert(
+            b"Differences".to_vec(),
+            PdfObject::Array(vec![
+                PdfObject::Integer(97),
+                PdfObject::Name(b"a".to_vec()),
+                PdfObject::Integer(97),
+                PdfObject::Name(b"b".to_vec()),
+            ]),
+        );
+        let font = with_encoding(PdfObject::Dict(encoding));
+        assert_eq!(font.glyph_name(97), Some(b"b".as_slice()));
+        assert_eq!(font.resolve_char_proc(97).map(|r| r.obj_num), Some(11));
+    }
+
+    #[test]
+    fn a_named_encoding_names_the_glyphs_differences_leave_out() {
+        let named = with_encoding(PdfObject::Name(b"WinAnsiEncoding".to_vec()));
+        assert_eq!(named.glyph_name(98), Some(b"b".as_slice()));
+
+        let mut encoding = PdfDict::new();
+        encoding.insert(
+            b"BaseEncoding".to_vec(),
+            PdfObject::Name(b"WinAnsiEncoding".to_vec()),
+        );
+        encoding.insert(
+            b"Differences".to_vec(),
+            PdfObject::Array(vec![
+                PdfObject::Integer(97),
+                PdfObject::Name(b"\xff".to_vec()),
+            ]),
+        );
+        let font = with_encoding(PdfObject::Dict(encoding));
+        assert_eq!(font.glyph_name(97), Some(b"\xff".as_slice()));
+        assert_eq!(font.glyph_name(98), Some(b"b".as_slice()));
+    }
+
+    #[test]
+    fn char_procs_are_among_the_entries_a_font_dictionary_is_resolved_for() {
+        let mut dict = make_type3_dict();
+        let char_procs = dict.remove(b"CharProcs").expect("has /CharProcs");
+        let reference = IndirectRef {
+            obj_num: 20,
+            gen_num: 0,
+        };
+        dict.insert(
+            b"CharProcs".to_vec(),
+            PdfObject::Reference(reference.clone()),
+        );
         assert!(parse_type3_font(&dict).is_none());
+
+        let resolved = crate::font::resolve_font_entries(&dict, |r| {
+            (*r == reference).then(|| char_procs.clone())
+        });
+        let font = parse_type3_font(&resolved).expect("should parse");
+        assert_eq!(font.resolve_char_proc(97).map(|r| r.obj_num), Some(10));
     }
 
     #[test]

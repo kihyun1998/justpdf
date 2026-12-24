@@ -269,9 +269,9 @@ fn base_font_name(dict: &PdfDict) -> &[u8] {
 
 /// A copy of the font dictionary `dict` whose indirect `/Widths`,
 /// `/FontMatrix` and `/FontBBox` (and each indirect element of those arrays),
-/// `/FirstChar`, `/LastChar`, `/Encoding`, `/FontDescriptor` (and the
-/// `/MissingWidth` inside it), and a CID font's `/W` and `/W2` (with the
-/// arrays and values inside them), `/DW` and `/DW2` (with its elements) are
+/// `/FirstChar`, `/LastChar`, `/Encoding`, `/CharProcs`, `/FontDescriptor`
+/// (and the `/MissingWidth` inside it), and a CID font's `/W` and `/W2` (with
+/// the arrays and values inside them), `/DW` and `/DW2` (with its elements) are
 /// replaced by what `resolve` returns for them.
 /// A reference `resolve` returns `None` for is left as it is.
 pub fn resolve_font_entries(
@@ -286,6 +286,7 @@ pub fn resolve_font_entries(
         b"FirstChar",
         b"LastChar",
         b"Encoding",
+        b"CharProcs",
         b"W",
         b"DW",
         b"W2",

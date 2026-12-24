@@ -304,13 +304,12 @@ fn an_indirect_transparency_group_is_composited() {
 
 #[test]
 fn a_placeholder_glyph_is_masked() {
-    // A Type3 font has no glyph program the renderer draws (#226), so each
-    // glyph is drawn as a placeholder rectangle.
-    let content = "/GS1 gs 1 0 0 rg BT /F3 80 Tf 0 70 Td (MMM) Tj ET";
-    let resources = "/Font << /F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
-                     /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> \
-                     /Encoding << /Differences [77 /M] >> /FirstChar 77 /LastChar 77 \
-                     /Widths [800] /Resources << >> >> >>";
+    // A Type0 font without a program has no glyph the renderer draws (#293),
+    // so each one is drawn as a placeholder rectangle.
+    let content = "/GS1 gs 1 0 0 rg BT /F3 80 Tf 0 70 Td <000100010001> Tj ET";
+    let resources = "/Font << /F3 << /Type /Font /Subtype /Type0 /BaseFont /None \
+                     /Encoding /Identity-H /DescendantFonts [<< /Type /Font \
+                     /Subtype /CIDFontType2 /BaseFont /None /DW 800 >>] >> >>";
     let (left, right) = red_halves(&page(content, resources, vec![]));
     assert_eq!(left, 0, "no placeholder on the masked-out left");
     assert!(right > 500, "placeholders on the right: {right}");

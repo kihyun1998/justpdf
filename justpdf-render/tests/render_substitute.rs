@@ -284,6 +284,9 @@ mod not_substituted {
                      /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
                      /CharProcs << >> /Encoding << /Differences [72 /H] >> \
                      /FirstChar 72 /LastChar 72 /Widths [722] >>";
-        assert_ne!(pixels(&show(type3, "48", vec![])), helvetica_h());
+        assert_eq!(
+            pixels(&show(type3, "48", vec![])),
+            pixels(&non_embedded("Helvetica", "", ""))
+        );
     }
 }

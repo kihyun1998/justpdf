@@ -19,6 +19,7 @@ mod resources;
 pub mod shading;
 mod substitute;
 pub mod svg_device;
+mod type3;
 
 pub use bbox_device::compute_page_bbox;
 pub use error::{RenderError, Result};
