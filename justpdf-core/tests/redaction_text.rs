@@ -816,3 +816,32 @@ fn an_annots_entry_naming_an_undefined_object_is_absent() {
         shown(&source).len()
     );
 }
+
+#[test]
+fn text_in_a_font_whose_cmap_holds_an_operand_nested_too_deep_is_erased() {
+    let cmap = format!(
+        "/Deep {}{} def 1 begincodespacerange <00> <FF> endcodespacerange \
+         1 begincidrange <41> <5A> 65 endcidrange",
+        "[".repeat(65),
+        "]".repeat(65)
+    );
+    let mut objects = objects(
+        "BT /F5 10 Tf 20 100 Td (ABCD) Tj ET",
+        [31.0, 90.0, 60.0, 120.0],
+    );
+    objects.push((
+        18,
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding 19 0 R \
+         /DescendantFonts [8 0 R] >>"
+            .into(),
+    ));
+    objects.push((19, stream("/Type /CMap /CMapName /Test", &cmap)));
+    let page = "/Contents 4 0 R /Annots [6 0 R] /Resources << /Font << /F5 18 0 R >> >>";
+    let source = document("", 20, &[page.to_string()], &objects);
+    let (_, modifier) = with_redactions_applied(&source);
+    let output = modifier.build().unwrap();
+
+    assert_eq!(shown(&source).len(), 4);
+    assert_eq!(shown(&output).len(), 2);
+    assert_not_in_file(&output, b"CD");
+}

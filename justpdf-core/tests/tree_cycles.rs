@@ -1,5 +1,10 @@
 //! Tree walkers against cyclic, shared-node (#52) and deeply nested trees (#122).
 
+#[path = "common/pdf.rs"]
+mod numbered;
+#[path = "common/timeout.rs"]
+mod timeout;
+
 use justpdf_core::color::ColorSpace;
 use justpdf_core::embedded_file::read_embedded_files;
 use justpdf_core::form::parse_acroform;
@@ -7,7 +12,7 @@ use justpdf_core::outline::{read_named_destinations, read_outlines};
 use justpdf_core::page::{collect_pages, find_page, get_page, page_count};
 use justpdf_core::page_label::read_page_labels;
 use justpdf_core::sign::detect_signatures;
-use justpdf_core::writer::merge_documents;
+use justpdf_core::writer::{CompressOptions, compress_pdf, merge_documents};
 use justpdf_core::{IndirectRef, JustPdfError, PdfDocument, PdfObject};
 
 /// Builds a PDF whose object `n` (1-based) is `objects[n - 1]`, with a
@@ -90,6 +95,33 @@ fn page_tree_shared_kid_is_not_a_cycle() {
     ]);
     assert_eq!(collect_pages(&doc).unwrap().len(), 2);
     assert_eq!(get_page(&doc, 1).unwrap().page_ref.obj_num, 4);
+}
+
+#[test]
+fn compression_looks_for_inherited_resources_past_a_parent_cycle_once() {
+    let content = format!("{}{} pop", "[".repeat(65), "]".repeat(65));
+    let bytes = numbered::pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (
+            2,
+            "<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 >>".to_string(),
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R >>".to_string(),
+        ),
+        (
+            4,
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ),
+    ]);
+    let compressed = timeout::within_10s("compress_pdf", move || {
+        compress_pdf(&bytes, &CompressOptions::preset_high()).is_ok()
+    });
+    assert!(compressed);
 }
 
 // ---- field trees: a cycle is an error ------------------------------------

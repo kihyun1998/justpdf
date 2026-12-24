@@ -80,6 +80,26 @@ fn mixed_one_and_two_byte_codes_split_by_the_codespace() {
 }
 
 #[test]
+fn an_operand_nested_too_deep_costs_the_cmap_nothing_else() {
+    let arrays = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+    let dicts = |n: usize| format!("{}null{}", "<</A ".repeat(n), ">>".repeat(n));
+    let read = |before: &str, after: &str| {
+        placed(
+            &format!("{before} {MIXED} {after}"),
+            "/DW 1000 /W [34 [500] 633 [2000]]",
+            "41814042",
+            Some(MIXED_TO_UNICODE),
+        )
+    };
+    let whole = read("", "");
+    assert_eq!(whole.len(), 3);
+    for deep in [arrays(65), arrays(200), dicts(65), dicts(200)] {
+        assert_eq!(read(&format!("/Deep {deep} def"), ""), whole, "{deep}");
+        assert_eq!(read("", &format!("/Deep {deep} def")), whole, "{deep}");
+    }
+}
+
+#[test]
 fn identity_h_is_unchanged() {
     let chars = placed(
         "/Identity-H usecmap",

@@ -242,7 +242,7 @@ pub fn compress_pdf(data: &[u8], options: &CompressOptions) -> Result<(Vec<u8>, 
     let image_display_sizes = if options.max_image_dpi.is_some() {
         collect_image_display_sizes(&mut modifier)
     } else {
-        HashMap::new()
+        ImageDisplaySizes::default()
     };
 
     // --- Step 1: Image compression ---
@@ -386,7 +386,7 @@ fn recompress_images(
     doc: &PdfDocument,
     options: &CompressOptions,
     stats: &mut CompressStats,
-    image_display_sizes: &HashMap<u32, (f64, f64)>,
+    image_display_sizes: &ImageDisplaySizes,
 ) -> Result<()> {
     // Collect image object numbers first (can't mutate while iterating)
     let image_entries: Vec<(u32, PdfDict, Vec<u8>)> = modifier
@@ -429,9 +429,12 @@ fn recompress_images(
         };
 
         // Determine target dimensions (downscale if needed)
-        let display_size = image_display_sizes.get(&obj_num).copied();
+        let display_size = image_display_sizes.largest.get(&obj_num).copied();
+        let max_dpi = options
+            .max_image_dpi
+            .filter(|_| !image_display_sizes.unknown.contains(&obj_num));
         let (target_w, target_h, downscaled) =
-            compute_target_dimensions_with_ctm(&decoded, options.max_image_dpi, display_size);
+            compute_target_dimensions_with_ctm(&decoded, max_dpi, display_size);
 
         // Convert to RGB pixels for JPEG encoding
         let rgb_pixels = to_rgb_pixels(&decoded, target_w, target_h);
@@ -537,17 +540,25 @@ fn compute_target_dimensions_with_ctm(
     (new_w.max(1), new_h.max(1), true)
 }
 
+#[derive(Default)]
+struct ImageDisplaySizes {
+    largest: HashMap<u32, (f64, f64)>,
+    unknown: HashSet<u32>,
+}
+
 /// Collect image display sizes from content streams using CTM analysis.
 ///
-/// Returns a map from image XObject name → (display_width_pt, display_height_pt).
-/// Parses `cm` operators to track the current transformation matrix, and extracts
-/// display dimensions when `Do` is invoked on an image.
-fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> HashMap<u32, (f64, f64)> {
-    let mut result: HashMap<u32, (f64, f64)> = HashMap::new();
+/// `largest` maps an XObject's object number to (display_width_pt,
+/// display_height_pt); `unknown` holds every object a page whose content does
+/// not parse can reach. Parses `cm` operators to track the current
+/// transformation matrix, and extracts display dimensions when `Do` is invoked
+/// on an image.
+fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> ImageDisplaySizes {
+    let mut result = ImageDisplaySizes::default();
 
     // Collect page data
     #[allow(clippy::type_complexity)]
-    let mut pages: Vec<(Vec<u32>, HashMap<Vec<u8>, u32>)> = Vec::new();
+    let mut pages: Vec<(Vec<u32>, PdfDict, HashMap<Vec<u8>, u32>)> = Vec::new();
 
     let page_raw: Vec<(Vec<u32>, PdfDict)> = modifier
         .writer()
@@ -582,10 +593,11 @@ fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> HashMap<u32, 
     for (content_obj_nums, page_dict) in page_raw {
         // Get XObject resources: name → obj_num
         let xobject_map = extract_xobject_map(&page_dict, modifier);
-        pages.push((content_obj_nums, xobject_map));
+        pages.push((content_obj_nums, page_dict, xobject_map));
     }
 
-    for (content_obj_nums, xobject_map) in &pages {
+    let mut unparsed_pages: Vec<&PdfDict> = Vec::new();
+    for (content_obj_nums, page_dict, xobject_map) in &pages {
         let mut stream_data = Vec::new();
         for &obj_num in content_obj_nums {
             if let Some(data) = get_stream_decoded_data(obj_num, modifier) {
@@ -600,7 +612,10 @@ fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> HashMap<u32, 
 
         let ops = match parse_content_stream(&stream_data) {
             Ok(ops) => ops,
-            Err(_) => continue,
+            Err(_) => {
+                unparsed_pages.push(page_dict);
+                continue;
+            }
         };
 
         // Track CTM with graphics state stack
@@ -646,7 +661,7 @@ fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> HashMap<u32, 
                         let display_h = (ctm[1] * ctm[1] + ctm[3] * ctm[3]).sqrt();
 
                         // Keep the maximum display size across all usages
-                        let entry = result.entry(obj_num).or_insert((0.0, 0.0));
+                        let entry = result.largest.entry(obj_num).or_insert((0.0, 0.0));
                         if display_w > entry.0 {
                             entry.0 = display_w;
                         }
@@ -660,6 +675,7 @@ fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> HashMap<u32, 
         }
     }
 
+    result.unknown = reachable_from_resources(&unparsed_pages, modifier);
     result
 }
 
@@ -1137,10 +1153,11 @@ fn write_gray(buf: &mut Vec<u8>, val: f64) {
 /// each TrueType FontFile2 stream once, keeping the glyphs of every font that
 /// reaches it. Glyph IDs are kept, so the font dictionaries are left as they
 /// are. A stream is left whole when a font reaching it is reachable from
-/// anything other than a page's own `/Resources`, is shown with the `"`
-/// operator, or gets `None` from [`simple_font_glyph_ids`] /
-/// [`cid_font_glyph_ids`], or when the stream or an object between it and the
-/// fonts is referenced by something outside that chain.
+/// anything other than a page's own `/Resources`, is reachable from a page
+/// whose content does not parse, is shown with the `"` operator, or gets
+/// `None` from [`simple_font_glyph_ids`] / [`cid_font_glyph_ids`], or when the
+/// stream or an object between it and the fonts is referenced by something
+/// outside that chain.
 fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressStats) {
     // Step 1: Find all Page objects and collect content refs + resource refs.
     // We collect raw data first to avoid borrow conflicts.
@@ -1173,17 +1190,18 @@ fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressSt
 
     // Now resolve font maps outside the borrow
     #[allow(clippy::type_complexity)]
-    let mut page_data: Vec<(Vec<u32>, HashMap<Vec<u8>, u32>)> = Vec::new();
+    let mut page_data: Vec<(Vec<u32>, PdfDict, HashMap<Vec<u8>, u32>)> = Vec::new();
     for (content_obj_nums, page_dict) in page_raw {
         let font_map = extract_font_map(&page_dict, modifier);
-        page_data.push((content_obj_nums, font_map));
+        page_data.push((content_obj_nums, page_dict, font_map));
     }
 
     // Step 2: Parse content streams and collect used char codes per font obj_num
     let mut font_char_codes: HashMap<u32, HashSet<u16>> = HashMap::new();
     let mut unsafe_fonts: HashSet<u32> = HashSet::new();
 
-    for (content_obj_nums, font_map) in &page_data {
+    let mut unparsed_pages: Vec<&PdfDict> = Vec::new();
+    for (content_obj_nums, page_dict, font_map) in &page_data {
         // Concatenate content stream data
         let mut stream_data = Vec::new();
         for &obj_num in content_obj_nums {
@@ -1200,7 +1218,10 @@ fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressSt
         // Parse and collect char codes per font name
         let ops = match parse_content_stream(&stream_data) {
             Ok(ops) => ops,
-            Err(_) => continue,
+            Err(_) => {
+                unparsed_pages.push(page_dict);
+                continue;
+            }
         };
 
         let mut current_font_name: Option<Vec<u8>> = None;
@@ -1256,6 +1277,8 @@ fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressSt
             }
         }
     }
+
+    unsafe_fonts.extend(reachable_from_resources(&unparsed_pages, modifier));
 
     // Step 3: Group the fonts by the FontFile2 stream they reach, and subset
     // each stream once with the glyphs of all of them.
@@ -1612,6 +1635,47 @@ fn fonts_reachable_outside_page_resources(
         .copied()
         .filter(|&font| !referenced_only_by(font, &holders))
         .collect()
+}
+
+fn reachable_from_resources(pages: &[&PdfDict], modifier: &mut DocumentModifier) -> HashSet<u32> {
+    if pages.is_empty() {
+        return HashSet::new();
+    }
+    let objects: HashMap<u32, &PdfObject> = modifier
+        .writer()
+        .objects
+        .iter()
+        .map(|(num, obj)| (*num, obj))
+        .collect();
+    let mut pending = Vec::new();
+    let mut ancestors = HashSet::new();
+    for &page in pages {
+        let mut node = page;
+        loop {
+            if let Some(resources) = node.get(b"Resources") {
+                collect_reference_targets(resources, &mut pending);
+                break;
+            }
+            let parent = node.get_ref(b"Parent").map(|r| r.obj_num);
+            let Some(parent) = parent.filter(|&parent| ancestors.insert(parent)) else {
+                break;
+            };
+            let Some(PdfObject::Dict(dict)) = objects.get(&parent) else {
+                break;
+            };
+            node = dict;
+        }
+    }
+
+    let mut reached = HashSet::new();
+    while let Some(obj_num) = pending.pop() {
+        if reached.insert(obj_num)
+            && let Some(obj) = objects.get(&obj_num)
+        {
+            collect_reference_targets(obj, &mut pending);
+        }
+    }
+    reached
 }
 
 /// Object number → object numbers of the objects that reference it.
@@ -3781,6 +3845,126 @@ mod tests {
     const DRAW_F1: &str = "BT /F1 12 Tf 10 50 Td (A) Tj ET";
     const DRAW_F2: &str = "BT /F2 12 Tf 10 50 Td (A) Tj ET";
 
+    fn nested_operand(depth: usize) -> String {
+        format!("{}{} pop\n", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    fn add_page(pdf: &mut TrueTypePdf, resources: &str, content: &str) {
+        let contents = pdf.modifier.add_object(stream("<< >>", content));
+        let page = pdf.modifier.add_object(object(&format!(
+            "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 100 100] /Contents {} 0 R \
+             /Resources {resources} >>",
+            pdf.pages, contents.obj_num
+        )));
+        let mut pages = pdf.dict(pdf.pages);
+        let kids = object(&format!("[{} 0 R {} 0 R]", pdf.page, page.obj_num));
+        pages.insert(b"Kids".to_vec(), kids);
+        pages.insert(b"Count".to_vec(), PdfObject::Integer(2));
+        pdf.set_dict(pdf.pages, pages);
+    }
+
+    #[test]
+    fn test_subset_keeps_every_font_a_page_that_does_not_parse_reaches() {
+        let compress = |depth: usize, resources: &str, show: &str| {
+            let mut pdf = TrueTypePdf::new();
+            pdf.set_content(b"BT /F1 24 Tf 72 720 Td (H) Tj ET");
+            let resources = resources.replace("FONT", &format!("{} 0 R", pdf.font));
+            add_page(
+                &mut pdf,
+                &resources,
+                &format!("{}{show}", nested_operand(depth)),
+            );
+            compress_and_fonts(&pdf.build())
+        };
+        let in_font = "<< /Font << /F1 FONT >> >>";
+        let show = "BT /F1 24 Tf (Q) Tj ET";
+
+        let (stats, original, subset) = compress(64, in_font, show);
+        assert_eq!(stats.fonts_subsetted, 1);
+        assert_char_outline_kept(&original, &subset, 'H');
+        assert_char_outline_kept(&original, &subset, 'Q');
+
+        for (resources, show) in [
+            (in_font, show),
+            (
+                "<< /ExtGState << /G0 << /Font [FONT 24] >> >> >>",
+                "/G0 gs BT (Q) Tj ET",
+            ),
+        ] {
+            let (stats, original, subset) = compress(65, resources, show);
+            assert_eq!(stats.fonts_subsetted, 0, "{resources}");
+            assert_eq!(subset, original, "{resources}");
+        }
+    }
+
+    #[test]
+    fn test_images_a_page_that_does_not_parse_reaches_keep_their_size() {
+        const IMAGE: &str = "/XObject << /Im1 8 0 R >>";
+        const DRAW: &str = "q 72 0 0 72 0 0 cm /Im1 Do Q";
+        let jpeg = |width: u32, height: u32| {
+            let PdfObject::Dict(dict) = object(&format!(
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
+                 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode >>"
+            )) else {
+                unreachable!()
+            };
+            PdfObject::Stream {
+                dict,
+                data: create_test_jpeg(width, height, 95),
+            }
+        };
+        let compress = |pages: &[(&str, &str)], others: Vec<(u32, PdfObject)>| {
+            let pdf = pdf_with_pages(pages, others);
+            let (output, _) = compress_pdf(&pdf, &CompressOptions::preset_high()).unwrap();
+            let doc = PdfDocument::from_bytes(output).unwrap();
+            let image = doc.object_refs().find_map(|r| match doc.resolve(&r) {
+                Ok(PdfObject::Stream { dict, .. }) if is_image_xobject(&dict) => Some(dict),
+                _ => None,
+            });
+            image.unwrap().get_i64(b"Width").unwrap()
+        };
+
+        let own = format!("/Resources << {IMAGE} >>");
+        let in_form = "/Resources << /XObject << /X1 9 0 R >> >>";
+        let in_pattern = "/Resources << /Pattern << /P1 9 0 R >> >>";
+        let form = stream(
+            &format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 99 99] /Resources << {IMAGE} >> >>"
+            ),
+            DRAW,
+        );
+        let inherited = object(&format!(
+            "<< /Type /Pages /Kids [11 0 R 12 0 R] /Count 2 /Resources << {IMAGE} >> >>"
+        ));
+        let two_pages = |depth: usize, second: &str| {
+            compress(
+                &[
+                    (&own, DRAW),
+                    (second, &format!("{}{DRAW}", nested_operand(depth))),
+                ],
+                vec![
+                    (2, inherited.clone()),
+                    (8, jpeg(600, 600)),
+                    (9, form.clone()),
+                ],
+            )
+        };
+        for second in [&own, in_form, in_pattern, ""] {
+            assert_eq!(two_pages(64, second), 150, "{second}");
+            assert_eq!(two_pages(65, second), 600, "{second}");
+        }
+
+        let alone = |depth: usize| {
+            let content = format!("{}/X1 Do", nested_operand(depth));
+            compress(
+                &[(in_form, &content)],
+                vec![(8, jpeg(2200, 600)), (9, form.clone())],
+            )
+        };
+        assert_eq!(alone(64), 2100);
+        assert_eq!(alone(65), 2200);
+    }
+
     fn remove_unused(pdf: &[u8]) -> (PdfDocument, usize) {
         let (compressed, stats) = compress_pdf(pdf, &CompressOptions::preset_medium()).unwrap();
         (
@@ -3994,6 +4178,16 @@ mod tests {
         let (doc, removed) = remove_unused(&pdf);
         assert_eq!(names_at(&doc, 8, &["Font"]), ["F1", "F2"]);
         assert_eq!(removed, 0);
+    }
+
+    #[test]
+    fn test_unused_resources_of_a_page_that_does_not_parse_are_left() {
+        for (depth, fonts) in [(64, &["F1"][..]), (65, &["F1", "F2", "F3"])] {
+            let content = format!("{}{DRAW_F1}", nested_operand(depth));
+            let resources = format!("/Resources {DIRECT_FONTS}");
+            let (doc, _) = remove_unused(&pdf_with_pages(&[(&resources, &content)], vec![]));
+            assert_eq!(names_at(&doc, 11, PAGE_FONTS), fonts, "{depth}");
+        }
     }
 
     #[test]

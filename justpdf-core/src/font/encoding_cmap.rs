@@ -1,7 +1,7 @@
 //! A Type0 font's encoding CMap: character codes to CIDs (ISO 32000-2
 //! §9.7.5, §9.7.6).
 
-use crate::content::{Operand, parse_content_stream};
+use crate::content::{Operand, parse_past_deep_operands};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 
 /// A codespace range: codes of `len` bytes whose every byte lies between
@@ -253,8 +253,8 @@ impl EncodingCMap {
     }
 
     /// Parse an embedded CMap stream's decoded data.
-    fn parse(data: &[u8]) -> Option<Parsed> {
-        let ops = parse_content_stream(data).ok()?;
+    fn parse(data: &[u8]) -> Parsed {
+        let ops = parse_past_deep_operands(data);
         let mut codespace = Vec::new();
         let mut layer = Mappings::default();
         let mut wmode = None;
@@ -332,7 +332,7 @@ impl EncodingCMap {
             }
         }
 
-        Some(Parsed {
+        Parsed {
             cmap: EncodingCMap {
                 codespace,
                 layers: vec![layer],
@@ -340,7 +340,7 @@ impl EncodingCMap {
             },
             use_cmap,
             wmode,
-        })
+        }
     }
 
     /// Take `parent`'s mappings after this CMap's own, and its codespace
@@ -416,7 +416,7 @@ fn embedded_cmap(
         mut cmap,
         use_cmap: use_cmap_name,
         wmode,
-    } = EncodingCMap::parse(&decoded)?;
+    } = EncodingCMap::parse(&decoded);
     // The stream dictionary's /WMode wins over the one the stream defines.
     cmap.wmode = dict
         .get_i64(b"WMode")
@@ -458,7 +458,7 @@ mod tests {
              /CIDSystemInfo << /Registry (Adobe) /Ordering (Test) /Supplement 0 >> def \
              /CMapName /Test def {body} endcmap CMapName currentdict /CMap defineresource pop end end"
         );
-        EncodingCMap::parse(data.as_bytes()).unwrap().cmap
+        EncodingCMap::parse(data.as_bytes()).cmap
     }
 
     fn codes(cmap: &EncodingCMap, bytes: &[u8]) -> Vec<(u32, usize, u32)> {
@@ -620,8 +620,7 @@ mod tests {
             ..
         } = EncodingCMap::parse(
             b"/WMode 1 def /Identity-H usecmap 1 begincodespacerange <00> <FF> endcodespacerange",
-        )
-        .unwrap();
+        );
         assert_eq!(c.wmode(), 1);
         assert_eq!(used.as_deref(), Some(&b"Identity-H"[..]));
     }

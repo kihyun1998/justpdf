@@ -25,6 +25,18 @@ pub fn parse_content_stream(data: &[u8]) -> Result<Vec<ContentOp>> {
     Ok(ops)
 }
 
+pub(crate) fn parse_past_deep_operands(data: &[u8]) -> Vec<ContentOp> {
+    let mut parser = ContentParser::new(data);
+    std::iter::from_fn(|| {
+        loop {
+            if let Ok(op) = parser.next_op() {
+                return op;
+            }
+        }
+    })
+    .collect()
+}
+
 /// Parse a content stream using an arena allocator for reduced allocation overhead.
 ///
 /// This function uses `bumpalo::Bump` for temporary allocations during parsing,
