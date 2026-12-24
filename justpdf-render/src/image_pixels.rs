@@ -16,8 +16,8 @@ pub(crate) struct ImagePixels {
     pub height: u32,
     /// Straight RGBA, not multiplied by the alpha.
     pub rgba: Vec<u8>,
-    /// Whether the image has an `/SMask` or `/Mask` entry of its own, which a
-    /// stencil has not.
+    /// Whether the image has an `/SMask` or `/Mask` entry or an opacity channel
+    /// (`/SMaskInData`) of its own, which a stencil has not.
     pub has_own_mask: bool,
 }
 
@@ -37,11 +37,11 @@ impl ImagePixels {
 
 /// The pixels of the image with dictionary `dict` and raw stream bytes
 /// `data`; a stencil's painted samples are `fill`, the others transparent.
-/// The mask is the `/SMask`, or the `/Mask` of an image without an `/SMask`
-/// stream. The image and its mask are brought to the larger width and height of
-/// the two by nearest pixel, or to the image's own where `image::rgba_len`
-/// refuses that size. An `/SMask` without data, or a mask that does not decode,
-/// is left out.
+/// The mask is the opacity the image's own data holds, else the `/SMask`, else
+/// the `/Mask` of an image without an `/SMask` stream. The image and its mask
+/// are brought to the larger width and height of the two by nearest pixel, or
+/// to the image's own where `image::rgba_len` refuses that size. An `/SMask`
+/// without data, or a mask that does not decode, is left out.
 pub(crate) fn image_pixels(
     dict: &PdfDict,
     data: &[u8],
@@ -65,13 +65,20 @@ pub(crate) fn image_pixels(
         });
     }
 
-    let decoded = image::decode_image(data, dict, doc).map_err(RenderError::Core)?;
-    let mask = match mask_stream(dict, b"SMask", doc) {
+    let mut decoded = image::decode_image(data, dict, doc).map_err(RenderError::Core)?;
+    let in_data = decoded.soft_mask.take().map(|alpha| Coverage {
+        width: decoded.width,
+        height: decoded.height,
+        alpha,
+    });
+    let has_own_mask =
+        in_data.is_some() || dict.get(b"SMask").is_some() || dict.get(b"Mask").is_some();
+    let mask = in_data.or_else(|| match mask_stream(dict, b"SMask", doc) {
         Some((_, data)) if data.is_empty() => None,
         Some((dict, data)) => Coverage::soft(&dict, &data, doc).ok(),
         None => mask_stream(dict, b"Mask", doc)
             .and_then(|(dict, data)| Coverage::stencil(&dict, &data, doc).ok()),
-    };
+    });
 
     let own = (decoded.width, decoded.height);
     let largest = mask
@@ -96,7 +103,7 @@ pub(crate) fn image_pixels(
         width: size.0,
         height: size.1,
         rgba,
-        has_own_mask: dict.get(b"SMask").is_some() || dict.get(b"Mask").is_some(),
+        has_own_mask,
     })
 }
 
@@ -144,6 +151,7 @@ impl Coverage {
                     data: (0..=255).collect(),
                     color_space: decoded.color_space.clone(),
                     decode: decoded.decode.clone(),
+                    soft_mask: None,
                     ..*decoded
                 });
                 spread_bytes(decoded, &of_bytes, per_byte as usize)

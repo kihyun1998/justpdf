@@ -2173,6 +2173,7 @@ mod tests {
             source_format: image::ImageFormat::Raw,
             color_space: crate::color::ColorSpace::DeviceRGB,
             decode: None,
+            soft_mask: None,
         };
         let (w, h, scaled) = compute_target_dimensions(&decoded, None);
         assert_eq!((w, h), (1000, 500));
@@ -2190,6 +2191,7 @@ mod tests {
             source_format: image::ImageFormat::Raw,
             color_space: crate::color::ColorSpace::DeviceRGB,
             decode: None,
+            soft_mask: None,
         };
         // At 150 DPI max, max pixels = 150 * 14 = 2100
         let (w, h, scaled) = compute_target_dimensions(&decoded, Some(150.0));
@@ -4513,6 +4515,7 @@ mod tests {
             source_format: image::ImageFormat::Raw,
             color_space: crate::color::ColorSpace::DeviceRGB,
             decode: None,
+            soft_mask: None,
         };
         // Image displayed at 200x200 pt → DPI = 4000 / (200/72) = 1440
         let (w, h, scaled) =
@@ -4538,6 +4541,7 @@ mod tests {
             source_format: image::ImageFormat::Raw,
             color_space: crate::color::ColorSpace::DeviceRGB,
             decode: None,
+            soft_mask: None,
         };
         // Full page: 612x792 pt (8.5x11 in)
         let (w, h, scaled) =
@@ -4561,6 +4565,7 @@ mod tests {
             source_format: image::ImageFormat::Raw,
             color_space: crate::color::ColorSpace::DeviceRGB,
             decode: None,
+            soft_mask: None,
         };
         // 100px displayed at 100pt → DPI = 100 / (100/72) = 72
         let (w, h, scaled) =
@@ -4583,6 +4588,7 @@ mod tests {
             source_format: image::ImageFormat::Raw,
             color_space: crate::color::ColorSpace::DeviceRGB,
             decode: None,
+            soft_mask: None,
         };
         // Without CTM, fallback should match old behavior
         let (w1, h1, _) = compute_target_dimensions_with_ctm(&decoded, Some(150.0), None);

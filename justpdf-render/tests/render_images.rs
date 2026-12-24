@@ -766,3 +766,89 @@ fn the_svg_renderer_applies_an_images_own_masks() {
     let alpha: Vec<u8> = image.rgba.iter().map(|p| p[3]).collect();
     assert_eq!(alpha, [255, 0]);
 }
+
+// ---- Opacity inside JPEG 2000 data (/SMaskInData, #230) --------------------
+
+/// 29 × 23, RGB and an opacity channel.
+const RGBA_JP2: &[u8] = include_bytes!("../../justpdf-core/tests/fixtures/jpx/cdef_alpha.jp2");
+
+/// The samples of one channel of `RGBA_JP2`, as OpenJPEG decodes it.
+fn jp2_channel(c: usize) -> Vec<u8> {
+    let path = format!(
+        "{}/../justpdf-core/tests/fixtures/jpx/cdef_alpha_{c}.pgx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let data = std::fs::read(path).unwrap();
+    data[data.len() - 29 * 23..].to_vec()
+}
+
+fn jp2_page(entries: &str, ground: &str, rest: Vec<Obj<'_>>) -> PdfDocument {
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width 29 /Height 23 /ColorSpace /DeviceRGB /Filter [/ASCIIHexDecode /JPXDecode] {entries}"
+    );
+    let data = hex(RGBA_JP2);
+    let mut objects = vec![Stream(&dict, &data)];
+    objects.extend(rest);
+    page(
+        "<< /XObject << /Im0 5 0 R >> /ExtGState << /G0 << /SMask << /S /Alpha /G 7 0 R >> >> >> >>",
+        &format!("{ground} q 100 0 0 100 0 0 cm /Im0 Do Q"),
+        objects,
+    )
+}
+
+#[test]
+fn both_renderers_use_the_opacity_inside_a_jpx_image_only_when_smask_in_data_says_so() {
+    let opacity = jp2_channel(3);
+    for (entries, alpha) in [
+        ("", vec![255; opacity.len()]),
+        ("/SMaskInData 0", vec![255; opacity.len()]),
+        ("/SMaskInData 1", opacity.clone()),
+    ] {
+        let doc = jp2_page(entries, "", vec![]);
+        let got: Vec<u8> = svg_image(&doc).rgba.iter().map(|p| p[3]).collect();
+        assert!(got == alpha, "{entries}");
+    }
+
+    let ground = "0 g 0 0 100 100 re f";
+    let smask = image_dict(29, 23, "/ColorSpace /DeviceGray /BitsPerComponent 8");
+    let beside = jp2_page("/SMask 6 0 R", ground, vec![Stream(&smask, &hex(&opacity))]);
+    let inside = jp2_page("/SMaskInData 1", ground, vec![]);
+    assert!(pixels(&inside, 0) == pixels(&beside, 0));
+}
+
+#[test]
+fn the_opacity_inside_a_jpx_image_stands_in_for_its_smask_and_mask() {
+    let clear = image_dict(1, 1, "/ColorSpace /DeviceGray /BitsPerComponent 8");
+    let doc = jp2_page(
+        "/SMaskInData 1 /SMask 6 0 R",
+        "",
+        vec![Stream(&clear, "00>")],
+    );
+    let got: Vec<u8> = svg_image(&doc).rgba.iter().map(|p| p[3]).collect();
+    assert!(got == jp2_channel(3));
+
+    let hidden = image_dict(1, 1, "/ImageMask true");
+    let doc = jp2_page(
+        "/SMaskInData 1 /Mask 6 0 R",
+        "",
+        vec![Stream(&hidden, "80>")],
+    );
+    let got: Vec<u8> = svg_image(&doc).rgba.iter().map(|p| p[3]).collect();
+    assert!(got == jp2_channel(3));
+}
+
+#[test]
+fn the_opacity_inside_a_jpx_image_overrides_the_soft_mask() {
+    let empty_group =
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>";
+    let drawn = |entries| {
+        let doc = jp2_page(
+            entries,
+            "/G0 gs",
+            vec![common::Plain("null"), Stream(empty_group, "")],
+        );
+        (0..10).any(|i| rgb(&doc, i * 10 + 5, 50) != WHITE)
+    };
+    assert!(!drawn(""));
+    assert!(drawn("/SMaskInData 1"));
+}

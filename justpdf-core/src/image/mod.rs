@@ -92,6 +92,10 @@ pub struct DecodedImage {
     pub color_space: ColorSpace,
     /// The image's `/Decode` array, when given, up to two values per component.
     pub decode: Option<Vec<f64>>,
+    /// The opacity the image's own data holds, one byte per pixel: the opacity
+    /// channel of a JPX image whose `/SMaskInData` is not 0 (ISO 32000-1
+    /// §11.6.5.3). It is not among `components` or `data`.
+    pub soft_mask: Option<Vec<u8>>,
 }
 
 impl DecodedImage {
@@ -311,16 +315,132 @@ const JPX_LIMIT: u64 = i32::MAX as u64;
 /// `JPX_LIMIT` for one JBIG2 decode, its `/JBIG2Globals` included.
 const JBIG2_LIMIT: usize = i32::MAX as usize;
 
-/// A decoded JPEG 2000 image as 8-bit samples, interleaved, one pixel for
-/// each point of its image area. A sub-sampled component repeats its sample
+/// `EnumCS` values of a JP2 file (ITU-T T.800 Table I.10; 12 is ITU-T T.801's,
+/// named in ISO 32000-1 §7.4.9).
+const JP2_CMYK: u32 = 12;
+const JP2_SRGB: u32 = 16;
+const JP2_GRAY: u32 = 17;
+const JP2_SYCC: u32 = 18;
+
+fn jpx_color_channels(image: &justjp2::Image) -> Option<usize> {
+    match image.color.as_ref()? {
+        justjp2::ColorSpec::Enumerated(JP2_GRAY) => Some(1),
+        justjp2::ColorSpec::Enumerated(JP2_SRGB | JP2_SYCC) => Some(3),
+        justjp2::ColorSpec::Enumerated(JP2_CMYK) => Some(4),
+        justjp2::ColorSpec::Enumerated(_) => None,
+        justjp2::ColorSpec::Icc(profile) => match profile.get(16..20)? {
+            b"GRAY" => Some(1),
+            b"RGB " | b"Lab " => Some(3),
+            b"CMYK" => Some(4),
+            _ => None,
+        },
+    }
+}
+
+/// The components of a decoded JPEG 2000 image that hold its colour, and the
+/// one that holds its opacity where `/SMaskInData` says there is one. The
+/// colour channels are as many as the image dictionary's colour space has
+/// (`space_channels`, 0 without one) where every channel is one of its, else as
+/// many as the file's own colour specification has, else as the dictionary's,
+/// else 1, 3 or 4 by how many channels there are (ISO 32000-1 §7.4.9).
+fn jpx_channels(
+    image: &justjp2::Image,
+    space_channels: usize,
+    smask_in_data: i64,
+) -> (Vec<usize>, Option<usize>) {
+    let is_opacity = |&c: &usize| {
+        matches!(
+            image.components[c].channel_type,
+            justjp2::ChannelType::Opacity | justjp2::ChannelType::PremultipliedOpacity
+        )
+    };
+    let (opacity, mut color): (Vec<usize>, Vec<usize>) =
+        (0..image.components.len()).partition(is_opacity);
+    let declared = Some(space_channels)
+        .filter(|&n| n == color.len())
+        .or_else(|| jpx_color_channels(image))
+        .or(Some(space_channels))
+        .filter(|n| (1..=color.len()).contains(n));
+    let unmarked_opacity = usize::from(smask_in_data != 0 && opacity.is_empty());
+    let count = declared.unwrap_or(match color.len().saturating_sub(unmarked_opacity) {
+        0..=2 => 1,
+        3 => 3,
+        _ => 4,
+    });
+    let rest = color.split_off(count.min(color.len()));
+    let soft_mask = opacity
+        .into_iter()
+        .chain(rest)
+        .next()
+        .filter(|_| smask_in_data != 0);
+    (color, soft_mask)
+}
+
+/// Converts 8-bit sYCC pixels to sRGB (IEC 61966-2-1 Amendment 1).
+fn sycc_to_rgb(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(3) {
+        let [y, cb, cr] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
+        let (cb, cr) = (cb - 128.0, cr - 128.0);
+        let rgb = [
+            y + 1.402 * cr,
+            y - 0.344_136 * cb - 0.714_136 * cr,
+            y + 1.772 * cb,
+        ];
+        pixel.copy_from_slice(&rgb.map(|v| v.round() as u8));
+    }
+}
+
+/// Divides each pixel's `n` samples by its opacity, undoing a preblending with
+/// a background of 0 (`/SMaskInData` 2). A pixel of opacity 0 stays.
+fn undo_preblending(pixels: &mut [u8], n: usize, opacity: &[u8]) {
+    for (pixel, &a) in pixels.chunks_exact_mut(n).zip(opacity) {
+        if a != 0 {
+            let a = u32::from(a);
+            for v in pixel {
+                *v = ((u32::from(*v) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
+fn jpx_image(
+    image: &justjp2::Image,
+    space_channels: usize,
+    smask_in_data: i64,
+) -> Result<DecodedImage> {
+    let (color, opacity) = jpx_channels(image, space_channels, smask_in_data);
+    let mut data = jpx_samples(image, &color)?;
+    let soft_mask = opacity.map(|c| jpx_samples(image, &[c])).transpose()?;
+    let sycc = image.color == Some(justjp2::ColorSpec::Enumerated(JP2_SYCC));
+    if sycc && color.len() == 3 {
+        sycc_to_rgb(&mut data);
+    }
+    if let (Some(opacity), 2) = (&soft_mask, smask_in_data) {
+        undo_preblending(&mut data, color.len(), opacity);
+    }
+    Ok(DecodedImage {
+        width: image.width,
+        height: image.height,
+        components: color.len() as u32,
+        bpc: 8,
+        data,
+        source_format: ImageFormat::Jpeg2000,
+        color_space: ColorSpace::Unknown(Vec::new()),
+        decode: None,
+        soft_mask,
+    })
+}
+
+/// The given components of a decoded JPEG 2000 image as 8-bit samples,
+/// interleaved, one pixel for each point of its image area. A sub-sampled component repeats its sample
 /// over the grid points it covers (ITU-T T.800 B-1), the first one also
 /// over points left of or above its first sample. A signed sample is offset
 /// by `2^(precision−1)`, and a sample of `precision` bits is scaled from
 /// `0..=2^precision − 1` to `0..=255`, rounding. `StreamDecode` when the
 /// buffer would pass `JPX_LIMIT` bytes.
-fn jpx_samples(image: &justjp2::Image) -> Result<Vec<u8>> {
+fn jpx_samples(image: &justjp2::Image, channels: &[usize]) -> Result<Vec<u8>> {
     let (w, h) = (image.width as usize, image.height as usize);
-    let n = image.components.len();
+    let n = channels.len();
     let len = w
         .checked_mul(h)
         .and_then(|p| p.checked_mul(n))
@@ -330,7 +450,7 @@ fn jpx_samples(image: &justjp2::Image) -> Result<Vec<u8>> {
             detail: format!("{} x {} pixels of {n} components is too large", w, h),
         })?;
     let mut data = vec![0u8; len];
-    for (c, comp) in image.components.iter().enumerate() {
+    for (c, comp) in channels.iter().map(|&c| &image.components[c]).enumerate() {
         let index = |origin: u32, step: u32, first: u32, i: usize| {
             let at = (u64::from(origin) + i as u64) / u64::from(step.max(1));
             (at.max(u64::from(first)) - u64::from(first)) as usize
@@ -363,6 +483,10 @@ fn jpx_samples(image: &justjp2::Image) -> Result<Vec<u8>> {
 /// checked before decoding, or for DCT the JPEG header's and for JPX and
 /// JBIG2 the codec's. So is an image other than JPX whose
 /// `/BitsPerComponent` is outside 1..=16.
+///
+/// A JPX image's samples are its colour channels, sYCC ones converted to RGB
+/// whatever `/ColorSpace` says; its opacity channel is `soft_mask`, or left out
+/// where `/SMaskInData` is 0.
 ///
 /// The chain's output may not pass the image's limit,
 /// `max(((W × nc × bpc + 7) / 8) × H, raw_data.len(), 100 MiB)` bytes, at
@@ -417,6 +541,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
                 source_format: ImageFormat::Jpeg,
                 color_space: ColorSpace::Unknown(Vec::new()),
                 decode: None,
+                soft_mask: None,
             })
         }
         Some(b"JPXDecode") => {
@@ -436,16 +561,10 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
                 });
             }
             check_size(jp2_image.width, jp2_image.height)?;
-            Ok(DecodedImage {
-                width: jp2_image.width,
-                height: jp2_image.height,
-                components: jp2_image.components.len() as u32,
-                bpc: 8,
-                data: jpx_samples(&jp2_image)?,
-                source_format: ImageFormat::Jpeg2000,
-                color_space: ColorSpace::Unknown(Vec::new()),
-                decode: None,
-            })
+            let smask_in_data = resolved(dict.get(b"SMaskInData"), doc)
+                .as_i64()
+                .unwrap_or(0);
+            jpx_image(&jp2_image, color_space.num_components(), smask_in_data)
         }
         Some(b"JBIG2Decode") => {
             let codec_input = stream::decode_within(raw_data, dict, limit)?;
@@ -497,6 +616,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
                 source_format: ImageFormat::Jbig2,
                 color_space: ColorSpace::Unknown(Vec::new()),
                 decode: None,
+                soft_mask: None,
             })
         }
         Some(b"CCITTFaxDecode") | Some(b"CCF") => {
@@ -518,6 +638,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
                 source_format: ImageFormat::CcittFax,
                 color_space: ColorSpace::Unknown(Vec::new()),
                 decode: None,
+                soft_mask: None,
             })
         }
         _ => {
@@ -532,6 +653,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
                 source_format: ImageFormat::Raw,
                 color_space: ColorSpace::Unknown(Vec::new()),
                 decode: None,
+                soft_mask: None,
             })
         }
     };

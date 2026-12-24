@@ -53,5 +53,5 @@ Read from the source and the issues cited; no decision record states it.
 - [Document builder](document-builder.md) — PDFs whose page raster went in through `embed_rgb` (CBZ/SVG input, since #88) are Flate image XObjects; drawn since #229.
 
 ## Known holes / open
-- JPEG 2000 (`JPXDecode`) images draw since #466: `justpdf render --dpi 72` of a page holding `rgb_lossless.j2k` drew every sample as OpenJPEG 2.5.4 decodes it, and `rgb_lossy.j2k` within 1 (*measured* 2026-12-07). `/SMaskInData` is not applied, and the colour space does not come from the codestream. Tracked: #230
+- JPEG 2000 (`JPXDecode`) images draw since #466: `justpdf render --dpi 72` of a page holding `rgb_lossless.j2k` drew every sample as OpenJPEG 2.5.4 decodes it, and `rgb_lossy.j2k` within 1 (*measured* 2026-12-07). The opacity channel of one with a non-zero `/SMaskInData` is the image's own mask (`DecodedImage::soft_mask`), in both renderers and in place of an `/SMask`, which such an image may not have, or a `/Mask`; PDFium does the same (read raw, 2026-12-24). It counts for `has_own_mask`, so the graphics state's soft mask does not apply (#230).
 - A colour-key `/Mask`, `/Matte` and `/Interpolate` are not handled (above, inferred).

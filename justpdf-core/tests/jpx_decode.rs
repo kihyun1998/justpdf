@@ -6,7 +6,7 @@ use std::io::Write;
 use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::image::{DecodedImage, decode_image};
-use justpdf_core::object::{PdfDict, PdfObject};
+use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/jpx/");
 
@@ -15,10 +15,11 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn doc() -> PdfDocument {
-    let objs: [&[u8]; 3] = [
+    let objs: [&[u8]; 4] = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+        b"1",
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -43,13 +44,19 @@ fn doc() -> PdfDocument {
 }
 
 fn decode_jpx(data: &[u8], cs: &[u8]) -> Result<DecodedImage, JustPdfError> {
+    decode_with(data, &[(b"ColorSpace", PdfObject::Name(cs.to_vec()))])
+}
+
+fn decode_with(data: &[u8], entries: &[(&[u8], PdfObject)]) -> Result<DecodedImage, JustPdfError> {
     let mut d = PdfDict::new();
     d.insert(b"Type".to_vec(), PdfObject::Name(b"XObject".to_vec()));
     d.insert(b"Subtype".to_vec(), PdfObject::Name(b"Image".to_vec()));
     d.insert(b"Width".to_vec(), PdfObject::Integer(1));
     d.insert(b"Height".to_vec(), PdfObject::Integer(1));
-    d.insert(b"ColorSpace".to_vec(), PdfObject::Name(cs.to_vec()));
     d.insert(b"Filter".to_vec(), PdfObject::Name(b"JPXDecode".to_vec()));
+    for (key, value) in entries {
+        d.insert(key.to_vec(), value.clone());
+    }
     decode_image(data, &d, &doc())
 }
 
@@ -237,4 +244,151 @@ fn a_codestream_needing_more_than_the_limit_is_refused_before_it_allocates() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// ---- Opacity and the file's own colour space (#230) -----------------------
+
+/// `cdef_alpha.jp2`, sRGB and an opacity channel, with its enumerated colour
+/// space set to `space`.
+fn rgba_in_space(space: u32) -> Vec<u8> {
+    let mut data = fixture("cdef_alpha.jp2");
+    let colr = data.windows(4).position(|w| w == b"colr").unwrap();
+    let at = colr + 7;
+    assert_eq!(data[at..at + 4], 16u32.to_be_bytes());
+    data[at..at + 4].copy_from_slice(&space.to_be_bytes());
+    data
+}
+
+/// The codestream of `cdef_alpha.jp2`: four channels, none marked as opacity.
+fn rgba_codestream() -> Vec<u8> {
+    let data = fixture("cdef_alpha.jp2");
+    let jp2c = data.windows(4).position(|w| w == b"jp2c").unwrap();
+    data[jp2c + 4..].to_vec()
+}
+
+/// OpenJPEG's decode of `cdef_alpha.jp2`: its colours, interleaved, and its
+/// opacity.
+fn rgba_reference() -> (Vec<u8>, Vec<u8>) {
+    let channel = |c| pgx(&format!("cdef_alpha_{c}.pgx")).samples;
+    let [r, g, b, a] = [0, 1, 2, 3].map(channel);
+    let color = (0..r.len()).flat_map(|i| [r[i], g[i], b[i]].map(|v| v as u8));
+    (color.collect(), a.iter().map(|&v| v as u8).collect())
+}
+
+fn device(name: &[u8]) -> (&'static [u8], PdfObject) {
+    (b"ColorSpace", PdfObject::Name(name.to_vec()))
+}
+
+fn smask_in_data(code: i64) -> (&'static [u8], PdfObject) {
+    (b"SMaskInData", PdfObject::Integer(code))
+}
+
+#[test]
+fn an_opacity_channel_is_kept_out_of_the_colours_and_used_when_smask_in_data_says_so() {
+    let (color, opacity) = rgba_reference();
+    let jp2 = fixture("cdef_alpha.jp2");
+    let codestream = rgba_codestream();
+    let rgb = || device(b"DeviceRGB");
+    for (name, data, entries, has_mask) in [
+        ("jp2", &jp2, vec![rgb()], false),
+        ("jp2, 0", &jp2, vec![rgb(), smask_in_data(0)], false),
+        ("jp2, 1", &jp2, vec![rgb(), smask_in_data(1)], true),
+        ("jp2, no space", &jp2, vec![], false),
+        ("jp2, no space, 1", &jp2, vec![smask_in_data(1)], true),
+        ("codestream", &codestream, vec![rgb()], false),
+        (
+            "codestream, 1",
+            &codestream,
+            vec![rgb(), smask_in_data(1)],
+            true,
+        ),
+        (
+            "codestream, no space, 1",
+            &codestream,
+            vec![smask_in_data(1)],
+            true,
+        ),
+    ] {
+        let image = decode_with(data, &entries).unwrap();
+        assert_eq!(image.components, 3, "{name}");
+        assert!(image.data == color, "{name}: colours");
+        assert!(image.to_rgb8() == color, "{name}: RGB");
+        assert!(
+            image.soft_mask == has_mask.then(|| opacity.clone()),
+            "{name}: opacity"
+        );
+    }
+}
+
+#[test]
+fn an_indirect_smask_in_data_is_followed() {
+    let one = PdfObject::Reference(IndirectRef {
+        obj_num: 4,
+        gen_num: 0,
+    });
+    let image = decode_with(&fixture("cdef_alpha.jp2"), &[(b"SMaskInData", one)]).unwrap();
+    assert!(image.soft_mask.is_some());
+}
+
+#[test]
+fn four_channels_nothing_describes_are_cmyk() {
+    let image = decode_with(&rgba_codestream(), &[]).unwrap();
+    assert_eq!((image.components, image.soft_mask), (4, None));
+}
+
+#[test]
+fn colours_preblended_with_black_are_divided_by_their_opacity() {
+    let (color, opacity) = rgba_reference();
+    let image = decode_with(&fixture("cdef_alpha.jp2"), &[smask_in_data(2)]).unwrap();
+    for (i, (&got, &blended)) in image.data.iter().zip(&color).enumerate() {
+        let want = match opacity[i / 3] {
+            0 => blended,
+            a => (f64::from(blended) * 255.0 / f64::from(a))
+                .round()
+                .min(255.0) as u8,
+        };
+        assert_eq!(got, want, "sample {i} at opacity {}", opacity[i / 3]);
+    }
+    assert!(image.soft_mask == Some(opacity));
+}
+
+#[test]
+fn sycc_is_converted_to_rgb_whatever_the_dictionary_says() {
+    let (ycc, _) = rgba_reference();
+    let clamped = |v: f64| v.round().clamp(0.0, 255.0) as u8;
+    let want: Vec<u8> = ycc
+        .chunks(3)
+        .flat_map(|p| {
+            let [y, cb, cr] = [
+                f64::from(p[0]),
+                f64::from(p[1]) - 128.0,
+                f64::from(p[2]) - 128.0,
+            ];
+            [
+                clamped(y + 1.402 * cr),
+                clamped(y - 0.344136 * cb - 0.714136 * cr),
+                clamped(y + 1.772 * cb),
+            ]
+        })
+        .collect();
+    let sycc = rgba_in_space(18);
+    for entries in [vec![], vec![device(b"DeviceRGB")]] {
+        let image = decode_with(&sycc, &entries).unwrap();
+        for (i, (got, want)) in image.to_rgb8().iter().zip(&want).enumerate() {
+            assert!(got.abs_diff(*want) <= 1, "sample {i}: {got}, want {want}");
+        }
+    }
+}
+
+#[test]
+fn the_files_own_colour_space_says_how_many_channels_are_colours() {
+    let channels = |space, entries: &[_]| {
+        let image = decode_with(&rgba_in_space(space), entries).unwrap();
+        (image.components, image.is_gray())
+    };
+    assert_eq!(channels(16, &[]), (3, false));
+    assert_eq!(channels(17, &[]), (1, true));
+    assert_eq!(channels(17, &[device(b"DeviceRGB")]), (3, false));
+    assert_eq!(channels(99, &[]), (3, false));
+    assert_eq!(channels(16, &[device(b"DeviceGray")]), (3, false));
 }
