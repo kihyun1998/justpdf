@@ -1,6 +1,37 @@
 //! Advanced layout analysis: multi-column detection, reading order, dehyphenation.
 
+use super::gutter::{ColumnLines, split_at_gutters};
 use super::{TextBlock, TextLine, TextWord, WritingMode};
+
+pub(super) fn read_in_columns(lines: Vec<TextLine>) -> (Vec<TextLine>, Vec<TextBlock>) {
+    let (vertical, horizontal): (Vec<&TextLine>, Vec<&TextLine>) = lines
+        .iter()
+        .partition(|l| l.writing_mode == WritingMode::Vertical);
+    let Some(ColumnLines {
+        lines: mut split,
+        parts,
+    }) = split_at_gutters(&horizontal)
+    else {
+        let blocks = detect_columns_and_reorder(&lines);
+        return (lines, blocks);
+    };
+    let blocks = parts
+        .iter()
+        .flat_map(|part| {
+            let lines: Vec<&TextLine> = part.lines.iter().map(|&i| &split[i]).collect();
+            if part.is_column {
+                dehyphenated_blocks(&lines)
+            } else {
+                group_horizontal_lines(&lines)
+            }
+        })
+        .collect();
+    split.extend(vertical.iter().map(|&line| line.clone()));
+    (
+        split,
+        merge_by_top_edge(blocks, group_vertical_columns(vertical)),
+    )
+}
 
 /// Detect columns in a set of lines and reorder them for correct reading order.
 /// Returns horizontal lines in blocks grouped by column (left-to-right,

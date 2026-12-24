@@ -33,6 +33,8 @@ println!(
 );
 ```
 
+On a page set in columns of body text, a line ends at the gutter between the columns, and the blocks, like the plain text, give the left column before the right one. A line across the columns, such as a title, ends the columns above it. A table row stays one line, except where its cells on both sides of the gutter read as body text, the table stands close to the columns, or it stands between them with no line across.
+
 ## Search
 
 ```rust

@@ -1,3 +1,5 @@
+#[path = "common/lines.rs"]
+mod lines;
 #[path = "common/pdf.rs"]
 mod pdf;
 #[path = "common/to_unicode.rs"]
@@ -7,6 +9,7 @@ mod type0;
 
 use justpdf_core::text::format::{OutputFormat, format_page};
 use justpdf_core::text::{PageText, WritingMode};
+use lines::line_texts;
 use to_unicode::{IDENTITY, to_unicode_page};
 use type0::{cid_font, round, stream, type0_page};
 
@@ -182,10 +185,6 @@ fn tj_numbers_move_vertical_text_along_y_unscaled() {
 
 fn vertical_page(metrics: &str, content: &str) -> PageText {
     to_unicode_page("Identity-V", metrics, IDENTITY, content)
-}
-
-fn line_texts(page: &PageText) -> Vec<&str> {
-    page.lines.iter().map(|l| l.text.as_str()).collect()
 }
 
 #[test]

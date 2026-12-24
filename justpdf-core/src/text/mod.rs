@@ -1,4 +1,5 @@
 pub mod format;
+mod gutter;
 pub mod layout;
 pub mod search;
 pub mod text_layout;
@@ -91,8 +92,8 @@ pub struct TextWord {
 }
 
 /// A line of text: a sequence of words on roughly the same baseline, or, in
-/// vertical writing, down one vertical column. `x` and `y` are the first
-/// word's.
+/// vertical writing, down one vertical column. Beside another column of body
+/// text it ends at the gutter. `x` and `y` are the first word's.
 #[derive(Debug, Clone)]
 pub struct TextLine {
     pub text: String,
@@ -516,7 +517,7 @@ pub fn extract_page_text_with_options(
     let words = group_into_words(&chars);
     let lines = group_into_lines(&words);
     // Use advanced layout: column detection, reading order, dehyphenation
-    let blocks = layout::detect_columns_and_reorder(&lines);
+    let (lines, blocks) = layout::read_in_columns(lines);
 
     Ok(PageText {
         page_index: page.index,

@@ -70,6 +70,10 @@ _Avoid_: width (for vertical text), height
 A line of vertical-writing text, read top to bottom; columns on a page are read right to left.
 _Avoid_: vertical line, column (alone, which means a horizontal text column)
 
+**Gutter**:
+The empty strip between two columns of body text on a page.
+_Avoid_: column gap, margin
+
 ### Appearances
 
 **Appearance font**:
