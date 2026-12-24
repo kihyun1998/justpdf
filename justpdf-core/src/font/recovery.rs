@@ -1,7 +1,8 @@
 //! Font recovery: substitution of missing or damaged fonts with Standard 14 equivalents.
 
-use super::standard14::standard14_widths;
-use super::{Encoding, FontDescriptor, FontInfo, FontWidths};
+use super::standard14::{own_encoding, standard14_widths};
+use super::{Encoding, FontDescriptor, FontInfo, FontWidths, base_font_name};
+use crate::object::{PdfDict, PdfObject};
 
 /// Case-insensitive check whether `haystack` contains `needle` (ASCII only).
 fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
@@ -69,9 +70,11 @@ pub fn is_serif_name(name: &[u8]) -> bool {
         || contains_ci(name, b"Serif")
 }
 
-/// Check if a font name is a symbol/dingbats font.
+/// Whether `name` is Symbol's or a variant's, as `SymbolMT`; a text font such
+/// as `SegoeUISymbol` only has the word inside its name.
 fn is_symbol_name(name: &[u8]) -> bool {
-    contains_ci(name, b"Symbol")
+    name.get(..6)
+        .is_some_and(|start| start.eq_ignore_ascii_case(b"Symbol"))
 }
 
 fn is_dingbats_name(name: &[u8]) -> bool {
@@ -140,7 +143,7 @@ fn select_variant(family: &str, bold: bool, italic: bool) -> &'static [u8] {
 /// - Arial, Verdana, Calibri, Tahoma, etc. -> Helvetica family
 /// - Times New Roman, Cambria, Georgia, etc. -> Times-Roman family
 /// - Courier New, Consolas, Menlo, etc. -> Courier family
-/// - Symbol -> Symbol
+/// - names that start with Symbol -> Symbol
 /// - Wingdings -> ZapfDingbats
 ///
 /// Bold and italic variants in the font name are respected: e.g.
@@ -232,6 +235,35 @@ pub fn find_substitute(font_name: &[u8]) -> &'static [u8] {
 
     // Default: Helvetica (most commonly used fallback in PDF viewers).
     select_variant("Helvetica", bold, italic)
+}
+
+/// The Standard 14 font that stands in for the simple font `dict`, a font
+/// dictionary [`resolve_font_entries`](super::resolve_font_entries) returned:
+/// the one [`find_substitute`] names. `None` for a font whose descriptor names
+/// a font program, and for a Type0, Type3 or CID font.
+pub(super) fn substitute_for(dict: &PdfDict) -> Option<&'static [u8]> {
+    let has_program = dict.get_dict(b"FontDescriptor").is_some_and(|descriptor| {
+        [&b"FontFile"[..], b"FontFile2", b"FontFile3"]
+            .into_iter()
+            .any(|key| {
+                matches!(
+                    descriptor.get(key),
+                    Some(PdfObject::Reference(_) | PdfObject::Stream { .. })
+                )
+            })
+    });
+    let is_simple = !matches!(
+        dict.get_name(b"Subtype"),
+        Some(b"Type0" | b"Type3" | b"CIDFontType0" | b"CIDFontType2")
+    );
+    (is_simple && !has_program).then(|| find_substitute(base_font_name(dict)))
+}
+
+/// The built-in encoding of the Symbol or ZapfDingbats font that stands in for
+/// the font `dict` ([`substitute_for`]): its codes go by it whatever base
+/// encoding `/Encoding` names. `None` for any other font.
+pub(super) fn built_in_encoding(dict: &PdfDict) -> Option<Encoding> {
+    own_encoding(substitute_for(dict)?)
 }
 
 /// Get a fallback `FontInfo` using a Standard 14 substitute.

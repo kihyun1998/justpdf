@@ -1,5 +1,8 @@
 use super::agl::AGL;
-use super::encoding_tables::{MAC_ROMAN_TO_UNICODE, STANDARD_TO_UNICODE};
+use super::builtin_encoding_tables::{SYMBOL_FROM_UNICODE, ZAPF_DINGBATS_FROM_UNICODE};
+use super::encoding_tables::{
+    MAC_ROMAN_TO_UNICODE, STANDARD_TO_UNICODE, SYMBOL_GLYPH_NAMES, ZAPF_DINGBATS_GLYPH_NAMES,
+};
 use crate::object::PdfObject;
 
 /// PDF text encoding type.
@@ -11,6 +14,10 @@ pub enum Encoding {
     PDFDocEncoding,
     /// Identity (pass-through, for CID fonts).
     Identity,
+    /// The Symbol font's built-in encoding, which no `/Encoding` names.
+    Symbol,
+    /// The ZapfDingbats font's built-in encoding, which no `/Encoding` names.
+    ZapfDingbats,
 }
 
 impl Encoding {
@@ -47,6 +54,50 @@ pub fn decode_text(bytes: &[u8], encoding: Encoding) -> String {
             // Try UTF-8 first
             String::from_utf8_lossy(bytes).into_owned()
         }
+        Encoding::Symbol => decode_glyph_names(bytes, &SYMBOL_GLYPH_NAMES, encoding),
+        Encoding::ZapfDingbats => decode_glyph_names(bytes, &ZAPF_DINGBATS_GLYPH_NAMES, encoding),
+    }
+}
+
+fn decode_glyph_names(bytes: &[u8], names: &[&str; 256], encoding: Encoding) -> String {
+    bytes
+        .iter()
+        .filter_map(|&b| glyph_name_text(names[usize::from(b)].as_bytes(), encoding))
+        .collect()
+}
+
+/// The text of the glyph `name` in a font with the base encoding `encoding`:
+/// a ZapfDingbats glyph's own character, else [`glyph_name_to_unicode`]'s.
+pub(crate) fn glyph_name_text(name: &[u8], encoding: Encoding) -> Option<String> {
+    let dingbat = match encoding {
+        Encoding::ZapfDingbats => dingbat(name),
+        _ => None,
+    };
+    dingbat
+        .map(String::from)
+        .or_else(|| glyph_name_to_unicode(name))
+}
+
+/// The character of the ZapfDingbats glyph `name`, whose names the Adobe Glyph
+/// List does not have.
+fn dingbat(name: &[u8]) -> Option<char> {
+    let code = (0..=255u8)
+        .zip(&ZAPF_DINGBATS_GLYPH_NAMES)
+        .find(|(_, n)| !n.is_empty() && n.as_bytes() == name)?
+        .0;
+    ZAPF_DINGBATS_FROM_UNICODE
+        .iter()
+        .find(|(_, c)| *c == code)
+        .map(|(u, _)| *u)
+}
+
+/// The characters the built-in encoding of Symbol or ZapfDingbats has a code
+/// for, sorted, several to some codes. Empty for another encoding.
+pub(crate) fn built_in_characters(encoding: Encoding) -> &'static [(char, u8)] {
+    match encoding {
+        Encoding::Symbol => SYMBOL_FROM_UNICODE,
+        Encoding::ZapfDingbats => ZAPF_DINGBATS_FROM_UNICODE,
+        _ => &[],
     }
 }
 
@@ -105,15 +156,12 @@ pub(crate) fn winansi_code(c: char) -> Option<u8> {
 
 /// The Symbol built-in encoding's code of `c`, `None` when it has none.
 pub(crate) fn symbol_code(c: char) -> Option<u8> {
-    table_code(super::builtin_encoding_tables::SYMBOL_FROM_UNICODE, c)
+    table_code(SYMBOL_FROM_UNICODE, c)
 }
 
 /// The ZapfDingbats built-in encoding's code of `c`, `None` when it has none.
 pub(crate) fn zapf_dingbats_code(c: char) -> Option<u8> {
-    table_code(
-        super::builtin_encoding_tables::ZAPF_DINGBATS_FROM_UNICODE,
-        c,
-    )
+    table_code(ZAPF_DINGBATS_FROM_UNICODE, c)
 }
 
 /// `c`'s code in a Unicode-to-code table sorted by Unicode.
@@ -339,6 +387,24 @@ mod tests {
         assert_eq!(glyph_name_to_unicode(b"g123"), None);
         // a surrogate is not a character
         assert_eq!(glyph_name_to_unicode(b"uniD800"), None);
+    }
+
+    #[test]
+    fn every_built_in_code_with_a_glyph_decodes_to_a_character_with_that_code() {
+        for (encoding, names) in [
+            (Encoding::Symbol, &SYMBOL_GLYPH_NAMES),
+            (Encoding::ZapfDingbats, &ZAPF_DINGBATS_GLYPH_NAMES),
+        ] {
+            for (code, name) in (0..=255u8).zip(names) {
+                let text = decode_text(&[code], encoding);
+                let codes: Vec<u8> = text
+                    .chars()
+                    .filter_map(|c| table_code(built_in_characters(encoding), c))
+                    .collect();
+                let expected = if name.is_empty() { vec![] } else { vec![code] };
+                assert_eq!(codes, expected, "{encoding:?} {code:#04X} {name} {text:?}");
+            }
+        }
     }
 
     #[test]

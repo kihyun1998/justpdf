@@ -186,6 +186,56 @@ fn a_text_field_draws_in_its_dr_font_and_declares_it() {
     assert_eq!(extract_drawn(&doc, modifier, ap).trim(), "café");
 }
 
+fn shown_in_standard(base_font: &str, text: &str) -> Vec<Vec<u8>> {
+    let font = PdfObject::Dict(dict(vec![
+        ("Type", name("Font")),
+        ("Subtype", name("Type1")),
+        ("BaseFont", name(base_font)),
+    ]));
+    let mut modifier = with_dr(&source(), vec![("F1", font)]);
+    let f = field(FieldType::Text, text, Some("/F1 10 Tf"));
+    let ap = generate_field_appearance(&f, &mut modifier).unwrap();
+    shown_strings(&appearance(&modifier, &ap).0)
+}
+
+#[test]
+fn a_symbol_or_zapf_dingbats_font_shows_the_characters_it_draws() {
+    // Delta and Omega, each as a Greek letter and as a sign.
+    let greek = "α\u{394}\u{2206}\u{3A9}\u{2126}∀";
+    assert_eq!(shown_in_standard("Symbol", greek), [b"aDDWW\"".to_vec()]);
+    assert_eq!(shown_in_standard("ZapfDingbats", "✔ ✁"), [b"4 !".to_vec()]);
+}
+
+#[test]
+fn a_symbol_or_zapf_dingbats_font_shows_other_ascii_text_as_its_codes() {
+    assert_eq!(shown_in_standard("Symbol", "ab"), [b"ab".to_vec()]);
+    assert_eq!(shown_in_standard("ZapfDingbats", "4"), [b"4".to_vec()]);
+}
+
+#[test]
+fn a_symbol_code_differences_or_to_unicode_reads_otherwise_shows_only_that() {
+    let differences = PdfObject::Array(vec![PdfObject::Integer(97), name("beta")]);
+    let encoding = PdfObject::Dict(dict(vec![("Differences", differences)]));
+    let to_unicode = stream(
+        b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <61> <03B2> endbfchar",
+    );
+    for (key, value) in [("Encoding", encoding), ("ToUnicode", to_unicode)] {
+        let font = PdfObject::Dict(dict(vec![
+            ("Type", name("Font")),
+            ("Subtype", name("Type1")),
+            ("BaseFont", name("Symbol")),
+            (key, value),
+        ]));
+        let mut modifier = with_dr(&source(), vec![("F1", font)]);
+        for text in ["α", "a"] {
+            let f = field(FieldType::Text, text, Some("/F1 10 Tf"));
+            assert_not_encodable(&mut modifier, &f);
+        }
+        let beta = field(FieldType::Text, "β", Some("/F1 10 Tf"));
+        assert!(generate_field_appearance(&beta, &mut modifier).is_ok());
+    }
+}
+
 #[test]
 fn differences_give_the_code_of_their_glyph() {
     let doc = source();

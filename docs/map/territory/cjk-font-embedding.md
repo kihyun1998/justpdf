@@ -54,7 +54,7 @@ Measured: the 20 tests in `tests/unicode_font.rs` and `render_embedded_font.rs` 
 - [Incremental save](incremental-save.md) — `incremental_save` writes the modifier's fonts; the same rule holds for any new save path.
 - [Font subsetting](font-subsetting.md) — `subset_font` also runs at build; a change to whether it keeps glyph IDs breaks the `/CIDToGIDMap` written here.
 - [CID fonts](cid-fonts.md), [ToUnicode](tounicode.md), [Glyph rendering](glyph-rendering.md) — the readers of these fonts (text extraction and both renderers); what is written must decode there to the same characters.
-- [Font encodings](font-encodings.md) — standard `Font`s encode through `winansi_code`, `symbol_code` and `zapf_dingbats_code`; Symbol and ZapfDingbats text then extracts through StandardEncoding.
+- [Font encodings](font-encodings.md) — standard `Font`s encode through `winansi_code`, `symbol_code` and `zapf_dingbats_code`; Symbol and ZapfDingbats text then extracts through the same built-in encodings (#482).
 - [Form appearance](form-appearance.md), [Signature appearance](signature-appearance.md), [Format document](format-document.md), [OCR](ocr.md) — planned users of `Font` (#175, #174, #179); a change to the handle's contract changes their design.
 
 ## Known holes / open

@@ -173,6 +173,11 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
     let descriptor_bbox = info.descriptor.as_ref().and_then(|d| d.font_b_box);
     let bbox = if info.subtype == b"Type3" {
         type3::text_space_bbox(&font_dict, descriptor_bbox).unwrap_or(DEFAULT_GLYPH_BBOX)
+    } else if has_borrowed_widths(&font_dict, &info) {
+        Rect {
+            urx: 1000.0,
+            ..descriptor_height(descriptor_bbox)
+        }
     } else {
         descriptor_height(descriptor_bbox)
     };
@@ -184,6 +189,13 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
         vertical,
         bbox,
     }
+}
+
+/// Whether a font's widths are not known to be its own: it has no `/Widths` and
+/// is not a Standard 14 font, so they are its substitute's or a default. Never for a Type0 font, whose widths are its
+/// descendant's.
+fn has_borrowed_widths(font_dict: &PdfDict, info: &FontInfo) -> bool {
+    info.subtype != b"Type0" && font_dict.get_array(b"Widths").is_none() && !info.is_standard14
 }
 
 fn resolve_to_unicode(doc: &PdfDocument, font_dict: &PdfDict) -> Option<ToUnicodeCMap> {
@@ -625,7 +637,6 @@ pub(crate) struct Glyph<'a> {
     pub(crate) code: u32,
     /// The CID a Type0 font's encoding CMap maps `code` to; `code` itself
     /// for any other font.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) cid: u32,
     /// The font in effect; `None` when `Tf` named no font that resolves.
     pub(crate) font: Option<&'a ResolvedFont>,
@@ -637,7 +648,8 @@ pub(crate) struct Glyph<'a> {
     /// Ts, then Tm and the CTM).
     pub(crate) trm: Matrix,
     /// The glyph box — advance width by the `/FontBBox` height (−0.25…1.0
-    /// without one), widened for a Type3 font to hold the whole `/FontBBox` —
+    /// without one), widened for a Type3 font to hold the whole `/FontBBox`,
+    /// and otherwise to 1 em where the file does not give the glyph's width —
     /// through `trm`: lower-left, lower-right, upper-right, upper-left.
     pub(crate) quad: [(f64, f64); 4],
     /// Inside optional content hidden under the default configuration: an
@@ -1031,7 +1043,11 @@ impl Interpreter {
             if let Some(v) = vertical {
                 trm = Matrix::translate(-v.v_x / 1000.0, -v.v_y / 1000.0).concat(&trm);
             }
-            let (x0, x1) = (bbox.llx.min(w0).min(0.0), bbox.urx.max(w0).max(0.0));
+            let painted_to = match font {
+                Some(f) if bbox.llx == bbox.urx && f.info.widths.leaves_out(cid) => 1000.0,
+                _ => bbox.urx,
+            };
+            let (x0, x1) = (bbox.llx.min(w0).min(0.0), painted_to.max(w0).max(0.0));
             let [x0, y0, x1, y1] = [x0, bbox.lly, x1, bbox.ury].map(|v| v / 1000.0);
             let quad = [
                 trm.transform_point(x0, y0),
@@ -1894,21 +1910,91 @@ mod tests {
         );
     }
 
+    /// The box of `(A)` shown at 10 pt from (72, 700) in the font `objects`
+    /// starts with, object 4.
+    fn glyph_box(objects: &[&str]) -> [f64; 4] {
+        let doc = document(
+            "<< /Font << /F1 4 0 R >> >>",
+            "BT /F1 10 Tf 72 700 Td (A) Tj ET",
+            objects,
+        );
+        let quad = run_document(&doc, InterpretOptions::default()).glyphs[0].quad;
+        let [(x0, y0), _, (x1, y1), _] = quad;
+        assert_quad(quad, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
+        [x0, y0, x1, y1].map(|v| (v * 1e6).round() / 1e6)
+    }
+
+    #[test]
+    fn the_box_of_a_code_outside_widths_is_at_least_one_em_wide() {
+        let font = |entries: &str| {
+            glyph_box(&[&format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Test {entries} >>"
+            )])
+        };
+        let missing = |width: &str| {
+            format!(
+                "/FirstChar 66 /Widths [500] /FontDescriptor \
+                 << /Type /FontDescriptor /FontName /Test /Flags 32 /MissingWidth {width} >>"
+            )
+        };
+        for (entries, expected) in [
+            (
+                "/FirstChar 66 /Widths [500]".to_string(),
+                [72.0, 697.5, 82.0, 710.0],
+            ),
+            // Past the end of /Widths.
+            (
+                "/FirstChar 64 /Widths [500]".to_string(),
+                [72.0, 697.5, 82.0, 710.0],
+            ),
+            (missing("300"), [72.0, 697.5, 82.0, 710.0]),
+            (missing("1500"), [72.0, 697.5, 87.0, 710.0]),
+            // A width /Widths gives, 0 included, is the box's.
+            (
+                "/FirstChar 65 /Widths [0]".to_string(),
+                [72.0, 697.5, 72.0, 710.0],
+            ),
+        ] {
+            assert_eq!(font(&entries), expected, "{entries}");
+        }
+    }
+
+    #[test]
+    fn without_widths_only_a_standard_14_glyph_box_is_its_advance() {
+        for (base_font, right) in [("Helvetica", 78.67), ("Arial", 82.0)] {
+            let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} >>");
+            assert_eq!(
+                glyph_box(&[&font]),
+                [72.0, 697.5, right, 710.0],
+                "{base_font}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_box_of_a_type3_code_outside_widths_is_the_font_bbox() {
+        for (bbox, expected) in [
+            ("/FontBBox [0 0 50 50]", [72.0, 700.0, 77.0, 705.0]),
+            ("/FontBBox [0 0 0 0]", [72.0, 697.5, 82.0, 710.0]),
+            ("", [72.0, 697.5, 82.0, 710.0]),
+            // No width: 1 em.
+            ("/FontBBox [0 0 0 50]", [72.0, 700.0, 82.0, 705.0]),
+        ] {
+            let font = format!(
+                "<< /Type /Font /Subtype /Type3 /CharProcs << >> /FontMatrix [0.01 0 0 0.01 0 0] \
+                 {bbox} /FirstChar 66 /LastChar 66 /Widths [50] >>"
+            );
+            assert_eq!(glyph_box(&[&font]), expected, "{bbox}");
+        }
+    }
+
     fn type3_box(entries: &str, objects_from_5: &[&str]) -> [f64; 4] {
         let font = format!(
             "<< /Type /Font /Subtype /Type3 /CharProcs << >> /FirstChar 65 /LastChar 65 /Widths [50] {entries} >>"
         );
         let mut objects = vec![font.as_str()];
         objects.extend(objects_from_5);
-        let doc = document(
-            "<< /Font << /F1 4 0 R >> >>",
-            "BT /F1 10 Tf 72 700 Td (A) Tj ET",
-            &objects,
-        );
-        let quad = run_document(&doc, InterpretOptions::default()).glyphs[0].quad;
-        let [(x0, y0), _, (x1, y1), _] = quad;
-        assert_quad(quad, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
-        [x0, y0, x1, y1].map(|v| (v * 1e6).round() / 1e6)
+        glyph_box(&objects)
     }
 
     #[test]

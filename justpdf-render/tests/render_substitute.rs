@@ -166,6 +166,8 @@ mod with_substitutes {
             ),
             ("Symbol", "", "6161", 97, 631),
             ("ZapfDingbats", "", "7878", 120, 138),
+            ("Arial", "/Encoding /WinAnsiEncoding", "E969", 233, 556),
+            ("TimesNewRoman,Bold", "", "6D69", 109, 833),
         ] {
             let widths =
                 |w: u32| format!("{encoding} /FirstChar {first} /LastChar {first} /Widths [{w}]");
@@ -178,6 +180,58 @@ mod with_substitutes {
             assert_eq!(svg(&without), svg(&with), "{base_font} {encoding}");
             assert_ne!(svg(&without), svg(&wider), "{base_font} {encoding}");
         }
+    }
+
+    #[test]
+    fn a_named_encoding_does_not_change_what_the_symbol_substitutes_draw() {
+        for base_font in ["Symbol", "ZapfDingbats", "Wingdings-Regular"] {
+            let draw = |entries: &str| {
+                pixels(&non_embedded(
+                    base_font,
+                    &format!("{} {entries}", widths_722()),
+                    "61",
+                ))
+            };
+            let built_in = draw("");
+            assert_ne!(built_in, pixels(&non_embedded(base_font, "", "")));
+            for entries in [
+                "/Encoding /WinAnsiEncoding",
+                "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /space] >>",
+            ] {
+                assert!(draw(entries) == built_in, "{base_font} {entries}");
+            }
+        }
+        let beta = |entries: &str, code: &str| {
+            pixels(&non_embedded(
+                "Symbol",
+                &format!("{} {entries}", widths_722()),
+                code,
+            ))
+        };
+        let named = "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /beta] >>";
+        assert!(beta(named, "41") == beta("", "62"));
+    }
+
+    #[test]
+    fn a_glyph_of_width_0_is_drawn() {
+        let drawn = pixels(&non_embedded("Helvetica", &widths_722(), "48"));
+        for entries in [
+            // Outside /Widths, then a 0 /Widths gives.
+            "/FirstChar 65 /LastChar 65 /Widths [667]",
+            "/FirstChar 72 /LastChar 72 /Widths [0]",
+        ] {
+            let zero = pixels(&non_embedded("Helvetica", entries, "48"));
+            assert!(zero == drawn, "{entries}");
+        }
+    }
+
+    #[test]
+    fn text_at_size_0_draws_nothing() {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let content = "BT /F1 0 Tf 5 10 Td (H) Tj ET";
+        let resources = "<< /Font << /F1 5 0 R >> >>";
+        let doc = page(resources, content, vec![Plain(font)]);
+        assert!(pixels(&doc) == pixels(&non_embedded("Helvetica", "", "")));
     }
 
     #[test]

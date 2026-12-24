@@ -1,6 +1,5 @@
 use std::sync::LazyLock;
 
-use super::encoding_tables::{STANDARD_GLYPH_NAMES, SYMBOL_GLYPH_NAMES, ZAPF_DINGBATS_GLYPH_NAMES};
 use super::recovery::standard14_variant;
 use super::standard14_tables::STANDARD14_GLYPH_WIDTHS;
 use super::{Encoding, encoding_glyph_name};
@@ -45,8 +44,9 @@ pub fn standard14_ascent_descent(name: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
-/// A Standard 14 font: its name, and its AFM widths by glyph name in 1/1000
-/// units, sorted by name. The Courier fonts list none: every glyph of theirs
+/// A Standard 14 font: its name, and its glyph widths by glyph name in 1/1000
+/// units, sorted by name: the AFM's, and the bundled substitute's advances for
+/// the names the AFM lacks. The Courier fonts list none: every glyph of theirs
 /// has the font's default width.
 pub(super) type Standard14Font = (&'static str, &'static [(&'static str, u16)]);
 
@@ -94,6 +94,16 @@ pub(super) fn standard14_width_table(name: &[u8]) -> &'static [f64] {
         .unwrap_or(&[500.0; 256])
 }
 
+/// The built-in encoding of the Standard 14 font `name` where it is the font's
+/// own, as in Symbol and ZapfDingbats; the other twelve have StandardEncoding.
+pub(super) fn own_encoding(name: &[u8]) -> Option<Encoding> {
+    match name {
+        b"Symbol" => Some(Encoding::Symbol),
+        b"ZapfDingbats" => Some(Encoding::ZapfDingbats),
+        _ => None,
+    }
+}
+
 /// The widths of `font` for char codes 0-255 under the base encoding
 /// `explicit_base`, if its dictionary names one, and `differences`: each
 /// code's is that of the glyph [`cff_simple_glyph`] draws for it in a program
@@ -106,19 +116,23 @@ pub(super) fn encoded_standard14_widths(
     differences: &[(u8, Vec<u8>)],
 ) -> Vec<f64> {
     let (name, glyph_widths) = *font;
-    let (built_in, default_width) = match name {
-        "Symbol" => (&SYMBOL_GLYPH_NAMES, 500),
-        "ZapfDingbats" => (&ZAPF_DINGBATS_GLYPH_NAMES, 500),
-        _ if name.starts_with("Courier") => (&STANDARD_GLYPH_NAMES, 600),
-        _ if name.starts_with("Helvetica") => (&STANDARD_GLYPH_NAMES, 278),
-        _ => (&STANDARD_GLYPH_NAMES, 250),
+    let built_in = own_encoding(name.as_bytes()).unwrap_or(Encoding::StandardEncoding);
+    let default_width = match name {
+        "Symbol" | "ZapfDingbats" => 500,
+        _ if name.starts_with("Courier") => 600,
+        _ if name.starts_with("Helvetica") => 278,
+        _ => 250,
     };
     (0..=255u8)
         .map(|code| {
             let glyph = encoding_glyph_name(code, explicit_base, differences)
-                .unwrap_or(built_in[usize::from(code)]);
-            let width = glyph_widths
-                .binary_search_by_key(&glyph, |&(name, _)| name)
+                .or_else(|| encoding_glyph_name(code, Some(built_in), &[]));
+            let width = glyph
+                .and_then(|glyph| {
+                    glyph_widths
+                        .binary_search_by_key(&glyph, |&(name, _)| name)
+                        .ok()
+                })
                 .map_or(default_width, |i| glyph_widths[i].1);
             f64::from(width)
         })

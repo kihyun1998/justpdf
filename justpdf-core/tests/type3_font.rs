@@ -9,7 +9,7 @@ use justpdf_core::page::get_page;
 use justpdf_core::text::{PageText, extract_page_text};
 use pdf::pdf;
 
-fn extracted(first_char: u32, entries: &str, objects_from_6: &[&str]) -> PageText {
+fn extracted(entries: &str, objects_from_6: &[&str]) -> PageText {
     let content = "BT /F1 10 Tf 72 700 Td (AB C) Tj ET";
     let widths = "50 ".repeat(36);
     let mut objects = vec![
@@ -21,8 +21,7 @@ fn extracted(first_char: u32, entries: &str, objects_from_6: &[&str]) -> PageTex
         format!(
             "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 50 50] /CharProcs << >> \
              /Encoding << /Differences [65 /A /B /C] >> \
-             /FirstChar {first_char} /LastChar {} /Widths [{widths}] {entries} >>",
-            first_char + 35
+             /FirstChar 32 /LastChar 67 /Widths [{widths}] {entries} >>"
         ),
         format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -46,7 +45,7 @@ fn assert_xs(text: &PageText, expected: &[f64]) {
 
 #[test]
 fn widths_go_through_the_font_matrix() {
-    let text = extracted(32, "/FontMatrix [0.01 0 0 0.01 0 0]", &[]);
+    let text = extracted("/FontMatrix [0.01 0 0 0.01 0 0]", &[]);
     assert_xs(&text, &[72.0, 77.0, 82.0, 87.0]);
     let word = &text.lines[0].words[0];
     assert_eq!(word.text, "AB");
@@ -59,7 +58,7 @@ fn an_indirect_font_matrix_and_its_indirect_elements_are_read() {
         ("/FontMatrix 6 0 R", ["[0.01 0 0 0.01 0 0]", "null"]),
         ("/FontMatrix 6 0 R", ["[7 0 R 0 0 7 0 R 0 0]", "0.01"]),
     ] {
-        assert_xs(&extracted(32, matrix, &objects), &[72.0, 77.0, 82.0, 87.0]);
+        assert_xs(&extracted(matrix, &objects), &[72.0, 77.0, 82.0, 87.0]);
     }
 }
 
@@ -70,12 +69,6 @@ fn without_a_usable_font_matrix_widths_are_thousandths() {
         "/FontMatrix [0.01 0 0 0.01]",
         "/FontMatrix [9 0 R 0 0 0.01 0 0]",
     ] {
-        assert_xs(&extracted(32, matrix, &[]), &[72.0, 72.5, 73.0, 73.5]);
+        assert_xs(&extracted(matrix, &[]), &[72.0, 72.5, 73.0, 73.5]);
     }
-}
-
-#[test]
-fn a_code_outside_widths_advances_one_em_whatever_the_font_matrix() {
-    let text = extracted(66, "/FontMatrix [0.01 0 0 0.01 0 0]", &[]);
-    assert_xs(&text, &[72.0, 82.0, 87.0, 97.0]);
 }

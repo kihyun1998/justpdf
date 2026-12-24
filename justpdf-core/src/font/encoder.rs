@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use ttf_parser::{Face, GlyphId, cff};
 
+use super::encoding::built_in_characters;
 use super::standard14::{standard14_ascent_descent, strip_subset_prefix};
 use super::{
     EncodingCMap, FontInfo, ToUnicodeCMap, cff_cid_to_gid, cff_has_glyph, cff_simple_glyph,
@@ -28,7 +29,11 @@ impl FontEncoder {
     /// A character gets the code text extraction decodes to it: through the
     /// ToUnicode CMap, else (simple fonts) the `/Differences` glyph name or the
     /// base encoding. Where the font embeds a TrueType program (`FontFile2`), a
-    /// code counts only if the glyph it draws is in the program.
+    /// code counts only if the glyph it draws is in the program. In a font the
+    /// Symbol or ZapfDingbats substitute draws, a code also stands for each
+    /// other character its built-in encoding gives it, and an ASCII character
+    /// still without a code is the code of its own value, as text written for
+    /// these fonts has it (`4` for ZapfDingbats' check mark).
     ///
     /// `None` when nothing can be encoded: a Type0 font without ToUnicode or
     /// with a named CMap other than `Identity-H`/`Identity-V`, or a subset font
@@ -162,6 +167,20 @@ impl FontEncoder {
                     vec![code],
                     info.widths.get_width(u32::from(code)),
                 );
+            }
+            let built_in = built_in_characters(info.encoding);
+            if !built_in.is_empty() {
+                let ascii = (b' '..=b'~').map(|code| (char::from(code), code));
+                for (c, code) in built_in.iter().copied().chain(ascii) {
+                    let is_mapped = info.differences.iter().any(|(named, _)| *named == code)
+                        || to_unicode
+                            .as_ref()
+                            .is_some_and(|t| t.lookup(u32::from(code)).is_some());
+                    if !is_mapped {
+                        let width = info.widths.get_width(u32::from(code));
+                        insert(Some(c.to_string()), vec![code], width);
+                    }
+                }
             }
         }
         Some(FontEncoder {

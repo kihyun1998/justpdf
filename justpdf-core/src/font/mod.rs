@@ -47,6 +47,8 @@ pub struct FontInfo {
     /// Font subtype: Type1, TrueType, Type0, Type3, etc.
     pub subtype: Vec<u8>,
     /// Encoding used by this font; for an encoding dictionary, its `/BaseEncoding`.
+    /// `Symbol` or `ZapfDingbats` for a simple font with no embedded program that
+    /// is drawn with the substitute of that name.
     pub encoding: Encoding,
     /// The encoding dictionary's `/Differences`: code and glyph name pairs that
     /// override `encoding`.
@@ -171,6 +173,17 @@ pub enum CIDWidthEntry {
 }
 
 impl FontWidths {
+    /// Whether `char_code` takes the default of a `Simple` list that leaves it
+    /// out.
+    pub(crate) fn leaves_out(&self, char_code: u32) -> bool {
+        match self {
+            Self::Simple {
+                first_char, widths, ..
+            } => listed_width(*first_char, widths, char_code).is_none(),
+            Self::CID { .. } | Self::None { .. } => false,
+        }
+    }
+
     /// Get width for a character code, in 1/1000 text space units.
     pub fn get_width(&self, char_code: u32) -> f64 {
         match self {
@@ -178,14 +191,7 @@ impl FontWidths {
                 first_char,
                 widths,
                 default_width,
-            } => {
-                if char_code >= *first_char {
-                    let idx = (char_code - first_char) as usize;
-                    widths.get(idx).copied().unwrap_or(*default_width)
-                } else {
-                    *default_width
-                }
-            }
+            } => listed_width(*first_char, widths, char_code).unwrap_or(*default_width),
             Self::CID {
                 default_width,
                 w_entries,
@@ -214,16 +220,17 @@ impl FontWidths {
     }
 }
 
+fn listed_width(first_char: u32, widths: &[f64], char_code: u32) -> Option<f64> {
+    let index = char_code.checked_sub(first_char)?;
+    widths.get(index as usize).copied()
+}
+
 /// Parse basic font info from a font dictionary. An indirect entry reads as
 /// absent; [`resolve_font_entries`] resolves `/Widths`, `/FirstChar`,
 /// `/LastChar`, `/Encoding`, `/FontDescriptor`, `/FontMatrix`, `/W` and
 /// `/DW` beforehand. A Type3 font's `/Widths` go through its `/FontMatrix`.
 pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
-    let base_font = dict
-        .get(b"BaseFont")
-        .and_then(|o| o.as_name())
-        .unwrap_or(b"Unknown")
-        .to_vec();
+    let base_font = base_font_name(dict).to_vec();
 
     let subtype = dict
         .get(b"Subtype")
@@ -237,7 +244,7 @@ pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
     let widths = if subtype == b"CIDFontType0" || subtype == b"CIDFontType2" {
         parse_cid_widths(dict)
     } else {
-        parse_widths(dict, &base_font, is_std14, &differences)
+        parse_widths(dict, &differences)
     };
 
     let descriptor = dict
@@ -256,11 +263,16 @@ pub fn parse_font_info(dict: &PdfDict) -> FontInfo {
     }
 }
 
+fn base_font_name(dict: &PdfDict) -> &[u8] {
+    dict.get_name(b"BaseFont").unwrap_or(b"Unknown")
+}
+
 /// A copy of the font dictionary `dict` whose indirect `/Widths`,
 /// `/FontMatrix` and `/FontBBox` (and each indirect element of those arrays),
-/// `/FirstChar`, `/LastChar`, `/Encoding`, `/FontDescriptor`, and a CID
-/// font's `/W` and `/W2` (with the arrays and values inside them), `/DW` and
-/// `/DW2` (with its elements) are replaced by what `resolve` returns for them.
+/// `/FirstChar`, `/LastChar`, `/Encoding`, `/FontDescriptor` (and the
+/// `/MissingWidth` inside it), and a CID font's `/W` and `/W2` (with the
+/// arrays and values inside them), `/DW` and `/DW2` (with its elements) are
+/// replaced by what `resolve` returns for them.
 /// A reference `resolve` returns `None` for is left as it is.
 pub fn resolve_font_entries(
     dict: &PdfDict,
@@ -285,6 +297,14 @@ pub fn resolve_font_entries(
         {
             resolved.insert(key.to_vec(), value);
         }
+    }
+    if let Some(PdfObject::Dict(descriptor)) = resolved.get(b"FontDescriptor")
+        && let Some(PdfObject::Reference(r)) = descriptor.get(b"MissingWidth")
+        && let Some(width) = resolve(r)
+    {
+        let mut descriptor = descriptor.clone();
+        descriptor.insert(b"MissingWidth".to_vec(), width);
+        resolved.insert(b"FontDescriptor".to_vec(), PdfObject::Dict(descriptor));
     }
     let mut resolve_elements = |array: &[PdfObject]| -> Vec<PdfObject> {
         array
@@ -404,9 +424,11 @@ pub fn parse_font_descriptor(dict: &PdfDict) -> Option<FontDescriptor> {
 }
 
 /// The base encoding and `/Differences` of a font's `/Encoding`, a name or an
-/// encoding dictionary. An indirect `/Encoding` must be resolved by the caller.
+/// encoding dictionary; the base is the built-in encoding, whatever
+/// `/Encoding` names, of a font the Symbol or ZapfDingbats substitute draws.
+/// An indirect `/Encoding` must be resolved by the caller.
 fn parse_encoding(dict: &PdfDict) -> (Encoding, Vec<(u8, Vec<u8>)>) {
-    match dict.get(b"Encoding") {
+    let (base, differences) = match dict.get(b"Encoding") {
         Some(PdfObject::Name(name)) => (Encoding::from_name(name), Vec::new()),
         Some(PdfObject::Dict(enc)) => {
             let base = enc
@@ -420,15 +442,20 @@ fn parse_encoding(dict: &PdfDict) -> (Encoding, Vec<(u8, Vec<u8>)>) {
             (base, differences)
         }
         _ => (Encoding::StandardEncoding, Vec::new()),
-    }
+    };
+    (
+        recovery::built_in_encoding(dict).unwrap_or(base),
+        differences,
+    )
 }
 
 impl FontInfo {
     /// The text of a one-byte code of a simple font, without ToUnicode:
-    /// a `/Differences` glyph name through the Adobe Glyph List, else the base encoding.
+    /// a `/Differences` glyph name through the Adobe Glyph List (and first, in
+    /// ZapfDingbats' built-in encoding, that font's names), else the base encoding.
     pub fn decode_simple_code(&self, code: u8) -> String {
         match self.differences.iter().rev().find(|(c, _)| *c == code) {
-            Some((_, name)) => glyph_name_to_unicode(name).unwrap_or_default(),
+            Some((_, name)) => encoding::glyph_name_text(name, self.encoding).unwrap_or_default(),
             None => decode_text(&[code], self.encoding),
         }
     }
@@ -475,34 +502,32 @@ fn parse_cid_widths(dict: &PdfDict) -> FontWidths {
     }
 }
 
-fn parse_widths(
-    dict: &PdfDict,
-    base_font: &[u8],
-    is_std14: bool,
-    differences: &[(u8, Vec<u8>)],
-) -> FontWidths {
-    // Simple font widths
-    if let (Some(first_char), Some(widths_arr)) =
-        (dict.get_i64(b"FirstChar"), dict.get_array(b"Widths"))
-    {
-        let scale = if dict.get_name(b"Subtype") == Some(b"Type3") {
-            type3::width_scale(dict)
+fn parse_widths(dict: &PdfDict, differences: &[(u8, Vec<u8>)]) -> FontWidths {
+    if let Some(widths) = dict.get_array(b"Widths") {
+        let first_char = dict.get_i64(b"FirstChar").unwrap_or(0);
+        let len = dict
+            .get_i64(b"LastChar")
+            .and_then(|last| usize::try_from(last.checked_sub(first_char)?).ok())
+            .map_or(widths.len(), |last_index| last_index.saturating_add(1));
+        let (scale, default_width) = if dict.get_name(b"Subtype") == Some(b"Type3") {
+            (type3::width_scale(dict), 0.0)
         } else {
-            1.0
+            (1.0, width_outside_widths(dict))
         };
-        let widths: Vec<f64> = widths_arr
-            .iter()
-            .map(|o| o.as_f64().unwrap_or(0.0) * scale)
-            .collect();
         return FontWidths::Simple {
             first_char: first_char as u32,
-            widths,
-            default_width: if is_std14 { 600.0 } else { 1000.0 },
+            widths: widths
+                .iter()
+                .take(len)
+                .map(|o| o.as_f64().unwrap_or(0.0) * scale)
+                .collect(),
+            default_width,
         };
     }
 
-    // Standard 14: use built-in widths
-    if let Some(font) = standard14::standard14_font(base_font) {
+    let afm_font = standard14::standard14_font(base_font_name(dict))
+        .or_else(|| standard14::standard14_font(recovery::substitute_for(dict)?));
+    if let Some(font) = afm_font {
         return FontWidths::Simple {
             first_char: 0,
             widths: standard14::encoded_standard14_widths(
@@ -516,6 +541,22 @@ fn parse_widths(
 
     FontWidths::None {
         default_width: 1000.0,
+    }
+}
+
+/// The width of the codes the `/Widths` of a Type1 or TrueType font leave
+/// out: the descriptor's `/MissingWidth`, else 600 in the Courier family and 0
+/// in any other font.
+fn width_outside_widths(dict: &PdfDict) -> f64 {
+    let missing_width = dict
+        .get_dict(b"FontDescriptor")
+        .and_then(|descriptor| descriptor.get_f64(b"MissingWidth"));
+    match missing_width {
+        Some(width) => width,
+        None if standard14::strip_subset_prefix(base_font_name(dict)).starts_with(b"Courier") => {
+            600.0
+        }
+        None => 0.0,
     }
 }
 
@@ -535,6 +576,22 @@ mod tests {
         assert_eq!(widths.get_width(34), 408.0);
         assert_eq!(widths.get_width(35), 0.0); // default
         assert_eq!(widths.get_width(0), 0.0); // below first_char
+    }
+
+    #[test]
+    fn only_a_simple_font_takes_the_built_in_encoding_of_a_symbol_substitute() {
+        for (subtype, encoding) in [
+            (&b"TrueType"[..], Encoding::Symbol),
+            (b"CIDFontType0", Encoding::StandardEncoding),
+            (b"CIDFontType2", Encoding::StandardEncoding),
+            (b"Type0", Encoding::StandardEncoding),
+            (b"Type3", Encoding::StandardEncoding),
+        ] {
+            let mut dict = PdfDict::new();
+            dict.insert(b"Subtype".to_vec(), PdfObject::Name(subtype.to_vec()));
+            dict.insert(b"BaseFont".to_vec(), PdfObject::Name(b"Symbol".to_vec()));
+            assert_eq!(parse_font_info(&dict).encoding, encoding, "{subtype:?}");
+        }
     }
 
     #[test]

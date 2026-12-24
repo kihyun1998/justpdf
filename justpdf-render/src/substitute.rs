@@ -50,8 +50,9 @@ pub fn base14_program(_name: &[u8]) -> Option<Arc<FontProgramData>> {
 #[cfg(all(test, feature = "base14-fonts"))]
 mod tests {
     use super::*;
-    use justpdf_core::font::{Encoding, cff_simple_glyph, standard14_widths};
-    use justpdf_core::ttf_parser::cff;
+    use justpdf_core::font::{Encoding, cff_simple_glyph, parse_font_info, standard14_widths};
+    use justpdf_core::object::{PdfDict, PdfObject};
+    use justpdf_core::ttf_parser::{GlyphId, cff};
 
     #[test]
     fn standard14_widths_are_the_substitutes_advances() {
@@ -93,6 +94,75 @@ mod tests {
                 compared += 1;
             }
             assert!(compared > 180, "{name}: {compared} codes compared");
+        }
+    }
+
+    /// The glyphs the substitute draws at another advance than their AFM width.
+    fn differs_from_the_afm(font: &str, glyph: &str) -> bool {
+        match font.split('-').next() {
+            Some("Helvetica") => matches!(glyph, "fraction" | "summation"),
+            Some("Times") => {
+                matches!(
+                    glyph,
+                    "summation"
+                        | "lessequal"
+                        | "greaterequal"
+                        | "notequal"
+                        | "radical"
+                        | "Delta"
+                        | "partialdiff"
+                        | "dcaron"
+                        | "lcaron"
+                        | "tcaron"
+                ) || (font, glyph) == ("Times-Italic", "Lcaron")
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn a_glyph_differences_name_advances_as_the_substitute_draws_it() {
+        for (name, count) in [
+            ("Courier", 653),
+            ("Helvetica", 651),
+            ("Helvetica-Bold", 651),
+            ("Helvetica-Oblique", 651),
+            ("Helvetica-BoldOblique", 651),
+            ("Times-Roman", 643),
+            ("Times-Bold", 643),
+            ("Times-Italic", 642),
+            ("Times-BoldItalic", 643),
+            ("Symbol", 190),
+            ("ZapfDingbats", 202),
+        ] {
+            let program = base14_program(name.as_bytes()).unwrap();
+            let table = cff::Table::parse(&program.data).unwrap();
+            let mut compared = 0;
+            for gid in (1..table.number_of_glyphs()).map(GlyphId) {
+                let glyph = table.glyph_name(gid).unwrap();
+                if differs_from_the_afm(name, glyph) {
+                    continue;
+                }
+                let mut encoding = PdfDict::new();
+                encoding.insert(
+                    b"Differences".to_vec(),
+                    PdfObject::Array(vec![
+                        PdfObject::Integer(65),
+                        PdfObject::Name(glyph.as_bytes().to_vec()),
+                    ]),
+                );
+                let mut font = PdfDict::new();
+                font.insert(
+                    b"BaseFont".to_vec(),
+                    PdfObject::Name(name.as_bytes().to_vec()),
+                );
+                font.insert(b"Encoding".to_vec(), PdfObject::Dict(encoding));
+                let advance = f64::from(table.glyph_width(gid).unwrap());
+                let width = parse_font_info(&font).widths.get_width(65);
+                assert_eq!(width, advance, "{name} {glyph}");
+                compared += 1;
+            }
+            assert_eq!(compared, count, "{name}");
         }
     }
 }

@@ -389,7 +389,11 @@ impl ContentVisitor for ErasedGlyphFinder<'_> {
     }
 
     fn glyph(&mut self, glyph: &Glyph<'_>, state: &GraphicsState) {
-        let erased = (glyph.width == 0.0 && self.previous_erased)
+        let is_written_as_0 = glyph.width == 0.0
+            && !glyph
+                .font
+                .is_some_and(|font| font.info.widths.leaves_out(glyph.cid));
+        let erased = (is_written_as_0 && self.previous_erased)
             || self
                 .redact_rects
                 .iter()

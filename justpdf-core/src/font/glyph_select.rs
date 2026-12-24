@@ -2,7 +2,11 @@
 
 use std::collections::HashMap;
 
-use super::encoding_tables::{MAC_ROMAN_GLYPH_NAMES, STANDARD_GLYPH_NAMES, WIN_ANSI_GLYPH_NAMES};
+use super::encoding_tables::{
+    MAC_ROMAN_GLYPH_NAMES, STANDARD_GLYPH_NAMES, SYMBOL_GLYPH_NAMES, WIN_ANSI_GLYPH_NAMES,
+    ZAPF_DINGBATS_GLYPH_NAMES,
+};
+use super::recovery::built_in_encoding;
 use super::{Encoding, glyph_name_to_unicode, winansi_char};
 use crate::object::{PdfDict, PdfObject};
 use ttf_parser::cmap::Subtable;
@@ -110,8 +114,9 @@ pub fn truetype_glyph_candidates(
 
 /// The glyph name a simple font's one-byte `code` has in its encoding: the
 /// `/Differences` name, else the name in `base` when that is StandardEncoding,
-/// MacRomanEncoding or WinAnsiEncoding. `None` when neither names the code —
-/// for an embedded font program, the code then goes through its built-in encoding.
+/// MacRomanEncoding, WinAnsiEncoding or a built-in encoding. `None` when
+/// neither names the code — for an embedded font program, the code then goes
+/// through its built-in encoding.
 pub fn encoding_glyph_name(
     code: u8,
     base: Option<Encoding>,
@@ -124,16 +129,24 @@ pub fn encoding_glyph_name(
         Encoding::StandardEncoding => &STANDARD_GLYPH_NAMES,
         Encoding::MacRomanEncoding => &MAC_ROMAN_GLYPH_NAMES,
         Encoding::WinAnsiEncoding => &WIN_ANSI_GLYPH_NAMES,
-        _ => return None,
+        Encoding::Symbol => &SYMBOL_GLYPH_NAMES,
+        Encoding::ZapfDingbats => &ZAPF_DINGBATS_GLYPH_NAMES,
+        Encoding::PDFDocEncoding | Encoding::Identity => return None,
     };
     Some(names[code as usize]).filter(|n| !n.is_empty())
 }
 
-/// The single character a glyph name stands for, by the Adobe Glyph List rules.
 /// The base encoding the font dictionary `font` names itself: an
 /// `/Encoding` name, or an encoding dictionary's `/BaseEncoding`. `None`
-/// otherwise, where an embedded program's built-in encoding applies.
+/// otherwise, where the font program's built-in encoding applies, and always
+/// for a font with no embedded program that the Symbol or ZapfDingbats
+/// substitute draws. Indirect entries must be resolved first, by
+/// [`resolve_font_entries`](super::resolve_font_entries): an indirect
+/// `/FontDescriptor` reads as a font with no embedded program.
 pub fn explicit_base_encoding(font: &PdfDict) -> Option<Encoding> {
+    if built_in_encoding(font).is_some() {
+        return None;
+    }
     match font.get(b"Encoding") {
         Some(PdfObject::Name(name)) => Some(Encoding::from_name(name)),
         Some(PdfObject::Dict(d)) => d.get_name(b"BaseEncoding").map(Encoding::from_name),
@@ -181,6 +194,7 @@ pub fn cff_has_glyph(table: &cff::Table, gid: GlyphId) -> bool {
         && (table.outline(gid, &mut Discard).is_ok() || table.glyph_width(gid).unwrap_or(0) > 0)
 }
 
+/// The single character a glyph name stands for, by the Adobe Glyph List rules.
 fn single_char(name: &str) -> Option<char> {
     let text = glyph_name_to_unicode(name.as_bytes())?;
     let mut chars = text.chars();

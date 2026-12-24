@@ -1158,10 +1158,6 @@ impl<'a> RenderInterpreter<'a> {
         source: Option<(&crate::glyph::GlyphSource, u64)>,
         glyph: Option<Option<crate::glyph::GlyphRef>>,
     ) -> Result<()> {
-        if glyph_width.abs() < 0.001 {
-            return Ok(());
-        }
-
         // Try to render with real glyph outlines (using glyph cache)
         if let Some((source, program_hash)) = source
             && let Some(glyph) = glyph
@@ -1213,6 +1209,10 @@ impl<'a> RenderInterpreter<'a> {
                 // The chosen glyph has no outline (a space): nothing to draw.
                 return Ok(());
             }
+        }
+
+        if glyph_width.abs() < 0.001 {
+            return Ok(());
         }
 
         // Fallback: render a placeholder rectangle

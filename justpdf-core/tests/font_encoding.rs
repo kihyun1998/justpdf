@@ -7,8 +7,17 @@ use justpdf_core::text::extract_page_text_string;
 /// A one-page PDF: Helvetica as `/F1` with the given `/Encoding` value, the
 /// page content `content`, and `extra` objects numbered from 6.
 fn pdf(encoding: &str, content: &str, extra: &[&str]) -> PdfDocument {
-    let font =
-        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding {encoding} >>");
+    pdf_in(
+        "Helvetica",
+        &format!("/Encoding {encoding}"),
+        content,
+        extra,
+    )
+}
+
+/// [`pdf`] with `base_font` as `/F1`, whose dictionary ends with `entries`.
+fn pdf_in(base_font: &str, entries: &str, content: &str, extra: &[&str]) -> PdfDocument {
+    let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} {entries} >>");
     let stream = format!(
         "<< /Length {} >>\nstream\n{content}\nendstream",
         content.len()
@@ -47,16 +56,63 @@ fn pdf(encoding: &str, content: &str, extra: &[&str]) -> PdfDocument {
 
 /// The extracted text of `pdf(encoding, "BT /F1 12 Tf 10 100 Td {show} Tj ET")`.
 fn extract(encoding: &str, show: &str, extra: &[&str]) -> String {
-    let doc = pdf(
-        encoding,
-        &format!("BT /F1 12 Tf 10 100 Td {show} Tj ET"),
-        extra,
-    );
+    extract_in("Helvetica", &format!("/Encoding {encoding}"), show, extra)
+}
+
+/// [`extract`] with `base_font` as `/F1`, whose dictionary ends with `entries`.
+fn extract_in(base_font: &str, entries: &str, show: &str, extra: &[&str]) -> String {
+    let content = format!("BT /F1 12 Tf 10 100 Td {show} Tj ET");
+    let doc = pdf_in(base_font, entries, &content, extra);
     let page = get_page(&doc, 0).unwrap();
-    extract_page_text_string(&doc, &page)
-        .unwrap()
-        .trim()
-        .to_string()
+    let text = extract_page_text_string(&doc, &page).unwrap();
+    text.trim().to_string()
+}
+
+#[test]
+fn a_font_drawn_with_the_symbol_or_zapf_dingbats_substitute_decodes_what_is_drawn() {
+    for (base_font, shown, text) in [
+        // alpha beta chi universal
+        ("Symbol", "<61626322>", "αβχ∀"),
+        ("ABCDEF+SymbolMT", "<61626322>", "αβχ∀"),
+        ("symbol,Bold", "<61626322>", "αβχ∀"),
+        // a1 a19 a20
+        ("ZapfDingbats", "<213334>", "✁✓✔"),
+        ("Wingdings-Regular", "<213334>", "✁✓✔"),
+    ] {
+        for encoding in [
+            "",
+            "/Encoding /WinAnsiEncoding",
+            "/Encoding /Identity-H",
+            "/Encoding << /BaseEncoding /MacRomanEncoding >>",
+        ] {
+            let extracted = extract_in(base_font, encoding, shown, &[]);
+            assert_eq!(extracted, text, "{base_font} {encoding}");
+        }
+    }
+}
+
+#[test]
+fn a_text_font_with_symbol_inside_its_name_decodes_by_the_encoding_it_names() {
+    for base_font in ["SegoeUISymbol", "ItcSymbol-Book"] {
+        let extracted = extract_in(base_font, "/Encoding /WinAnsiEncoding", "(The secret)", &[]);
+        assert_eq!(extracted, "The secret", "{base_font}");
+    }
+}
+
+#[test]
+fn differences_name_glyphs_on_top_of_a_built_in_encoding() {
+    let entries = "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /a1 /a20] >>";
+    assert_eq!(extract_in("ZapfDingbats", entries, "(AB3)", &[]), "✁✔✓");
+    let entries = "/Encoding << /Differences [65 /beta /eacute] >>";
+    assert_eq!(extract_in("Symbol", entries, "(ABa)", &[]), "βéα");
+}
+
+#[test]
+fn an_embedded_symbol_font_decodes_by_the_encoding_it_names() {
+    let entries = "/Encoding /WinAnsiEncoding /FontDescriptor \
+                   << /Type /FontDescriptor /FontName /Symbol /Flags 4 /FontFile 6 0 R >>";
+    let program = "<< /Length 0 >>\nstream\n\nendstream";
+    assert_eq!(extract_in("Symbol", entries, "(abc)", &[program]), "abc");
 }
 
 #[test]

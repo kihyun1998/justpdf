@@ -280,6 +280,94 @@ fn only_the_type3_glyph_in_the_area_goes() {
     );
 }
 
+/// `content` redacted under `area`, `/F1` being the font dictionary `font`.
+fn redacted_in(font: &str, content: &str, area: [f64; 4]) -> Vec<u8> {
+    let mut objects = objects(content, area);
+    objects.push((9, font.into()));
+    let page = "/Contents 4 0 R /Annots [6 0 R] /Resources << /Font << /F1 9 0 R >> >>";
+    let (_, modifier) = with_redactions_applied(&document("", 20, &[page.to_string()], &objects));
+    modifier.build().unwrap()
+}
+
+#[test]
+fn a_glyph_outside_widths_goes_with_an_area_within_one_em_of_it() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Test /Encoding /WinAnsiEncoding \
+                /FirstChar 97 /LastChar 97 /Widths [500] >>";
+    let content = "BT /F1 10 Tf 20 100 Td (aSb) Tj 40 0 Td (a) Tj ET";
+    let rest = run("a", (60.0, 100.0), (0.0, 0.0));
+    let beside = redacted_in(font, content, [36.0, 95.0, 40.0, 105.0]);
+    assert_shown(
+        &beside,
+        &[
+            run("a", (20.0, 100.0), (0.0, 0.0)),
+            run("Sb", (25.0, 100.0), (0.0, 0.0)),
+            rest.clone(),
+        ],
+    );
+    let right_part = redacted_in(font, content, [33.0, 95.0, 34.0, 105.0]);
+    assert_shown(&right_part, &[run("a", (20.0, 100.0), (0.0, 0.0)), rest]);
+}
+
+#[test]
+fn a_glyph_outside_widths_does_not_follow_the_erased_one_before_it() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Test /Encoding /WinAnsiEncoding \
+                /FirstChar 97 /LastChar 98 /Widths [500 0] >>";
+    let content = "BT /F1 10 Tf 20 100 Td (a) Tj 200 80 Td (S) Tj ET";
+    let area = [19.0, 95.0, 26.0, 110.0];
+    let output = redacted_in(font, content, area);
+    assert_shown(&output, &[run("S", (220.0, 180.0), (0.0, 0.0))]);
+    let written_as_0 = redacted_in(font, &content.replace("(S)", "(b)"), area);
+    assert_shown(&written_as_0, &[]);
+}
+
+#[test]
+fn a_glyph_the_afm_does_not_name_goes_with_an_area_over_its_right_part() {
+    // The substitute's `infinity` is 713 units wide.
+    let output = redacted_in(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+         /Encoding << /Differences [65 /infinity] >> >>",
+        "BT /F1 100 Tf 20 100 Td (A) Tj ET",
+        [60.0, 110.0, 85.0, 140.0],
+    );
+    assert_shown(&output, &[]);
+}
+
+#[test]
+fn text_in_a_font_with_neither_widths_nor_a_program_goes_where_its_substitute_draws_it() {
+    let output = redacted_in(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>",
+        "BT /F1 10 Tf 20 100 Td (SECRET) Tj 60 0 Td (end) Tj ET",
+        [19.0, 95.0, 60.0, 110.0],
+    );
+    let left: String = shown(&output).into_iter().map(|(c, ..)| c).collect();
+    assert_eq!(left, "end");
+}
+
+#[test]
+fn a_glyph_of_a_font_with_neither_widths_nor_a_program_goes_with_an_area_within_one_em_of_it() {
+    // PDFium paints them at 20 to 86.75 and 29 to 108.5; the substitute has no
+    // `uni0410`, and gives `m` 83.3 of its own font.
+    for (font, encoding, area) in [
+        (
+            "Arial",
+            "<< /Differences [65 /uni0410] >>",
+            [60.0, 60.0, 95.0, 140.0],
+        ),
+        (
+            "Verdana",
+            "<< /Differences [65 /m] >>",
+            [104.5, 60.0, 112.5, 140.0],
+        ),
+    ] {
+        let font =
+            format!("<< /Type /Font /Subtype /TrueType /BaseFont /{font} /Encoding {encoding} >>");
+        let content = "BT /F1 100 Tf 20 100 Td (A) Tj ET";
+        assert_shown(&redacted_in(&font, content, area), &[]);
+        let past = redacted_in(&font, content, [121.0, 60.0, 130.0, 140.0]);
+        assert_eq!(shown(&past).len(), 1, "{font}");
+    }
+}
+
 #[test]
 fn quote_operators_without_glyphs_still_move_the_line_and_set_the_spacing() {
     let output = redacted(
