@@ -141,8 +141,8 @@ impl Matrix {
     }
 }
 
-/// The deepest nesting of Form XObjects and Type3 glyphs drawn; the next level
-/// is skipped.
+/// How deep Form XObjects, Type3 glyphs, pattern tiles and soft mask forms nest
+/// inside one another: a stream inside more than this many others is skipped.
 pub(crate) const MAX_NESTING_DEPTH: u32 = 10;
 
 /// The font `Tf` selected: its dictionary's reference, or for a direct

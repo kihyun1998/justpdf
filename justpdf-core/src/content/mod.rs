@@ -5,10 +5,15 @@ pub use operator::{ContentOp, Operand};
 pub(crate) use operator::{content_op, write_content};
 
 use crate::error::Result;
+use crate::object::IndirectRef;
 use crate::tokenizer::reader::{is_pdf_delimiter, is_pdf_regular, is_pdf_whitespace};
+use crate::tree_walk::nested_in;
 
 /// Parse a content stream into a sequence of operations.
 /// Each operation is a list of operands followed by an operator.
+///
+/// Arrays and dictionaries nested more than 64 deep in an operand are
+/// `JustPdfError::LimitExceeded`, which names object 0.
 pub fn parse_content_stream(data: &[u8]) -> Result<Vec<ContentOp>> {
     let mut ops = Vec::new();
     let mut parser = ContentParser::new(data);
@@ -110,7 +115,7 @@ impl<'a> ArenaContentParser<'a> {
                 }
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        operands.push(Operand::Dict(self.read_inline_dict()?));
+                        operands.push(Operand::Dict(self.read_inline_dict(0)?));
                     } else {
                         operands.push(Operand::String(self.read_hex_string()?));
                     }
@@ -119,7 +124,7 @@ impl<'a> ArenaContentParser<'a> {
                     operands.push(Operand::Name(self.read_name()));
                 }
                 b'[' => {
-                    operands.push(self.read_array()?);
+                    operands.push(self.read_array(0)?);
                 }
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
@@ -317,7 +322,8 @@ impl<'a> ArenaContentParser<'a> {
         self.data[start..self.pos].to_vec()
     }
 
-    fn read_array(&mut self) -> Result<Operand> {
+    fn read_array(&mut self, depth: usize) -> Result<Operand> {
+        let depth = nested_in(&IndirectRef::NONE, depth)?;
         self.pos += 1;
         let mut items = bumpalo::collections::Vec::new_in(self.arena);
 
@@ -337,13 +343,13 @@ impl<'a> ArenaContentParser<'a> {
                 b'(' => items.push(Operand::String(self.read_literal_string()?)),
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        items.push(Operand::Dict(self.read_inline_dict()?));
+                        items.push(Operand::Dict(self.read_inline_dict(depth)?));
                     } else {
                         items.push(Operand::String(self.read_hex_string()?));
                     }
                 }
                 b'/' => items.push(Operand::Name(self.read_name())),
-                b'[' => items.push(self.read_array()?),
+                b'[' => items.push(self.read_array(depth)?),
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
                     match word.as_slice() {
@@ -362,7 +368,8 @@ impl<'a> ArenaContentParser<'a> {
         Ok(Operand::Array(items.into_iter().collect()))
     }
 
-    fn read_inline_dict(&mut self) -> Result<Vec<(Vec<u8>, Operand)>> {
+    fn read_inline_dict(&mut self, depth: usize) -> Result<Vec<(Vec<u8>, Operand)>> {
+        let depth = nested_in(&IndirectRef::NONE, depth)?;
         self.pos += 2;
         let mut entries = bumpalo::collections::Vec::new_in(self.arena);
 
@@ -395,13 +402,13 @@ impl<'a> ArenaContentParser<'a> {
                 b'(' => Operand::String(self.read_literal_string()?),
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        Operand::Dict(self.read_inline_dict()?)
+                        Operand::Dict(self.read_inline_dict(depth)?)
                     } else {
                         Operand::String(self.read_hex_string()?)
                     }
                 }
                 b'/' => Operand::Name(self.read_name()),
-                b'[' => self.read_array()?,
+                b'[' => self.read_array(depth)?,
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
                     match word.as_slice() {
@@ -465,12 +472,12 @@ impl<'a> ArenaContentParser<'a> {
                 b'(' => Operand::String(self.read_literal_string()?),
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        Operand::Dict(self.read_inline_dict()?)
+                        Operand::Dict(self.read_inline_dict(0)?)
                     } else {
                         Operand::String(self.read_hex_string()?)
                     }
                 }
-                b'[' => self.read_array()?,
+                b'[' => self.read_array(0)?,
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
                     match word.as_slice() {
@@ -575,7 +582,7 @@ impl<'a> ContentParser<'a> {
                 // Hex string or dict
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        operands.push(Operand::Dict(self.read_inline_dict()?));
+                        operands.push(Operand::Dict(self.read_inline_dict(0)?));
                     } else {
                         operands.push(Operand::String(self.read_hex_string()?));
                     }
@@ -586,7 +593,7 @@ impl<'a> ContentParser<'a> {
                 }
                 // Array
                 b'[' => {
-                    operands.push(self.read_array()?);
+                    operands.push(self.read_array(0)?);
                 }
                 // true/false/null or operator keyword
                 _ if is_pdf_regular(b) => {
@@ -785,7 +792,8 @@ impl<'a> ContentParser<'a> {
         self.data[start..self.pos].to_vec()
     }
 
-    fn read_array(&mut self) -> Result<Operand> {
+    fn read_array(&mut self, depth: usize) -> Result<Operand> {
+        let depth = nested_in(&IndirectRef::NONE, depth)?;
         self.pos += 1; // skip '['
         let mut items = Vec::new();
 
@@ -805,13 +813,13 @@ impl<'a> ContentParser<'a> {
                 b'(' => items.push(Operand::String(self.read_literal_string()?)),
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        items.push(Operand::Dict(self.read_inline_dict()?));
+                        items.push(Operand::Dict(self.read_inline_dict(depth)?));
                     } else {
                         items.push(Operand::String(self.read_hex_string()?));
                     }
                 }
                 b'/' => items.push(Operand::Name(self.read_name())),
-                b'[' => items.push(self.read_array()?),
+                b'[' => items.push(self.read_array(depth)?),
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
                     match word.as_slice() {
@@ -830,7 +838,8 @@ impl<'a> ContentParser<'a> {
         Ok(Operand::Array(items))
     }
 
-    fn read_inline_dict(&mut self) -> Result<Vec<(Vec<u8>, Operand)>> {
+    fn read_inline_dict(&mut self, depth: usize) -> Result<Vec<(Vec<u8>, Operand)>> {
+        let depth = nested_in(&IndirectRef::NONE, depth)?;
         self.pos += 2; // skip '<<'
         let mut entries = Vec::new();
 
@@ -865,13 +874,13 @@ impl<'a> ContentParser<'a> {
                 b'(' => Operand::String(self.read_literal_string()?),
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        Operand::Dict(self.read_inline_dict()?)
+                        Operand::Dict(self.read_inline_dict(depth)?)
                     } else {
                         Operand::String(self.read_hex_string()?)
                     }
                 }
                 b'/' => Operand::Name(self.read_name()),
-                b'[' => self.read_array()?,
+                b'[' => self.read_array(depth)?,
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
                     match word.as_slice() {
@@ -941,12 +950,12 @@ impl<'a> ContentParser<'a> {
                 b'(' => Operand::String(self.read_literal_string()?),
                 b'<' => {
                     if self.pos + 1 < self.data.len() && self.data[self.pos + 1] == b'<' {
-                        Operand::Dict(self.read_inline_dict()?)
+                        Operand::Dict(self.read_inline_dict(0)?)
                     } else {
                         Operand::String(self.read_hex_string()?)
                     }
                 }
-                b'[' => self.read_array()?,
+                b'[' => self.read_array(0)?,
                 _ if is_pdf_regular(b) => {
                     let word = self.read_word();
                     match word.as_slice() {
@@ -1340,5 +1349,42 @@ mod tests {
             read_back[0].operands,
             vec![Operand::Real(0.0), Operand::Real(max), Operand::Real(-max)]
         );
+    }
+
+    type Parse = fn(&[u8]) -> Result<Vec<ContentOp>>;
+
+    fn assert_operands_nest_64_levels(parse: Parse) {
+        let arrays = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let dicts = |n: usize| format!("{}null{}", "<</A ".repeat(n), ">>".repeat(n));
+        let both = |n: usize| {
+            let odd = arrays(n % 2);
+            format!("{}{odd} {}", "[<</A ".repeat(n / 2), ">>]".repeat(n / 2))
+        };
+        let operand = |nested: String| format!("{nested} Op");
+        let inline_image = |nested: String| format!("BI /DP {nested} ID x EI");
+        for wrap in [&operand as &dyn Fn(String) -> String, &inline_image] {
+            for nested in [&arrays as &dyn Fn(usize) -> String, &dicts, &both] {
+                assert_eq!(parse(wrap(nested(64)).as_bytes()).unwrap().len(), 1);
+                let deeper = wrap(nested(65));
+                assert!(
+                    matches!(
+                        parse(deeper.as_bytes()),
+                        Err(crate::error::JustPdfError::LimitExceeded { .. })
+                    ),
+                    "{deeper}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn operands_nest_64_levels() {
+        assert_operands_nest_64_levels(parse_content_stream);
+    }
+
+    #[cfg(feature = "arena")]
+    #[test]
+    fn operands_nest_64_levels_arena() {
+        assert_operands_nest_64_levels(parse_content_stream_arena);
     }
 }

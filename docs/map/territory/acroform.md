@@ -9,7 +9,7 @@ Walks the `/AcroForm /Fields` tree (`parse_acroform`, `walk_field_tree`) and bui
 ## Design model
 From reading the source, and from the maintainer decisions cited.
 - **Entry**: `/AcroForm` direct or indirect. `/Fields` is read only as a direct array, and only its reference entries are walked (inferred: an indirect `/Fields` array gives an AcroForm with no fields). A field without a known `/FT` (own or inherited) is skipped.
-- **Cycles and budget**: a field that lists its own ancestor as a kid is `CircularReference`; going over the visit budget through shared fields is `LimitExceeded` — [Tree traversal cycles](../invariant/tree-traversal-cycles.md). Each widget kid is charged to the budget as a field was (`budget.enter` on the widget). Depth is not bounded (below).
+- **Cycles and budget**: a field that lists its own ancestor as a kid is `CircularReference`; going over the visit budget through shared fields is `LimitExceeded` — [Tree traversal cycles](../invariant/tree-traversal-cycles.md). Each widget kid is charged to the budget as a field was (`budget.enter` on the widget). A field nested past the shared limit there is `LimitExceeded` too; the top field is the first level, and a widget is none (`is_widget`).
 - **One `FormField` per terminal field** (#204): a kid with neither `/T` nor `/Kids` is a widget of its parent, collected in `FormField::widgets`; the parent is the field, holding `/V`, and its `rect` is its own or its first widget's. A field and widget in one dictionary (no `/Kids`) has itself as its only widget. Kids that are fields are walked in turn; a field with both kinds of kid is a field of its own as well.
   - Maintainer decision (2026-10-22, #204): fix the model rather than have fill follow `/Parent`, so the field tree is walked in one place.
   - Until #204 each widget kid became a separate field with the parent's name and no `/V`, so a radio group read as two fields valued `None` and `set_field_value` wrote `/V` on the first widget (measured, `tests/form_fill.rs` against master, #204).
@@ -25,7 +25,7 @@ From reading the source, and from the maintainer decisions cited.
 - **`FormField::quadding`** is the field's `/Q` when it is 0, 1 or 2, else its nearest ancestor's, else the AcroForm's, else 0 (#325).
 - **`FormField::default_appearance`** is the field's `/DA` string, else its nearest ancestor's, else the AcroForm's. A widget's own `/DA` is not read here; [Form fill](form-fill.md) reads it per widget (#347).
 - `page_obj_num` is always `None` (`walk_field_tree`).
-- **Bounds on input**: the number of fields and widgets is bounded by the visit budget; the depth is not, and `full_name` is copied per field with the whole path, outside the budget (below).
+- **Bounds on input**: the number of fields and widgets is bounded by the visit budget; the depth by the shared limit, and `full_name` is copied per field with the whole path, outside the budget (below).
 
 ## Code
 - `justpdf-core/src/form/types.rs` — `FieldType`, `FieldFlags`, `ChoiceOption`, `FormField`, `FormField::value_as_string`, `FormField::selected_values`, `FormField::is_checked`, `AcroForm`
@@ -47,7 +47,6 @@ From reading the source, and from the maintainer decisions cited.
 - [Facade](facade.md) — `Document::form_fields` returns `AcroForm` and `FormField`, so a field change is a public API change.
 
 ## Known holes / open
-- There is no depth limit: an extreme depth without a cycle can overflow the stack (inferred). Tracked: #122
 - `walk_field_tree` builds each field's `full_name` by `format!`-ing the parent's name onto the partial name, so every field holds its own copy of the whole path and the copied text grows with depth, outside the visit budget (inferred, code read at `cf6fbcf` and again at 88b2a08). Tracked: #351, #135
 - `/Opt` is not inherited from a parent field. Tracked: #361
 - An indirect `/Fields` array reads as no fields (inferred, not run).

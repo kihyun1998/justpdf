@@ -782,7 +782,8 @@ impl PdfDocument {
         let mut tokenizer = Tokenizer::new_at(self.data.as_bytes(), offset);
         match object::parse_indirect_header(&mut tokenizer) {
             Ok((found, gen_num)) if found == i64::from(obj_num) => {
-                let obj = object::parse_indirect_body(&mut tokenizer, offset)?;
+                let iref = IndirectRef { obj_num, gen_num };
+                let obj = object::parse_indirect_body(&mut tokenizer, offset, &iref)?;
                 Ok(Some((obj, gen_num)))
             }
             _ => Ok(None),
@@ -847,7 +848,7 @@ impl PdfDocument {
             })?;
 
         let mut tokenizer = Tokenizer::new_at(&obj_stm.decoded, position);
-        let obj = object::parse_object(&mut tokenizer)?;
+        let obj = object::parse_object_of(&mut tokenizer, iref)?;
         Ok(Some(Loaded::Packed(obj)))
     }
 
@@ -1475,6 +1476,104 @@ mod tests {
             resolved_type(&doc, 1),
             Err(JustPdfError::ObjectNotFound { .. })
         ));
+    }
+
+    #[test]
+    fn an_object_nests_64_levels() {
+        let arrays = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let dicts = |n: usize| format!("{}null{}", "<</A ".repeat(n), ">>".repeat(n));
+        let both = |n: usize| {
+            let pairs = format!("{}{}", "[<</A ".repeat(n / 2), arrays(n % 2));
+            format!(
+                "{pairs}{}{}",
+                if n.is_multiple_of(2) { "null" } else { "" },
+                ">>]".repeat(n / 2)
+            )
+        };
+        let shapes: [&dyn Fn(usize) -> String; 3] = [&arrays, &dicts, &both];
+        for nested in shapes {
+            let open = |n: usize| {
+                let packed = stream_body(
+                    "/Type /ObjStm /N 1 /First 4",
+                    format!("1 0 {}", nested(n)).as_bytes(),
+                );
+                PdfDocument::from_bytes(build_packed_pdf(
+                    &[(3, nested(n).as_bytes()), (4, &packed)],
+                    &[(1, 4, 0)],
+                ))
+                .unwrap()
+            };
+            for obj_num in [3, 1] {
+                assert!(resolve_plain(&open(64), obj_num).is_ok(), "{}", nested(64));
+                match resolve_plain(&open(65), obj_num) {
+                    Err(JustPdfError::LimitExceeded { obj_num: named, .. }) => {
+                        assert_eq!(named, obj_num);
+                    }
+                    other => panic!("object {obj_num} as {}: {other:?}", nested(65)),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_s_dictionary_is_a_level() {
+        let nested = |n: usize| {
+            stream_body(
+                &format!("/A {}{}", "[".repeat(n - 1), "]".repeat(n - 1)),
+                b"data",
+            )
+        };
+        let open =
+            |n: usize| PdfDocument::from_bytes(build_packed_pdf(&[(3, &nested(n))], &[])).unwrap();
+        assert!(resolve_plain(&open(64), 3).is_ok());
+        assert!(matches!(
+            resolve_plain(&open(65), 3),
+            Err(JustPdfError::LimitExceeded { obj_num: 3, .. })
+        ));
+    }
+
+    #[test]
+    fn a_packed_object_of_200_000_nested_arrays_is_an_error() {
+        let data = crate::writer::encode_flate(&[b"1 0 ".to_vec(), vec![b'['; 200_000]].concat());
+        let container = stream_body(
+            "/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode",
+            &data.unwrap(),
+        );
+        let doc =
+            PdfDocument::from_bytes(build_packed_pdf(&[(4, &container)], &[(1, 4, 0)])).unwrap();
+        assert!(matches!(
+            resolve_plain(&doc, 1),
+            Err(JustPdfError::LimitExceeded { obj_num: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn an_object_nested_to_the_limit_is_saved_reopened_and_journalled() {
+        let dict = format!("{}null{}", "[<</A ".repeat(32), ">>]".repeat(32));
+        let stream = stream_body(&format!("/A {}{}", "[".repeat(63), "]".repeat(63)), b"data");
+        let source = build_packed_pdf(&[(3, dict.as_bytes()), (4, &stream)], &[]);
+        let source = PdfDocument::from_bytes(source).unwrap();
+        let opened = PdfDocument::from_bytes(build_minimal_pdf()).unwrap();
+        for obj_num in [3, 4] {
+            let object = resolve_plain(&source, obj_num).unwrap();
+            let mut modifier = crate::writer::DocumentModifier::from_document(&opened).unwrap();
+            let added = modifier.add_object(object.clone());
+            let saved = PdfDocument::from_bytes(modifier.build().unwrap()).unwrap();
+            assert_eq!(saved.resolve(&added).unwrap(), object);
+
+            let mut journal = crate::journal::Journal::new();
+            journal.record(crate::journal::Operation::ModifyObject {
+                obj_num,
+                old_value: object.clone(),
+            });
+            let read = crate::journal::Journal::from_bytes(&journal.to_bytes())
+                .unwrap()
+                .undo();
+            assert!(matches!(
+                read,
+                Some(crate::journal::Operation::ModifyObject { old_value, .. }) if old_value == object
+            ));
+        }
     }
 
     fn counted(

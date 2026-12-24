@@ -1,12 +1,14 @@
-//! Tree walkers against cyclic and shared-node trees (#52).
+//! Tree walkers against cyclic, shared-node (#52) and deeply nested trees (#122).
 
+use justpdf_core::color::ColorSpace;
 use justpdf_core::embedded_file::read_embedded_files;
 use justpdf_core::form::parse_acroform;
 use justpdf_core::outline::{read_named_destinations, read_outlines};
 use justpdf_core::page::{collect_pages, find_page, get_page, page_count};
 use justpdf_core::page_label::read_page_labels;
 use justpdf_core::sign::detect_signatures;
-use justpdf_core::{JustPdfError, PdfDocument};
+use justpdf_core::writer::merge_documents;
+use justpdf_core::{IndirectRef, JustPdfError, PdfDocument, PdfObject};
 
 /// Builds a PDF whose object `n` (1-based) is `objects[n - 1]`, with a
 /// correct xref table and `/Root 1 0 R`.
@@ -306,11 +308,10 @@ fn read_named_destinations_skips_cyclic_kid_on_every_path() {
 
 // ---- shared nodes: a walk past its visit budget (#120) -------------------
 
-/// `k` intermediate nodes, each listing the next one twice, so a walk that
-/// reads every listing visits the bottom node 2^k times. `node(i, next)` is
-/// intermediate node `i`, whose object number is `first + i`; `bottom` is the
-/// node under the last one.
-fn doubling(
+/// `k` intermediate nodes, one under the other. `node(i, next)` is intermediate
+/// node `i`, whose object number is `first + i`; `bottom` is the node under the
+/// last one.
+fn chain(
     prefix: &[&str],
     k: usize,
     node: impl Fn(usize, usize) -> String,
@@ -330,12 +331,14 @@ fn assert_limit<T>(result: justpdf_core::Result<T>) {
     }
 }
 
+/// Every node lists the next one twice, so a walk that reads every listing
+/// visits the bottom node 2^16 times.
 fn doubling_page_tree(count: &str) -> PdfDocument {
     doubling_page_tree_with(|_| format!("/Count {count}"))
 }
 
 fn doubling_page_tree_with(count_at_level: impl Fn(usize) -> String) -> PdfDocument {
-    doubling(
+    chain(
         &["<< /Type /Catalog /Pages 2 0 R >>"],
         16,
         |level, next| {
@@ -527,7 +530,7 @@ fn find_page_answers_as_get_page_where_collect_pages_gives_no_page() {
 }
 
 fn doubling_field_tree(ft: &str) -> PdfDocument {
-    doubling(
+    chain(
         &[
             "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>",
             "<< /Type /Pages /Kids [] /Count 0 >>",
@@ -582,7 +585,7 @@ fn assert_truncated(len: usize) {
 
 #[test]
 fn read_page_labels_stops_at_visit_limit() {
-    let doc = doubling(
+    let doc = chain(
         &[
             "<< /Type /Catalog /Pages 2 0 R /PageLabels 3 0 R >>",
             "<< /Type /Pages /Kids [] /Count 0 >>",
@@ -596,7 +599,7 @@ fn read_page_labels_stops_at_visit_limit() {
 
 #[test]
 fn read_embedded_files_stops_at_visit_limit() {
-    let doc = doubling(
+    let doc = chain(
         &[
             "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>",
             "<< /Type /Pages /Kids [] /Count 0 >>",
@@ -610,7 +613,7 @@ fn read_embedded_files_stops_at_visit_limit() {
 
 #[test]
 fn read_named_destinations_stops_at_visit_limit() {
-    let doc = doubling(
+    let doc = chain(
         &[
             "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> >>",
             "<< /Type /Pages /Kids [] /Count 0 >>",
@@ -695,4 +698,288 @@ fn collect_pages_reads_the_wide_shared_leaf_fixture() {
     );
     assert_eq!(collect_pages(&doc).unwrap().len(), 900);
     assert_eq!(page_count(&doc).unwrap(), 900);
+}
+
+struct Tree {
+    prefix: &'static [&'static str],
+    inner: fn(usize) -> String,
+    deepest: &'static str,
+    read: fn(&PdfDocument) -> justpdf_core::Result<usize>,
+}
+
+impl Tree {
+    fn nested(&self, depth: usize, value: &str) -> PdfDocument {
+        chain(
+            self.prefix,
+            depth - 1,
+            |_, next| format!("<< {} >>", (self.inner)(next)),
+            &format!("<< {} /Value {value} >>", self.deepest),
+        )
+    }
+
+    fn assert_reads_64_levels(&self) {
+        assert_eq!((self.read)(&self.nested(64, "null")).unwrap(), 1);
+        match (self.read)(&self.nested(65, "null")) {
+            Err(JustPdfError::LimitExceeded { obj_num, .. }) => {
+                assert_eq!(obj_num as usize, self.prefix.len() + 65);
+            }
+            other => panic!("expected LimitExceeded, got {other:?}"),
+        }
+    }
+}
+
+fn page_tree(read: fn(&PdfDocument) -> justpdf_core::Result<usize>) -> Tree {
+    Tree {
+        prefix: &["<< /Type /Catalog /Pages 2 0 R >>"],
+        inner: |next| format!("/Type /Pages /Kids [{next} 0 R]"),
+        deepest: "/Type /Page /MediaBox [0 0 100 100]",
+        read,
+    }
+}
+
+const COLLECT_PAGES: fn(&PdfDocument) -> justpdf_core::Result<usize> =
+    |doc| Ok(collect_pages(doc)?.len());
+const GET_PAGE: fn(&PdfDocument) -> justpdf_core::Result<usize> =
+    |doc| Ok(get_page(doc, 0)?.index + 1);
+
+fn field_tree(read: fn(&PdfDocument) -> justpdf_core::Result<usize>) -> Tree {
+    Tree {
+        prefix: &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+        ],
+        inner: |next| format!("/T (a) /Kids [{next} 0 R]"),
+        deepest: "/T (b) /FT /Sig /V << /Filter /X >>",
+        read,
+    }
+}
+
+const PARSE_ACROFORM: fn(&PdfDocument) -> justpdf_core::Result<usize> =
+    |doc| Ok(parse_acroform(doc)?.unwrap().fields.len());
+const DETECT_SIGNATURES: fn(&PdfDocument) -> justpdf_core::Result<usize> =
+    |doc| Ok(detect_signatures(doc)?.len());
+
+const OUTLINES: Tree = Tree {
+    prefix: &[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        "<< /Type /Outlines /First 4 0 R >>",
+    ],
+    inner: |next| format!("/Title (a) /First {next} 0 R"),
+    deepest: "/Title (deepest)",
+    read: |doc| {
+        let mut items = read_outlines(doc)?;
+        while items[0].title == "a" {
+            items = items.remove(0).children;
+        }
+        Ok(items.len())
+    },
+};
+
+const PAGE_LABELS: Tree = Tree {
+    prefix: &[
+        "<< /Type /Catalog /Pages 2 0 R /PageLabels 3 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    ],
+    inner: |next| format!("/Kids [{next} 0 R]"),
+    deepest: "/Nums [0 << /S /D >>]",
+    read: |doc| Ok(read_page_labels(doc)?.len()),
+};
+
+const EMBEDDED_FILES: Tree = Tree {
+    prefix: &[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    ],
+    inner: |next| format!("/Kids [{next} 0 R]"),
+    deepest: "/Names [(a.txt) << /Type /Filespec /F (a.txt) >>]",
+    read: |doc| Ok(read_embedded_files(doc)?.len()),
+};
+
+const NAMED_DESTINATIONS: Tree = Tree {
+    prefix: &[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    ],
+    inner: |next| format!("/Kids [{next} 0 R]"),
+    deepest: "/Names [(a) [2 0 R /Fit]]",
+    read: |doc| Ok(read_named_destinations(doc)?.len()),
+};
+
+#[test]
+fn collect_pages_reads_64_levels() {
+    page_tree(COLLECT_PAGES).assert_reads_64_levels();
+}
+
+#[test]
+fn get_page_reads_64_levels() {
+    page_tree(GET_PAGE).assert_reads_64_levels();
+}
+
+#[test]
+fn page_count_reads_64_levels_without_a_root_count() {
+    page_tree(page_count).assert_reads_64_levels();
+}
+
+#[test]
+fn parse_acroform_reads_64_levels() {
+    field_tree(PARSE_ACROFORM).assert_reads_64_levels();
+}
+
+#[test]
+fn detect_signatures_reads_64_levels() {
+    field_tree(DETECT_SIGNATURES).assert_reads_64_levels();
+}
+
+#[test]
+fn read_outlines_reads_64_levels() {
+    OUTLINES.assert_reads_64_levels();
+}
+
+#[test]
+fn read_page_labels_reads_64_levels() {
+    PAGE_LABELS.assert_reads_64_levels();
+}
+
+#[test]
+fn read_embedded_files_reads_64_levels() {
+    EMBEDDED_FILES.assert_reads_64_levels();
+}
+
+#[test]
+fn read_named_destinations_reads_64_levels() {
+    NAMED_DESTINATIONS.assert_reads_64_levels();
+}
+
+#[test]
+fn a_widget_of_a_field_is_not_a_level() {
+    let form = |fields: usize| {
+        chain(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>",
+                "<< /Type /Pages /Kids [] /Count 0 >>",
+            ],
+            fields,
+            |_, next| format!("<< /T (a) /FT /Sig /Kids [{next} 0 R] >>"),
+            "<< /Subtype /Widget /FT /Sig /V << /Filter /X >> >>",
+        )
+    };
+    for read in [PARSE_ACROFORM, DETECT_SIGNATURES] {
+        assert_eq!(read(&form(64)).unwrap(), 1);
+        assert_limit(read(&form(65)));
+    }
+}
+
+#[test]
+fn a_direct_root_counts_as_a_level() {
+    let label_tree = |depth: usize| {
+        chain(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Kids [3 0 R] >> >>",
+                "<< /Type /Pages /Kids [] /Count 0 >>",
+            ],
+            depth - 2,
+            |_, next| format!("<< /Kids [{next} 0 R] >>"),
+            "<< /Nums [0 << /S /D >>] >>",
+        )
+    };
+    assert_eq!(read_page_labels(&label_tree(64)).unwrap().len(), 1);
+    assert_limit(read_page_labels(&label_tree(65)));
+}
+
+#[test]
+fn direct_number_tree_kids_count_as_levels() {
+    let label_tree = |objects: usize| {
+        chain(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /PageLabels 3 0 R >>",
+                "<< /Type /Pages /Kids [] /Count 0 >>",
+            ],
+            objects,
+            |_, next| {
+                format!(
+                    "{}<< /Kids [{next} 0 R] >>{}",
+                    "<< /Kids [".repeat(10),
+                    "] >>".repeat(10)
+                )
+            },
+            "<< /Nums [0 << /S /D >>] >>",
+        )
+    };
+    assert_eq!(read_page_labels(&label_tree(5)).unwrap().len(), 1);
+    assert_limit(read_page_labels(&label_tree(6)));
+}
+
+#[test]
+fn direct_number_tree_kids_side_by_side_do_not_nest() {
+    let kids: String = (0..70)
+        .map(|i| format!("<< /Nums [{i} << /S /D >>] >> "))
+        .collect();
+    let doc = chain(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /PageLabels 3 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+        ],
+        0,
+        |_, _| String::new(),
+        &format!("<< /Kids [{kids}] >>"),
+    );
+    assert_eq!(read_page_labels(&doc).unwrap().len(), 70);
+}
+
+fn nested_value(levels: usize) -> String {
+    format!(
+        "{}{}{}",
+        "<< /A ".repeat(levels - 1),
+        "[]",
+        " >>".repeat(levels - 1)
+    )
+}
+
+#[test]
+fn a_tree_and_its_deepest_object_at_the_limit_fit_a_1_mib_stack() {
+    let merged: fn(&PdfDocument) -> justpdf_core::Result<usize> = |doc| {
+        let merged = PdfDocument::from_bytes(merge_documents(&[doc])?)?;
+        Ok(collect_pages(&merged)?.len())
+    };
+    let colour_space: fn(&PdfDocument) -> justpdf_core::Result<usize> = |doc| {
+        let outermost = PdfObject::Reference(IndirectRef {
+            obj_num: 1,
+            gen_num: 0,
+        });
+        Ok(ColorSpace::resolve(&outermost, doc).num_components())
+    };
+    let colour_spaces = chain(
+        &[],
+        63,
+        |_, next| format!("[/Indexed {next} 0 R 0 <00>]"),
+        &format!("[/DeviceRGB {}]", nested_value(63)),
+    );
+    let mut cases: Vec<_> = [
+        ("collect_pages", page_tree(COLLECT_PAGES)),
+        ("get_page", page_tree(GET_PAGE)),
+        ("page_count", page_tree(page_count)),
+        ("merge_documents", page_tree(merged)),
+        ("parse_acroform", field_tree(PARSE_ACROFORM)),
+        ("detect_signatures", field_tree(DETECT_SIGNATURES)),
+        ("read_outlines", OUTLINES),
+        ("read_page_labels", PAGE_LABELS),
+        ("read_embedded_files", EMBEDDED_FILES),
+        ("read_named_destinations", NAMED_DESTINATIONS),
+    ]
+    .map(|(name, tree)| (name, tree.nested(64, &nested_value(63)), tree.read))
+    .into();
+    cases.push(("ColorSpace::resolve", colour_spaces, colour_space));
+
+    // The main thread of a Windows program has a 1 MiB stack.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            for (name, doc, read) in cases {
+                assert_eq!(read(&doc).unwrap(), 1, "{name}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

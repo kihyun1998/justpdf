@@ -1,9 +1,9 @@
 //! Content-stream recursion in the renderer: pattern tiles, soft mask
-//! forms and Form XObjects (#119).
+//! forms and Form XObjects (#119), and how deep they nest (#122).
 
 mod common;
 
-use common::{Obj, RED, Stream, WHITE, page, rgb};
+use common::{Obj, Plain, RED, Stream, WHITE, page, pixels, rgb};
 use justpdf_core::PdfDocument;
 use justpdf_render::render_page_to_svg;
 
@@ -198,4 +198,174 @@ fn svg_form_drawing_itself_stops_at_the_first_repeat() {
     let svg = render_page_to_svg(&self_drawing_form(), 0).unwrap();
     let (_, drawn) = svg.split_once("</defs>").unwrap();
     assert_eq!(drawn.matches("<path").count(), 1, "{svg}");
+}
+
+fn chain(
+    page_resources: &str,
+    page_content: &str,
+    count: usize,
+    stream: impl Fn(usize, usize) -> (String, String),
+    after: &[String],
+) -> PdfDocument {
+    let streams: Vec<(String, String)> = (0..count).map(|i| stream(i, i + 6)).collect();
+    let objects = streams
+        .iter()
+        .map(|(dict, content)| Stream(dict, content))
+        .chain(after.iter().map(|body| Plain(body)))
+        .collect();
+    page(page_resources, page_content, objects)
+}
+
+fn red_columns(doc: &PdfDocument) -> usize {
+    let row = &pixels(doc, 0)[50 * 100 * 4..51 * 100 * 4];
+    (0..20)
+        .take_while(|i| row[(i * 5 + 2) * 4..][..3] == RED)
+        .count()
+}
+
+fn page_sized_pattern(resources: &str) -> String {
+    format!(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+         /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << {resources} >>"
+    )
+}
+
+fn nested_patterns(count: usize) -> PdfDocument {
+    chain(
+        "<< /Pattern << /P0 5 0 R >> >>",
+        "/Pattern cs /P0 scn 0 0 100 100 re f",
+        count,
+        |i, next| {
+            (
+                page_sized_pattern(&format!("/Pattern << /P0 {next} 0 R >>")),
+                format!(
+                    "/Pattern cs /P0 scn 0 0 100 100 re f 1 0 0 rg {} 0 5 100 re f",
+                    i * 5
+                ),
+            )
+        },
+        &[],
+    )
+}
+
+#[test]
+fn nested_patterns_stop_at_the_depth_forms_do() {
+    for count in [12, 66] {
+        let doc = nested_patterns(count);
+        assert_eq!(red_columns(&doc), 11, "{count} patterns");
+        assert_eq!(rgb(&doc, 57, 50), WHITE, "{count} patterns");
+    }
+}
+
+#[test]
+fn nested_soft_masks_stop_at_the_depth_forms_do() {
+    let gstate = |form: usize| {
+        format!("/ExtGState << /GS0 << /SMask << /S /Luminosity /G {form} 0 R >> >> >>")
+    };
+    let doc = chain(
+        &format!("<< {} >>", gstate(5)),
+        "/GS0 gs 1 0 0 rg 0 0 100 100 re f",
+        20,
+        |i, next| {
+            (
+                format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {} >>",
+                    gstate(next)
+                ),
+                format!("/GS0 gs 1 g {} 0 100 100 re f", i * 5),
+            )
+        },
+        &[],
+    );
+    assert_eq!(rgb(&doc, 47, 50), WHITE);
+    assert_eq!(rgb(&doc, 52, 50), RED);
+}
+
+#[test]
+fn forms_and_patterns_count_together() {
+    let doc = chain(
+        "<< /XObject << /X0 5 0 R >> >>",
+        "/X0 Do",
+        24,
+        |i, next| {
+            let form = |resources: String| {
+                format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {resources} >>"
+                )
+            };
+            let next_form = format!("/XObject << /X0 {next} 0 R >>");
+            let next_pattern = format!("/Pattern << /P0 {next} 0 R >>");
+            let (dict, draw_next) = match i {
+                0..3 => (form(next_form), "/X0 Do"),
+                3 => (form(next_pattern), "/Pattern cs /P0 scn 0 0 100 100 re f"),
+                _ => (
+                    page_sized_pattern(&next_pattern),
+                    "/Pattern cs /P0 scn 0 0 100 100 re f",
+                ),
+            };
+            (dict, format!("{draw_next} 1 0 0 rg {} 0 5 100 re f", i * 5))
+        },
+        &[],
+    );
+    assert_eq!(red_columns(&doc), 11);
+}
+
+#[test]
+fn patterns_side_by_side_are_all_drawn() {
+    let selected: String = (0..20).map(|i| format!("/P{i} {} 0 R ", i + 5)).collect();
+    let content: String = (0..20)
+        .map(|i| format!("/Pattern cs /P{i} scn {} 0 5 100 re f ", i * 5))
+        .collect();
+    let doc = chain(
+        &format!("<< /Pattern << {selected} >> >>"),
+        &content,
+        20,
+        |_, _| {
+            (
+                page_sized_pattern(""),
+                "1 0 0 rg 0 0 100 100 re f".to_string(),
+            )
+        },
+        &[],
+    );
+    assert_eq!(red_columns(&doc), 20);
+}
+
+#[test]
+fn nested_patterns_over_nested_objects_fit_a_1_mib_stack() {
+    let mut colour_spaces: Vec<String> = (17..80)
+        .map(|next| format!("[/Indexed {next} 0 R 0 <FF0000>]"))
+        .collect();
+    colour_spaces.push(format!(
+        "[/DeviceRGB {}{}]",
+        "<< /A ".repeat(62),
+        "[]".to_string() + &" >>".repeat(62)
+    ));
+    let doc = chain(
+        "<< /Pattern << /P0 5 0 R >> >>",
+        "/Pattern cs /P0 scn 0 0 100 100 re f",
+        11,
+        |i, next| {
+            let resources = format!("/Pattern << /P0 {next} 0 R >> /ColorSpace << /C0 16 0 R >>");
+            let content = if i < 10 {
+                "/Pattern cs /P0 scn 0 0 100 100 re f"
+            } else {
+                "/C0 cs 0 sc 0 0 100 100 re f"
+            };
+            (page_sized_pattern(&resources), content.to_string())
+        },
+        &colour_spaces,
+    );
+    let resolved = doc.resolve(&justpdf_core::IndirectRef {
+        obj_num: 79,
+        gen_num: 0,
+    });
+    assert!(resolved.is_ok());
+    // The main thread of a Windows program has a 1 MiB stack.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || assert_ne!(rgb(&doc, 50, 50), WHITE))
+        .unwrap()
+        .join()
+        .unwrap();
 }

@@ -907,13 +907,13 @@ fn graft_page(
     page_info: &PageInfo,
     new_pages_ref: &IndirectRef,
 ) -> Result<IndirectRef> {
-    let mut remap: HashMap<u32, u32> = HashMap::new();
-
     // Resolve the page object
     let page_obj = doc.resolve(&page_info.page_ref)?;
 
     // Deep-copy the page and all referenced objects
-    let new_page_obj = deep_copy_object(writer, doc, &page_obj, &mut remap)?;
+    let mut grafted = Grafted::default();
+    let new_page_obj = grafted.renumbered(writer, &page_obj);
+    grafted.copy_pending(writer, doc)?;
 
     // Update Parent reference to point to our new Pages
     if let PdfObject::Dict(mut page_dict) = new_page_obj {
@@ -927,65 +927,55 @@ fn graft_page(
     }
 }
 
-/// Deep-copy a PdfObject, resolving all references and remapping object numbers.
-fn deep_copy_object(
-    writer: &mut PdfWriter,
-    doc: &PdfDocument,
-    obj: &PdfObject,
-    remap: &mut HashMap<u32, u32>,
-) -> Result<PdfObject> {
-    match obj {
-        PdfObject::Reference(r) => {
-            // Check if already remapped
-            if let Some(&new_num) = remap.get(&r.obj_num) {
-                return Ok(PdfObject::Reference(IndirectRef {
-                    obj_num: new_num,
+#[derive(Default)]
+struct Grafted {
+    numbers: HashMap<u32, u32>,
+    pending: Vec<(IndirectRef, u32)>,
+}
+
+impl Grafted {
+    fn renumbered(&mut self, writer: &mut PdfWriter, obj: &PdfObject) -> PdfObject {
+        match obj {
+            PdfObject::Reference(r) => {
+                let obj_num = *self.numbers.entry(r.obj_num).or_insert_with(|| {
+                    let new_num = writer.alloc_object_num();
+                    self.pending.push((r.clone(), new_num));
+                    new_num
+                });
+                PdfObject::Reference(IndirectRef {
+                    obj_num,
                     gen_num: 0,
-                }));
+                })
             }
-
-            // Allocate new number first (for circular reference prevention)
-            let new_num = writer.alloc_object_num();
-            remap.insert(r.obj_num, new_num);
-
-            // Resolve and deep-copy
-            let resolved = doc.resolve_held(r)?;
-            let copied = deep_copy_object(writer, doc, &resolved, remap)?;
-            writer.set_object(new_num, copied);
-
-            Ok(PdfObject::Reference(IndirectRef {
-                obj_num: new_num,
-                gen_num: 0,
-            }))
-        }
-        PdfObject::Dict(d) => {
-            let mut new_dict = PdfDict::new();
-            for (key, val) in d.iter() {
-                let new_val = deep_copy_object(writer, doc, val, remap)?;
-                new_dict.insert(key.clone(), new_val);
-            }
-            Ok(PdfObject::Dict(new_dict))
-        }
-        PdfObject::Array(arr) => {
-            let mut new_arr = Vec::with_capacity(arr.len());
-            for item in arr {
-                new_arr.push(deep_copy_object(writer, doc, item, remap)?);
-            }
-            Ok(PdfObject::Array(new_arr))
-        }
-        PdfObject::Stream { dict, data } => {
-            let mut new_dict = PdfDict::new();
-            for (key, val) in dict.iter() {
-                let new_val = deep_copy_object(writer, doc, val, remap)?;
-                new_dict.insert(key.clone(), new_val);
-            }
-            Ok(PdfObject::Stream {
-                dict: new_dict,
+            PdfObject::Dict(dict) => PdfObject::Dict(self.renumbered_dict(writer, dict)),
+            PdfObject::Array(items) => PdfObject::Array(
+                items
+                    .iter()
+                    .map(|item| self.renumbered(writer, item))
+                    .collect(),
+            ),
+            PdfObject::Stream { dict, data } => PdfObject::Stream {
+                dict: self.renumbered_dict(writer, dict),
                 data: data.clone(),
-            })
+            },
+            other => other.clone(),
         }
-        // Primitive types: just clone
-        other => Ok(other.clone()),
+    }
+
+    fn renumbered_dict(&mut self, writer: &mut PdfWriter, dict: &PdfDict) -> PdfDict {
+        let mut renumbered = PdfDict::new();
+        for (key, value) in dict.iter() {
+            renumbered.insert(key.clone(), self.renumbered(writer, value));
+        }
+        renumbered
+    }
+
+    fn copy_pending(&mut self, writer: &mut PdfWriter, doc: &PdfDocument) -> Result<()> {
+        while let Some((source, new_num)) = self.pending.pop() {
+            let copy = self.renumbered(writer, &doc.resolve_held(&source)?);
+            writer.objects.push((new_num, copy));
+        }
+        Ok(())
     }
 }
 
@@ -1081,6 +1071,95 @@ mod tests {
         let reparsed = PdfDocument::from_bytes(merged).unwrap();
         let pages = collect_pages(&reparsed).unwrap();
         assert_eq!(pages.len(), 5); // 2 + 3
+    }
+
+    fn page_with_objects(entries: &str, objects: &[String]) -> PdfDocument {
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /MediaBox [0 0 9 9] {entries} >>"),
+        ];
+        bodies.extend_from_slice(objects);
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1);
+        for (i, body) in bodies.iter().enumerate() {
+            xref += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let at = pdf.len();
+        pdf.extend_from_slice(xref.as_bytes());
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n",
+                bodies.len() + 1
+            )
+            .as_bytes(),
+        );
+        PdfDocument::from_bytes(pdf).unwrap()
+    }
+
+    #[test]
+    fn merging_follows_a_long_chain_of_links() {
+        let link = |target: usize| {
+            format!("/Annots [<< /Type /Annot /Subtype /Link /Dest [{target} 0 R /Fit] >>]")
+        };
+        let mut linked: Vec<String> = (0..1_199)
+            .map(|i| format!("<< /Type /Page /Number {i} {} >>", link(5 + i)))
+            .collect();
+        linked.push("<< /Type /Page /Number 1199 >>".to_string());
+        let doc = page_with_objects(&link(4), &linked);
+
+        let merged = PdfDocument::from_bytes(merge_documents(&[&doc]).unwrap()).unwrap();
+        assert_all_objects_resolve(&merged);
+
+        let mut page = merged
+            .resolve(&collect_pages(&merged).unwrap()[0].page_ref)
+            .unwrap();
+        for i in 0..1_200 {
+            let next = page.as_dict().unwrap().get_array(b"Annots").unwrap()[0]
+                .as_dict()
+                .unwrap()
+                .get_array(b"Dest")
+                .unwrap()[0]
+                .as_reference()
+                .unwrap()
+                .clone();
+            page = merged.resolve(&next).unwrap();
+            assert_eq!(page.as_dict().unwrap().get_i64(b"Number"), Some(i));
+        }
+    }
+
+    #[test]
+    fn merging_copies_a_shared_object_once_and_ends_at_a_cycle() {
+        let doc = page_with_objects(
+            "/X [4 0 R 5 0 R 6 0 R]",
+            &[
+                "<< /Number 4 /Other 5 0 R /Shared 6 0 R >>".to_string(),
+                "<< /Number 5 /Other 4 0 R /Shared 6 0 R >>".to_string(),
+                "<< /Length 1 /Number 6 >>\nstream\nx\nendstream".to_string(),
+            ],
+        );
+        let merged = PdfDocument::from_bytes(merge_documents(&[&doc]).unwrap()).unwrap();
+        assert_all_objects_resolve(&merged);
+        assert_eq!(merged.object_refs().count(), 6);
+
+        let read = |object: &PdfObject| merged.resolve(object.as_reference().unwrap()).unwrap();
+        let page = merged
+            .resolve(&collect_pages(&merged).unwrap()[0].page_ref)
+            .unwrap();
+        let named = page.as_dict().unwrap().get_array(b"X").unwrap();
+        let four = read(&named[0]);
+        let five = read(&named[1]);
+        for (dict, number, other) in [(&four, 4, &named[1]), (&five, 5, &named[0])] {
+            let dict = dict.as_dict().unwrap();
+            assert_eq!(dict.get_i64(b"Number"), Some(number));
+            assert_eq!(dict.get(b"Other"), Some(other));
+            assert_eq!(dict.get(b"Shared"), Some(&named[2]));
+        }
+        assert!(matches!(
+            read(&named[2]),
+            PdfObject::Stream { data, .. } if data == b"x"
+        ));
     }
 
     /// Text of the first page of `doc`.

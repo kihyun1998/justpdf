@@ -5,6 +5,7 @@
 //! actually applying the inverse operations; the journal merely tracks state.
 
 use crate::object::{PdfDict, PdfObject};
+use crate::tree_walk::nested;
 
 // ---------------------------------------------------------------------------
 // Operation
@@ -253,10 +254,6 @@ impl<'a> BatchBuilder<'a> {
 // Binary serialization helpers
 // ---------------------------------------------------------------------------
 
-/// The most batches, arrays, dictionaries and streams `from_bytes` reads
-/// nested in one another.
-const MAX_DEPTH: usize = 256;
-
 /// Tag bytes for [`Operation`] variants.
 const TAG_ADD: u8 = 1;
 const TAG_MODIFY: u8 = 2;
@@ -435,16 +432,14 @@ fn deserialize_operation(cursor: &mut Cursor<'_>, depth: usize) -> Option<Operat
             Some(Operation::DeleteObject { obj_num, old_value })
         }
         TAG_BATCH => {
-            if depth >= MAX_DEPTH {
-                return None;
-            }
+            let depth = nested(depth)?;
             let desc_len = cursor.read_u32()? as usize;
             let desc_bytes = cursor.read_bytes(desc_len)?;
             let description = std::str::from_utf8(desc_bytes).ok()?.to_string();
             let count = cursor.read_u32()? as usize;
             let mut ops = Vec::new();
             for _ in 0..count {
-                ops.push(deserialize_operation(cursor, depth + 1)?);
+                ops.push(deserialize_operation(cursor, depth)?);
             }
             Some(Operation::Batch { ops, description })
         }
@@ -455,9 +450,6 @@ fn deserialize_operation(cursor: &mut Cursor<'_>, depth: usize) -> Option<Operat
 /// Reads one object; `depth` containers enclose it.
 fn deserialize_pdf_object(cursor: &mut Cursor<'_>, depth: usize) -> Option<PdfObject> {
     let tag = cursor.read_u8()?;
-    if matches!(tag, OBJ_ARRAY | OBJ_DICT | OBJ_STREAM) && depth >= MAX_DEPTH {
-        return None;
-    }
     match tag {
         OBJ_NULL => Some(PdfObject::Null),
         OBJ_BOOL => {
@@ -483,19 +475,20 @@ fn deserialize_pdf_object(cursor: &mut Cursor<'_>, depth: usize) -> Option<PdfOb
             Some(PdfObject::String(bytes.to_vec()))
         }
         OBJ_ARRAY => {
+            let depth = nested(depth)?;
             let count = cursor.read_u32()? as usize;
             let mut items = Vec::new();
             for _ in 0..count {
-                items.push(deserialize_pdf_object(cursor, depth + 1)?);
+                items.push(deserialize_pdf_object(cursor, depth)?);
             }
             Some(PdfObject::Array(items))
         }
         OBJ_DICT => {
-            let dict = deserialize_pdf_dict(cursor, depth + 1)?;
+            let dict = deserialize_pdf_dict(cursor, nested(depth)?)?;
             Some(PdfObject::Dict(dict))
         }
         OBJ_STREAM => {
-            let dict = deserialize_pdf_dict(cursor, depth + 1)?;
+            let dict = deserialize_pdf_dict(cursor, nested(depth)?)?;
             let data_len = cursor.read_u32()? as usize;
             let data = cursor.read_bytes(data_len)?.to_vec();
             Some(PdfObject::Stream { dict, data })
@@ -931,26 +924,26 @@ mod tests {
         assert!(Journal::from_bytes(&nested_array_journal(100_000)).is_none());
         assert!(Journal::from_bytes(&nested_dict_journal(100_000)).is_none());
         assert!(Journal::from_bytes(&nested_batch_journal(100_000)).is_none());
-        assert!(Journal::from_bytes(&nested_dict_journal(256)).is_some());
-        assert!(Journal::from_bytes(&nested_dict_journal(257)).is_none());
+        assert!(Journal::from_bytes(&nested_dict_journal(64)).is_some());
+        assert!(Journal::from_bytes(&nested_dict_journal(65)).is_none());
     }
 
     #[test]
-    fn nesting_reads_to_256_levels() {
-        assert!(Journal::from_bytes(&nested_array_journal(256)).is_some());
-        assert!(Journal::from_bytes(&nested_array_journal(257)).is_none());
-        assert!(Journal::from_bytes(&nested_batch_journal(256)).is_some());
-        assert!(Journal::from_bytes(&nested_batch_journal(257)).is_none());
+    fn nesting_reads_to_64_levels() {
+        assert!(Journal::from_bytes(&nested_array_journal(64)).is_some());
+        assert!(Journal::from_bytes(&nested_array_journal(65)).is_none());
+        assert!(Journal::from_bytes(&nested_batch_journal(64)).is_some());
+        assert!(Journal::from_bytes(&nested_batch_journal(65)).is_none());
     }
 
     #[test]
     fn batches_and_objects_share_one_depth() {
-        // 200 batches around a ModifyObject whose value is 56 or 57 arrays.
+        // 40 batches around a ModifyObject whose value is 24 or 25 arrays.
         let journal = |arrays: usize| {
             let mut b = b"JRNL".to_vec();
             b.extend(1u32.to_le_bytes());
             b.extend(1u32.to_le_bytes());
-            for _ in 0..200 {
+            for _ in 0..40 {
                 b.push(TAG_BATCH);
                 b.extend(0u32.to_le_bytes());
                 b.extend(1u32.to_le_bytes());
@@ -965,7 +958,7 @@ mod tests {
             b.extend(0u32.to_le_bytes());
             b
         };
-        assert!(Journal::from_bytes(&journal(56)).is_some());
-        assert!(Journal::from_bytes(&journal(57)).is_none());
+        assert!(Journal::from_bytes(&journal(24)).is_some());
+        assert!(Journal::from_bytes(&journal(25)).is_none());
     }
 }

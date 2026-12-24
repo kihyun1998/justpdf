@@ -16,7 +16,7 @@ From reading the source; no record governs it.
 - **Named destinations**: the `/Names /Dests` name tree (catalog `/Names` direct or indirect, `/Dests` direct or indirect) and the legacy catalog `/Dests` dictionary; values are arrays or dictionaries with `/D`. Keys are decoded lossily.
 - **Writing** (`set_outlines`): a new `/Outlines` root and one indirect object per item with `/Title`, `/Parent`, `/Prev`, `/Next`, `/Dest` (always an explicit array or a string), `/C`, `/F`, `/First`, `/Last` and `/Count` (negative when closed); the catalog's `/Outlines` points at the new root and the old tree is left unlinked. `remove_outlines` only removes the catalog entry. An empty item list changes nothing.
 - **Text**: `/Title` is decoded lossily (UTF-16BE not handled) and written as UTF-8 bytes — [Text string encoding](../invariant/text-string-encoding.md).
-- **Bounds on input**: items and name-tree kids are counted by the visit budget; depth is not bounded (below). A name-tree value that is a reference is resolved and cloned per entry without being charged, so entries sharing one large value cost entries × size (measured on #135: 84 ms at K = M = 4,000).
+- **Bounds on input**: items and name-tree kids are counted by the visit budget; an item or name-tree node past the shared nesting limit is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A name-tree value that is a reference is resolved and cloned per entry without being charged, so entries sharing one large value cost entries × size (measured on #135: 84 ms at K = M = 4,000).
 
 ## Code
 - `justpdf-core/src/outline/parse.rs` — `read_outlines`, `read_outline_siblings`, `read_named_destinations`, `parse_name_tree`
@@ -38,7 +38,6 @@ From reading the source; no record governs it.
 
 ## Known holes / open
 - A bookmark title outside ASCII is written as BOM-less UTF-8 and comes out garbled in other viewers (inferred, from the invariant above). Tracked: #33
-- There is no depth limit: extreme depth without a cycle can overflow the stack (inferred). Tracked: #122
 - Name-tree values are resolved outside the visit budget. Tracked: #135
 - An outline item's `/A` is read as a GoTo whatever its type (inferred).
 - An integer destination page is written back as an indirect reference (measured above).

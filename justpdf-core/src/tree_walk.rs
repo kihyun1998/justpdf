@@ -1,9 +1,56 @@
-//! Visit budget for walks over PDF object trees.
+//! Bounds of walks over PDF object trees: visits, cycles and depth.
 
 use std::collections::HashMap;
 
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfObject};
+
+const MAX_NESTING_DEPTH: usize = 64;
+
+pub(crate) fn nested(depth: usize) -> Option<usize> {
+    (depth < MAX_NESTING_DEPTH).then_some(depth + 1)
+}
+
+pub(crate) fn nested_in(owner: &IndirectRef, depth: usize) -> Result<usize> {
+    nested(depth).ok_or(JustPdfError::LimitExceeded {
+        obj_num: owner.obj_num,
+        gen_num: owner.gen_num,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Ancestors(Vec<Option<IndirectRef>>);
+
+impl Ancestors {
+    pub(crate) fn root(node: Option<IndirectRef>) -> Self {
+        Self(vec![node])
+    }
+
+    pub(crate) fn contains(&self, node: &IndirectRef) -> bool {
+        self.0.iter().flatten().any(|ancestor| ancestor == node)
+    }
+
+    pub(crate) fn check_depth(&self, node: Option<&IndirectRef>) -> Result<()> {
+        let named = node.or_else(|| self.0.iter().flatten().next_back());
+        nested_in(named.unwrap_or(&IndirectRef::NONE), self.0.len()).map(drop)
+    }
+
+    pub(crate) fn enter(&mut self, node: Option<&IndirectRef>) -> Result<()> {
+        if let Some(node) = node.filter(|node| self.contains(node)) {
+            return Err(JustPdfError::CircularReference {
+                obj_num: node.obj_num,
+                gen_num: node.gen_num,
+            });
+        }
+        self.check_depth(node)?;
+        self.0.push(node.cloned());
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.0.pop();
+    }
+}
 
 /// Times a walk may read, in total, the size of the distinct nodes it has
 /// resolved.

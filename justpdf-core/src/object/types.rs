@@ -8,6 +8,13 @@ pub struct IndirectRef {
     pub gen_num: u16,
 }
 
+impl IndirectRef {
+    pub(crate) const NONE: Self = Self {
+        obj_num: 0,
+        gen_num: 0,
+    };
+}
+
 impl fmt::Display for IndirectRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} R", self.obj_num, self.gen_num)

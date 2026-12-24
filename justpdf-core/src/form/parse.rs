@@ -1,10 +1,8 @@
-use std::collections::HashSet;
-
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::Rect;
 use crate::parser::PdfDocument;
-use crate::tree_walk::VisitBudget;
+use crate::tree_walk::{Ancestors, VisitBudget};
 
 use super::types::*;
 
@@ -25,7 +23,8 @@ pub(crate) fn acroform_dict(doc: &PdfDocument) -> Result<Option<PdfDict>> {
 /// Returns None if the document has no AcroForm.
 /// Fails with `CircularReference` when a field lists one of its own ancestors
 /// as a kid, and with `LimitExceeded` when shared fields make the walk read
-/// more than a few times the size of the tree.
+/// more than a few times the size of the tree or a field is nested more than 64
+/// levels deep.
 pub fn parse_acroform(doc: &PdfDocument) -> Result<Option<AcroForm>> {
     let Some(acroform_dict) = acroform_dict(doc)? else {
         return Ok(None);
@@ -63,7 +62,7 @@ pub fn parse_acroform(doc: &PdfDocument) -> Result<Option<AcroForm>> {
         q: quadding(&acroform_dict),
         max_len: None,
     };
-    let mut ancestors = HashSet::new();
+    let mut ancestors = Ancestors::default();
     let mut budget = VisitBudget::default();
 
     for item in &fields_arr {
@@ -107,18 +106,24 @@ fn quadding(dict: &PdfDict) -> Option<u8> {
         .filter(|q| *q <= 2)
 }
 
+pub(crate) fn is_widget(kid: &PdfDict) -> bool {
+    kid.get(b"T").is_none() && kid.get(b"Kids").is_none()
+}
+
 /// Recursively walk the field tree. `ancestors` holds the fields above
-/// `field_ref`; meeting one again is `CircularReference`. Every field visit
-/// is charged to `budget`; past it is `LimitExceeded`.
+/// `field_ref`; meeting one again is `CircularReference`, and too many of
+/// them `LimitExceeded`. Every field visit is charged to `budget`; past it is
+/// `LimitExceeded`.
 fn walk_field_tree(
     doc: &PdfDocument,
     field_ref: &IndirectRef,
     parent_name: &str,
     inherited: InheritedField<'_>,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
     fields: &mut Vec<FormField>,
 ) -> Result<()> {
+    ancestors.check_depth(Some(field_ref))?;
     let field_obj = budget.enter(field_ref, || doc.resolve(field_ref))?;
     let dict = match field_obj.as_dict() {
         Some(d) => d.clone(),
@@ -169,22 +174,14 @@ fn walk_field_tree(
     let mut widgets = Vec::new();
     let mut widget_rect = None;
     if let Some(kids) = dict.get_array(b"Kids") {
-        if !ancestors.insert(field_ref.clone()) {
-            return Err(JustPdfError::CircularReference {
-                obj_num: field_ref.obj_num,
-                gen_num: field_ref.gen_num,
-            });
-        }
+        ancestors.enter(Some(field_ref))?;
         let kids: Vec<PdfObject> = kids.to_vec();
         for kid in &kids {
             let Some(kid_ref) = kid.as_reference() else {
                 continue;
             };
             let kid_obj = doc.resolve(kid_ref)?;
-            let is_widget = kid_obj
-                .as_dict()
-                .is_some_and(|k| k.get(b"T").is_none() && k.get(b"Kids").is_none());
-            if is_widget {
+            if kid_obj.as_dict().is_some_and(is_widget) {
                 budget.enter(kid_ref, || Ok(kid_obj.clone()))?;
                 if widget_rect.is_none() {
                     widget_rect = kid_obj
@@ -211,7 +208,7 @@ fn walk_field_tree(
                 fields,
             )?;
         }
-        ancestors.remove(field_ref);
+        ancestors.leave();
         if widgets.is_empty() {
             return Ok(());
         }

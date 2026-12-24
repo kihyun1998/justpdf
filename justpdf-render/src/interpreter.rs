@@ -70,8 +70,6 @@ pub struct RenderInterpreter<'a> {
     /// Current path being constructed.
     path_builder: Option<PathBuilder>,
     pending_clip: Option<FillRule>,
-    /// How many Form XObjects and Type3 glyphs are being executed.
-    nesting_depth: u32,
     /// The `state_stack` depth `Q` cannot pop below: that on entry to the
     /// content stream being executed.
     state_floor: usize,
@@ -79,8 +77,8 @@ pub struct RenderInterpreter<'a> {
     /// made from.
     combined_mask: Option<(SharedMask, SharedMask, SharedMask)>,
     /// Content streams being executed (Form XObjects, tiling patterns, soft
-    /// mask forms, Type3 glyphs), outermost first.
-    running_streams: Vec<IndirectRef>,
+    /// mask forms, Type3 glyphs), outermost first; `None` for a direct one.
+    running_streams: Vec<Option<IndirectRef>>,
     /// Whether the stream being executed describes a shape, as a Type3
     /// glyph's `d1` does: operators that set a colour are ignored.
     shape_only: bool,
@@ -109,7 +107,6 @@ impl<'a> RenderInterpreter<'a> {
             stream_start: StreamStart::of(&GraphicsState::default()),
             path_builder: None,
             pending_clip: None,
-            nesting_depth: 0,
             state_floor: 0,
             combined_mask: None,
             running_streams: Vec::new(),
@@ -1304,22 +1301,26 @@ impl<'a> RenderInterpreter<'a> {
 
     /// Runs `f` with `stream` recorded as a content stream being executed.
     /// Returns `None` without running `f` when `stream` is already being
-    /// executed. A direct (`None`) stream is always run.
+    /// executed or is nested too deep. A direct (`None`) stream is never taken
+    /// for one being executed.
     fn with_running_stream<T>(
         &mut self,
         stream: Option<&IndirectRef>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> Option<T> {
-        let Some(stream) = stream else {
-            return Some(f(self));
-        };
-        if self.running_streams.contains(stream) {
+        let stream = stream.cloned();
+        let is_running = stream.is_some() && self.running_streams.contains(&stream);
+        if is_running || self.is_nested_too_deep() {
             return None;
         }
-        self.running_streams.push(stream.clone());
+        self.running_streams.push(stream);
         let out = f(self);
         self.running_streams.pop();
         Some(out)
+    }
+
+    fn is_nested_too_deep(&self) -> bool {
+        self.running_streams.len() > MAX_NESTING_DEPTH as usize
     }
 
     /// Runs `f` inside the resource scope of the stream with dictionary
@@ -1336,19 +1337,14 @@ impl<'a> RenderInterpreter<'a> {
 
     /// Runs `f` with the Form XObject or Type3 glyph `stream` recorded as being
     /// executed, inside the scope of its `resources`. Does nothing when `stream`
-    /// is being executed already or is nested past `MAX_NESTING_DEPTH`.
+    /// is being executed already or is nested too deep.
     fn with_form_or_glyph(
         &mut self,
         stream: &IndirectRef,
         resources: Option<Resources>,
         f: impl FnOnce(&mut Self),
     ) {
-        if self.nesting_depth > MAX_NESTING_DEPTH {
-            return;
-        }
-        self.nesting_depth += 1;
         self.with_running_stream(Some(stream), |this| this.with_resources(resources, f));
-        self.nesting_depth -= 1;
     }
 
     /// Runs `f` inside the scope of `resources`, or in the current one when
@@ -2205,7 +2201,8 @@ impl<'a> RenderInterpreter<'a> {
 
     /// Render a selected pattern for a paint drawn with `transform`, with the
     /// shader transform to paint it with. A shading pattern covers `area`
-    /// only, and paints nothing (`Some(None)`) when there is none.
+    /// only, and paints nothing (`Some(None)`) when there is none. A tiling
+    /// pattern nested too deep paints nothing either.
     fn render_pattern(
         &mut self,
         pattern: &PatternSelection,
@@ -2217,6 +2214,7 @@ impl<'a> RenderInterpreter<'a> {
             PdfObject::Stream { dict, data } => {
                 let pattern_type = dict.get_i64(b"PatternType").unwrap_or(0);
                 match pattern_type {
+                    1 if self.is_nested_too_deep() => Ok(Some(None)),
                     1 => {
                         // Tiling pattern
                         self.with_running_stream(pattern_ref, |this| {

@@ -4,12 +4,10 @@
 //! "A-1", "A-2" instead of raw sequential page numbers. Labels are defined
 //! as a number tree in the document catalog under the /PageLabels key.
 
-use std::collections::HashSet;
-
 use crate::error::{JustPdfError, Result};
-use crate::object::{IndirectRef, PdfDict, PdfObject};
+use crate::object::{PdfDict, PdfObject};
 use crate::parser::PdfDocument;
-use crate::tree_walk::VisitBudget;
+use crate::tree_walk::{Ancestors, VisitBudget};
 use crate::writer::modify::DocumentModifier;
 
 // ---------------------------------------------------------------------------
@@ -109,12 +107,13 @@ impl PageLabelRange {
 /// - Intermediate nodes contain a /Kids array of indirect references to child
 ///   nodes, and optionally a /Limits array `[min max]`.
 ///
-/// `ancestors` holds the nodes above `node`; a kid naming one is skipped.
+/// `ancestors` holds the nodes above `node`; a kid naming one is skipped, and
+/// a kid nested too deep is `LimitExceeded`.
 /// Every indirect kid is read through `budget`; a kid it refuses is skipped.
 fn parse_number_tree(
     doc: &PdfDocument,
     node: &PdfObject,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
     out: &mut Vec<(i64, PdfObject)>,
 ) -> Result<()> {
@@ -153,12 +152,14 @@ fn parse_number_tree(
                     let Some(child) = budget.visit(r, || doc.resolve(r))? else {
                         continue;
                     };
-                    ancestors.insert(r.clone());
+                    ancestors.enter(Some(r))?;
                     parse_number_tree(doc, &child, ancestors, budget, out)?;
-                    ancestors.remove(r);
+                    ancestors.leave();
                 }
                 PdfObject::Dict(_) => {
+                    ancestors.enter(None)?;
                     parse_number_tree(doc, kid, ancestors, budget, out)?;
+                    ancestors.leave();
                 }
                 _ => {}
             }
@@ -187,7 +188,8 @@ fn build_nums_array(entries: &[(i64, PdfObject)]) -> Vec<PdfObject> {
 /// Returns an empty vec if no page labels are defined. A number tree kid that
 /// points back at one of its ancestors is skipped, and so is a kid whose
 /// reading would, through shared nodes, take the walk past a few times the
-/// size of the tree.
+/// size of the tree. Fails with `LimitExceeded` when a node is nested more than
+/// 64 levels deep.
 pub fn read_page_labels(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
     // Get catalog
     let catalog_ref = match doc.catalog_ref() {
@@ -200,12 +202,9 @@ pub fn read_page_labels(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
     };
 
     // Get /PageLabels
-    let mut ancestors = HashSet::new();
+    let mut ancestors = Ancestors::root(catalog.get_ref(b"PageLabels").cloned());
     let page_labels_obj = match catalog.get(b"PageLabels") {
-        Some(PdfObject::Reference(r)) => {
-            ancestors.insert(r.clone());
-            doc.resolve(r)?
-        }
+        Some(PdfObject::Reference(r)) => doc.resolve(r)?,
         Some(obj) => obj.clone(),
         None => return Ok(Vec::new()),
     };

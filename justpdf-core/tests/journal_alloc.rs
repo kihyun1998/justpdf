@@ -65,12 +65,12 @@ fn a_stated_count_reserves_nothing_beyond_what_is_read() {
     dict.extend(max);
     cases.push(("dict", dict));
 
-    // 256 arrays, each stating u32::MAX items, then 4000 nulls: a bound per
+    // 64 arrays, each stating u32::MAX items, then 4000 nulls: a bound per
     // level would reserve for the 4000 bytes at every one of them.
     let mut nested = header(1);
     nested.push(TAG_MODIFY);
     nested.extend(7u32.to_le_bytes());
-    for _ in 0..256 {
+    for _ in 0..64 {
         nested.push(OBJ_ARRAY);
         nested.extend(max);
     }

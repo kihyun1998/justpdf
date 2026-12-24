@@ -1,11 +1,10 @@
 //! Signature field detection in PDF documents.
 
-use std::collections::HashSet;
-
-use crate::error::{JustPdfError, Result};
+use crate::error::Result;
+use crate::form::parse::is_widget;
 use crate::object::{IndirectRef, PdfObject};
 use crate::parser::PdfDocument;
-use crate::tree_walk::VisitBudget;
+use crate::tree_walk::{Ancestors, VisitBudget};
 
 use super::cert;
 use super::types::SignatureInfo;
@@ -16,7 +15,7 @@ use super::types::SignatureInfo;
 /// and extracts the signature information. Fails with `CircularReference`
 /// when a field lists one of its own ancestors as a kid, and with
 /// `LimitExceeded` when shared fields make the walk read more than a few times
-/// the size of the tree.
+/// the size of the tree or a field is nested more than 64 levels deep.
 pub fn detect_signatures(doc: &PdfDocument) -> Result<Vec<SignatureInfo>> {
     let Some(acroform_dict) = crate::form::parse::acroform_dict(doc)? else {
         return Ok(Vec::new());
@@ -28,7 +27,7 @@ pub fn detect_signatures(doc: &PdfDocument) -> Result<Vec<SignatureInfo>> {
     };
 
     let mut signatures = Vec::new();
-    let mut ancestors = HashSet::new();
+    let mut ancestors = Ancestors::default();
     let mut budget = VisitBudget::default();
 
     for field_obj in &fields_arr {
@@ -51,13 +50,13 @@ pub fn detect_signatures(doc: &PdfDocument) -> Result<Vec<SignatureInfo>> {
 
 /// Recursively walk the field tree looking for signature fields.
 /// `ancestors` holds the fields above `field_ref`; meeting one again is
-/// `CircularReference`. Every field visit is charged to `budget`; past it is
-/// `LimitExceeded`.
+/// `CircularReference`, and too many of them `LimitExceeded`. Every field
+/// visit is charged to `budget`; past it is `LimitExceeded`.
 fn collect_sig_fields(
     doc: &PdfDocument,
     field_ref: &IndirectRef,
     parent_name: &str,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
     sigs: &mut Vec<SignatureInfo>,
 ) -> Result<()> {
@@ -66,6 +65,9 @@ fn collect_sig_fields(
         Some(d) => d.clone(),
         None => return Ok(()),
     };
+    if !is_widget(&dict) {
+        ancestors.check_depth(Some(field_ref))?;
+    }
 
     // Build field name
     let partial_name = dict
@@ -84,19 +86,14 @@ fn collect_sig_fields(
 
     // Check for /Kids — if present, recurse
     if let Some(PdfObject::Array(kids)) = dict.get(b"Kids") {
-        if !ancestors.insert(field_ref.clone()) {
-            return Err(JustPdfError::CircularReference {
-                obj_num: field_ref.obj_num,
-                gen_num: field_ref.gen_num,
-            });
-        }
+        ancestors.enter(Some(field_ref))?;
         let kids = kids.clone();
         for kid in &kids {
             if let PdfObject::Reference(r) = kid {
                 collect_sig_fields(doc, r, &full_name, ancestors, budget, sigs)?;
             }
         }
-        ancestors.remove(field_ref);
+        ancestors.leave();
         return Ok(());
     }
 

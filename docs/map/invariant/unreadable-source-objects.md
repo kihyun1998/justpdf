@@ -13,7 +13,7 @@ Full rewrites do not share one copy loop: `DocumentModifier::from_document` copi
 - [CLI](../territory/cli.md) — the five commands that rewrite carry the list to stderr and the exit code. Holds (*measured*, `tests/unreadable.rs`).
 - [Compress WASM](../territory/compress-wasm.md) — the result carries it. Holds (*measured*, `compress_counts_the_objects_it_could_not_read`).
 - [Linearization](../territory/linearization.md) — **does not hold**: `linearize` skips an object whose `resolve_held` fails and returns only the bytes (*measured* 2026-12-23: object 10 in a corrupt object stream, `Ok`, and `Null` in the output). Noted on #56.
-- Not subject: [Incremental save](../territory/incremental-save.md) appends to the source instead of writing it again; `merge_documents` copies through `deep_copy_object`, which returns the error (*measured*, `test_an_object_missing_from_the_file_is_not_copied_as_null`).
+- Not subject: [Incremental save](../territory/incremental-save.md) appends to the source instead of writing it again; `merge_documents` copies through `Grafted`, which returns the error (*measured*, `test_an_object_missing_from_the_file_is_not_copied_as_null`).
 
 ## What a violation looks like
 Exit 0, no message, and a reference in the output that resolves to `Null`. Before #97 the CLI did this on a catalog whose `/Probe` was in an object stream with corrupt Flate data (*measured* 2026-12-23 with `clean`, `compress`, `encrypt` and `split`).

@@ -1,9 +1,7 @@
-use std::collections::HashSet;
-
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::parser::PdfDocument;
-use crate::tree_walk::VisitBudget;
+use crate::tree_walk::{Ancestors, VisitBudget};
 
 /// A rectangle defined by [llx, lly, urx, ury].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,7 +112,8 @@ pub struct PageInfo {
 ///
 /// Fails with `CircularReference` when a `/Pages` node lists one of its own
 /// ancestors as a kid, and with `LimitExceeded` when shared nodes make the
-/// walk read more than a few times the size of the tree.
+/// walk read more than a few times the size of the tree or a node is nested
+/// more than 64 levels deep.
 pub fn collect_pages(doc: &PdfDocument) -> Result<Vec<PageInfo>> {
     let catalog_ref = doc
         .catalog_ref()
@@ -141,7 +140,7 @@ pub fn collect_pages(doc: &PdfDocument) -> Result<Vec<PageInfo>> {
         doc,
         &pages_ref,
         &inherited,
-        &mut HashSet::new(),
+        &mut Ancestors::default(),
         &mut VisitBudget::default(),
         &mut pages,
     )?;
@@ -160,8 +159,9 @@ pub fn collect_pages(doc: &PdfDocument) -> Result<Vec<PageInfo>> {
 ///
 /// The walk fails with `CircularReference` when a `/Pages` node lists one of
 /// its own ancestors as a kid, with `LimitExceeded` when shared nodes make it
-/// read more than a few times the size of the tree, and with `InvalidObject`
-/// when a node is not a dictionary.
+/// read more than a few times the size of the tree or a node is nested more
+/// than 64 levels deep, and with `InvalidObject` when a node is not a
+/// dictionary.
 pub fn page_count(doc: &PdfDocument) -> Result<usize> {
     let catalog_ref = doc
         .catalog_ref()
@@ -194,7 +194,7 @@ pub fn page_count(doc: &PdfDocument) -> Result<usize> {
             doc,
             &pages_ref,
             false,
-            &mut HashSet::new(),
+            &mut Ancestors::default(),
             &mut VisitBudget::default(),
         ),
     }
@@ -208,9 +208,10 @@ fn count_pages(
     doc: &PdfDocument,
     node_ref: &IndirectRef,
     inherits_media_box: bool,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
 ) -> Result<usize> {
+    ancestors.check_depth(Some(node_ref))?;
     let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
     let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
         offset: 0,
@@ -222,14 +223,14 @@ fn count_pages(
     }
 
     let inherits_media_box = inherits_media_box || own_media_box(dict).is_some();
-    enter_pages_node(ancestors, node_ref)?;
+    ancestors.enter(Some(node_ref))?;
     let mut count = 0;
     for kid in dict.get_array(b"Kids").into_iter().flatten() {
         if let Some(kid_ref) = kid.as_reference() {
             count += count_pages(doc, kid_ref, inherits_media_box, ancestors, budget)?;
         }
     }
-    ancestors.remove(node_ref);
+    ancestors.leave();
     Ok(count)
 }
 
@@ -260,7 +261,8 @@ fn subtree_count(dict: &PdfDict) -> Option<usize> {
 /// `/Count` but the tree holds no page there. Fails with
 /// `CircularReference` when a `/Pages` node lists one of its own
 /// ancestors as a kid, and with `LimitExceeded` when shared nodes make the
-/// walk read more than a few times the size of the tree.
+/// walk read more than a few times the size of the tree or a node is nested
+/// more than 64 levels deep.
 pub fn get_page(doc: &PdfDocument, index: usize) -> Result<PageInfo> {
     let catalog_ref = doc
         .catalog_ref()
@@ -302,7 +304,7 @@ pub fn get_page(doc: &PdfDocument, index: usize) -> Result<PageInfo> {
         &inherited,
         index,
         &mut counter,
-        &mut HashSet::new(),
+        &mut Ancestors::default(),
         &mut VisitBudget::default(),
     )
     .and_then(|opt| match (opt, root_count) {
@@ -348,17 +350,18 @@ pub(crate) fn listed_page(doc: &PdfDocument, index: usize) -> Result<PageInfo> {
 /// Returns `Ok(Some(page))` as soon as the target page is found, or
 /// `Ok(None)` after exhausting the subtree without finding it.
 /// `ancestors` holds the `/Pages` nodes above `node_ref`; meeting one again
-/// is `CircularReference`. Every node visit is charged to `budget`; past it
-/// is `LimitExceeded`.
+/// is `CircularReference`, and too many of them `LimitExceeded`. Every node
+/// visit is charged to `budget`; past it is `LimitExceeded`.
 fn walk_page_tree_find(
     doc: &PdfDocument,
     node_ref: &IndirectRef,
     inherited: &InheritedAttrs,
     target: usize,
     counter: &mut usize,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
 ) -> Result<Option<PageInfo>> {
+    ancestors.check_depth(Some(node_ref))?;
     let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
     let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
         offset: 0,
@@ -379,7 +382,7 @@ fn walk_page_tree_find(
             }
 
             let updated = inherited.with_overrides(dict);
-            enter_pages_node(ancestors, node_ref)?;
+            ancestors.enter(Some(node_ref))?;
             if let Some(kids) = dict.get_array(b"Kids") {
                 let kid_refs: Vec<IndirectRef> = kids
                     .iter()
@@ -394,7 +397,7 @@ fn walk_page_tree_find(
                     }
                 }
             }
-            ancestors.remove(node_ref);
+            ancestors.leave();
             Ok(None)
         }
         _ if is_page(dict, inherited.media_box.is_some()) => {
@@ -470,29 +473,19 @@ fn own_media_box(dict: &PdfDict) -> Option<Rect> {
     dict.get_array(b"MediaBox").and_then(Rect::from_pdf_array)
 }
 
-/// Records `node_ref` as an ancestor of the kids about to be walked.
-fn enter_pages_node(ancestors: &mut HashSet<IndirectRef>, node_ref: &IndirectRef) -> Result<()> {
-    if ancestors.insert(node_ref.clone()) {
-        Ok(())
-    } else {
-        Err(JustPdfError::CircularReference {
-            obj_num: node_ref.obj_num,
-            gen_num: node_ref.gen_num,
-        })
-    }
-}
-
 /// Recursively walk the page tree. `ancestors` holds the `/Pages` nodes
-/// above `node_ref`; meeting one again is `CircularReference`. Every node
-/// visit is charged to `budget`; past it is `LimitExceeded`.
+/// above `node_ref`; meeting one again is `CircularReference`, and too
+/// many of them `LimitExceeded`. Every node visit is charged to `budget`;
+/// past it is `LimitExceeded`.
 fn walk_page_tree(
     doc: &PdfDocument,
     node_ref: &IndirectRef,
     inherited: &InheritedAttrs,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
     pages: &mut Vec<PageInfo>,
 ) -> Result<()> {
+    ancestors.check_depth(Some(node_ref))?;
     let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
     let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
         offset: 0,
@@ -504,7 +497,7 @@ fn walk_page_tree(
     match node_type {
         b"Pages" => {
             let updated = inherited.with_overrides(dict);
-            enter_pages_node(ancestors, node_ref)?;
+            ancestors.enter(Some(node_ref))?;
             if let Some(kids) = dict.get_array(b"Kids") {
                 let kid_refs: Vec<IndirectRef> = kids
                     .iter()
@@ -515,7 +508,7 @@ fn walk_page_tree(
                     walk_page_tree(doc, &kid_ref, &updated, ancestors, budget, pages)?;
                 }
             }
-            ancestors.remove(node_ref);
+            ancestors.leave();
         }
         _ if is_page(dict, inherited.media_box.is_some()) => {
             let updated = inherited.with_overrides(dict);

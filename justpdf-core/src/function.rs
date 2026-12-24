@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::object::{PdfDict, PdfObject};
 use crate::parser::PdfDocument;
+use crate::tree_walk::nested;
 
 /// How deep `PdfFunction::resolve` follows stitching sub-functions.
 const MAX_DEPTH: usize = 8;
@@ -592,10 +593,10 @@ fn parse_ps_code(code: &str) -> Option<Vec<PsOp>> {
         code
     };
 
-    parse_ps_block(code)
+    parse_ps_block(code, 0)
 }
 
-fn parse_ps_block(code: &str) -> Option<Vec<PsOp>> {
+fn parse_ps_block(code: &str, depth: usize) -> Option<Vec<PsOp>> {
     let mut ops = Vec::new();
     let tokens = tokenize_ps(code);
     let mut i = 0;
@@ -606,6 +607,7 @@ fn parse_ps_block(code: &str) -> Option<Vec<PsOp>> {
 
         match token.as_str() {
             "{" => {
+                let depth = nested(depth)?;
                 // Find matching closing brace
                 let (block, end) = extract_block(&tokens, i)?;
                 i = end;
@@ -613,23 +615,23 @@ fn parse_ps_block(code: &str) -> Option<Vec<PsOp>> {
                 // Check if followed by "if" or "ifelse"
                 if i < tokens.len() && tokens[i] == "if" {
                     i += 1;
-                    let block_ops = parse_ps_block(&block)?;
+                    let block_ops = parse_ps_block(&block, depth)?;
                     ops.push(PsOp::If(block_ops));
                 } else if i + 1 < tokens.len() && tokens[i] == "{" {
                     // Could be: { block1 } { block2 } ifelse
                     let (block2, end2) = extract_block(&tokens, i + 1)?;
                     if end2 < tokens.len() && tokens[end2] == "ifelse" {
-                        let block1_ops = parse_ps_block(&block)?;
-                        let block2_ops = parse_ps_block(&block2)?;
+                        let block1_ops = parse_ps_block(&block, depth)?;
+                        let block2_ops = parse_ps_block(&block2, depth)?;
                         ops.push(PsOp::IfElse(block1_ops, block2_ops));
                         i = end2 + 1;
                     } else {
                         // Just a block — push ops
-                        let block_ops = parse_ps_block(&block)?;
+                        let block_ops = parse_ps_block(&block, depth)?;
                         ops.extend(block_ops);
                     }
                 } else {
-                    let block_ops = parse_ps_block(&block)?;
+                    let block_ops = parse_ps_block(&block, depth)?;
                     ops.extend(block_ops);
                 }
             }
@@ -999,6 +1001,23 @@ fn execute_ps_ops(stack: &mut Vec<f64>, ops: &[PsOp]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postscript_blocks_nest_64_levels() {
+        let function = |open: &str, close: &str, n: usize| {
+            let mut dict = PdfDict::new();
+            dict.insert(b"FunctionType".to_vec(), PdfObject::Integer(4));
+            let code = format!("{{ {} 5 {} }}", open.repeat(n), close.repeat(n));
+            PdfFunction::parse(&PdfObject::Stream {
+                dict,
+                data: code.into_bytes(),
+            })
+        };
+        for (open, close) in [("{ ", "} "), ("1 { ", "} if "), ("1 { ", "} { } ifelse ")] {
+            assert_eq!(function(open, close, 64).unwrap().evaluate(&[]), [5.0]);
+            assert!(function(open, close, 65).is_none(), "{open}{close}");
+        }
+    }
 
     #[test]
     fn test_ps_simple_add() {

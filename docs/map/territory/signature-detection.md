@@ -13,7 +13,7 @@ From reading the source (`sign/detect.rs`, `sign/cert.rs`) and the tests named.
 - **Text**: `/T`, `/Name`, `/M`, `/Reason`, `/Location` and `/ContactInfo` are decoded with `from_utf8_lossy`, so PDFDocEncoding and UTF-16BE (with BOM) text is garbled — [Text string encoding](../invariant/text-string-encoding.md). `/M` is kept as the raw date string.
 - **Certificates**: `cert::extract_certificates` reads `/Contents` through `cert::decode_contents`, which decodes only the first DER element, so the zero padding after the CMS `ContentInfo` is ignored ([Signature contents](../invariant/signature-contents.md), #409); it returns no certificates on any error. Before #409 a strict whole-buffer decode rejected the padding and every padded signature, justpdf's included, gave an empty `cert_chain`; `certificates_are_read_from_a_zero_padded_contents` failed with the strict decoder restored (*measured* 2026-11-01).
 - **Encryption**: in an encrypted document `/Contents` goes through `resolve` and so is decrypted like any string; `crypto::decrypt_object` has no exemption for a signature dictionary's `/Contents` (inferred from `crypto/decrypt.rs`). ISO 32000-2 §7.6 exempts a signature dictionary's `/Contents` from encryption (from memory; not read raw in this run).
-- **Bounds on input**: the number of fields visited is bounded by the visit budget; depth is not bounded (#122). `/V` of each signature field is cloned whole and `/Contents` copied, outside the budget, so fields sharing one large `/V` cost its size each (#135).
+- **Bounds on input**: the number of fields visited is bounded by the visit budget; a field past the shared nesting limit, a widget not counted (`is_widget`, shared with [AcroForm](acroform.md)), is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). `/V` of each signature field is cloned whole and `/Contents` copied, outside the budget, so fields sharing one large `/V` cost its size each (#135).
 
 ## Code
 - `justpdf-core/src/sign/detect.rs` — `detect_signatures` (finds `/AcroForm` through `form::parse::acroform_dict`), `collect_sig_fields`
@@ -40,6 +40,5 @@ From reading the source (`sign/detect.rs`, `sign/cert.rs`) and the tests named.
 - An indirect `/Fields` array is not read, so no field in it is found (inferred, `detect_signatures`; `parse_acroform` does the same). `sign_pdf` writes `/Fields` direct since #37.
 - A signature field whose widgets are its kids is not found (inferred). Not tracked by an issue.
 - `/Contents` of an encrypted document is decrypted though the standard exempts it (inferred). Not tracked by an issue.
-- No depth limit: an extreme depth without a cycle can overflow the stack (inferred). Tracked: #122.
 - Cost outside the visit budget for a shared `/V`. Tracked: #135.
 - Text strings read as lossy UTF-8. Tracked: #33.

@@ -3,14 +3,12 @@
 //! Supports reading embedded files from the catalog name tree, extracting
 //! file data, and adding new embedded files to a document.
 
-use std::collections::HashSet;
-
 use md5::{Digest, Md5};
 
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::parser::PdfDocument;
-use crate::tree_walk::VisitBudget;
+use crate::tree_walk::{Ancestors, VisitBudget};
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
 
@@ -154,7 +152,8 @@ fn resolve_dict(doc: &PdfDocument, parent: &PdfDict, key: &[u8]) -> Result<Optio
 /// a `Vec<FileSpec>` for each attachment found. A name tree kid that points
 /// back at one of its ancestors is skipped, and so is a kid whose reading
 /// would, through shared nodes, take the walk past a few times the size of
-/// the tree.
+/// the tree. Fails with `LimitExceeded` when a node is nested more than 64
+/// levels deep.
 pub fn read_embedded_files(doc: &PdfDocument) -> Result<Vec<FileSpec>> {
     // Get catalog
     let catalog_ref = match doc.catalog_ref() {
@@ -180,11 +179,7 @@ pub fn read_embedded_files(doc: &PdfDocument) -> Result<Vec<FileSpec>> {
 
     // Collect leaf values from the name tree
     let mut file_specs = Vec::new();
-    let mut ancestors: HashSet<IndirectRef> = names_dict
-        .get_ref(b"EmbeddedFiles")
-        .cloned()
-        .into_iter()
-        .collect();
+    let mut ancestors = Ancestors::root(names_dict.get_ref(b"EmbeddedFiles").cloned());
     collect_name_tree_values(
         doc,
         &ef_tree,
@@ -197,12 +192,13 @@ pub fn read_embedded_files(doc: &PdfDocument) -> Result<Vec<FileSpec>> {
 }
 
 /// Recursively collect FileSpec values from a name tree node.
-/// `ancestors` holds the nodes above `node`; a kid naming one is skipped.
+/// `ancestors` holds the nodes above `node`; a kid naming one is skipped, and
+/// a kid nested too deep is `LimitExceeded`.
 /// Every kid is read through `budget`; a kid it refuses is skipped.
 fn collect_name_tree_values(
     doc: &PdfDocument,
     node: &PdfDict,
-    ancestors: &mut HashSet<IndirectRef>,
+    ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
     out: &mut Vec<FileSpec>,
 ) -> Result<()> {
@@ -242,11 +238,11 @@ fn collect_name_tree_values(
                 let Some(child) = budget.visit(r, || doc.resolve(r))? else {
                     continue;
                 };
-                ancestors.insert(r.clone());
+                ancestors.enter(Some(r))?;
                 if let PdfObject::Dict(d) = child {
                     collect_name_tree_values(doc, &d, ancestors, budget, out)?;
                 }
-                ancestors.remove(r);
+                ancestors.leave();
             }
         }
     }

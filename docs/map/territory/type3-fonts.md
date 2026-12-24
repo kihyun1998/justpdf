@@ -23,7 +23,7 @@ Status: from reading the source; no record.
   - Text render modes 3 and 7 paint nothing (`TextState::is_invisible`) and every other mode paints the glyph once: ISO 32000-2 §9.3.6 as MuPDF `pdf-op-run.c` quotes it (read raw 2026-12-24).
   - A code with no name, no CharProc, or one that does not decode or parse draws nothing and advances.
   - A glyph drawn with a stencil, an inline image or an `/ImageMask` XObject, paints in the text's colour in both renderers (#42, `a_glyph_drawn_with_an_inline_stencil_paints_in_the_colour_of_the_text`; [Render images](render-images.md)).
-  - A glyph whose stream is already running is skipped, and a glyph counts toward `nesting_depth` — [Content stream recursion](../invariant/content-stream-recursion.md). Names resolve in the font's `/Resources`, then outwards — [resource name scope](../invariant/resource-scope.md).
+  - A glyph whose stream is already running is skipped, and a glyph counts toward the nesting depth, as every running stream does — [Content stream recursion](../invariant/content-stream-recursion.md). Names resolve in the font's `/Resources`, then outwards — [resource name scope](../invariant/resource-scope.md).
 - **Input bound.** The dictionary comes from the file; nothing here bounds the number of CharProcs or `/Differences` entries beyond the object's size (inferred). A renderer keeps at most 256 parsed CharProcs per font and page.
 
 ## Code

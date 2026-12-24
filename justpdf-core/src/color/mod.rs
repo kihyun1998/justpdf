@@ -4,9 +4,7 @@ use crate::error::{JustPdfError, Result};
 use crate::function::PdfFunction;
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::parser::PdfDocument;
-
-/// How many colour spaces `ColorSpace::resolve` follows one inside another.
-const MAX_COLOR_SPACE_DEPTH: usize = 256;
+use crate::tree_walk::Ancestors;
 
 pub use self::icc::IccProfile;
 
@@ -209,29 +207,23 @@ impl ColorSpace {
     /// references through `doc`: the colour space itself, an Indexed lookup
     /// stream, an ICCBased stream (its `/N` and `/Alternate`), and the
     /// alternate space and tint transform of Separation and DeviceN. A
-    /// colour space nested in one of its own ancestors, or deeper than
-    /// `MAX_COLOR_SPACE_DEPTH`, is `Unknown(b"recursive")` at that level.
+    /// colour space nested in one of its own ancestors, or more than 64 deep,
+    /// is `Unknown(b"recursive")` at that level.
     pub fn resolve(obj: &PdfObject, doc: &PdfDocument) -> Self {
-        Self::resolve_within(obj, doc, &mut Vec::new())
+        Self::resolve_within(obj, doc, &mut Ancestors::default())
     }
 
-    /// `resolve`, inside the colour spaces whose object numbers (0 for a
-    /// direct one) are `ancestors`, outermost first.
-    fn resolve_within(obj: &PdfObject, doc: &PdfDocument, ancestors: &mut Vec<u32>) -> Self {
-        let num = match obj {
-            PdfObject::Reference(r) => r.obj_num,
-            _ => 0,
-        };
-        if ancestors.len() >= MAX_COLOR_SPACE_DEPTH || (num != 0 && ancestors.contains(&num)) {
+    /// `resolve`, inside the colour spaces `ancestors`.
+    fn resolve_within(obj: &PdfObject, doc: &PdfDocument, ancestors: &mut Ancestors) -> Self {
+        if ancestors.enter(obj.as_reference()).is_err() {
             return Self::Unknown(b"recursive".to_vec());
         }
-        ancestors.push(num);
         let cs = Self::resolve_one(obj, doc, ancestors);
-        ancestors.pop();
+        ancestors.leave();
         cs
     }
 
-    fn resolve_one(obj: &PdfObject, doc: &PdfDocument, ancestors: &mut Vec<u32>) -> Self {
+    fn resolve_one(obj: &PdfObject, doc: &PdfDocument, ancestors: &mut Ancestors) -> Self {
         let obj = match obj {
             PdfObject::Reference(r) => match doc.resolve(r) {
                 Ok(o) => o,
@@ -271,11 +263,8 @@ impl ColorSpace {
             Some(b"ICCBased") => {
                 // The ICC stream counts as the colour space for the ancestor
                 // chain, so a stream reached again inside itself is refused.
-                let stream_num = match arr.get(1) {
-                    Some(PdfObject::Reference(r)) => r.obj_num,
-                    _ => 0,
-                };
-                if stream_num != 0 && ancestors.contains(&stream_num) {
+                let stream_ref = arr.get(1).and_then(|o| o.as_reference());
+                if stream_ref.is_some_and(|r| ancestors.contains(r)) {
                     return Self::Unknown(b"recursive".to_vec());
                 }
                 let dict = match resolved(1) {
@@ -284,9 +273,11 @@ impl ColorSpace {
                 };
                 let num_components = dict.get_i64(b"N").unwrap_or(3).clamp(1, 4) as u32;
                 let alternate = dict.get(b"Alternate").map(|a| {
-                    ancestors.push(stream_num);
+                    if ancestors.enter(stream_ref).is_err() {
+                        return Box::new(Self::Unknown(b"recursive".to_vec()));
+                    }
                     let alternate = Self::resolve_within(a, doc, ancestors);
-                    ancestors.pop();
+                    ancestors.leave();
                     Box::new(alternate)
                 });
                 Self::ICCBased {
@@ -886,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_space_chain_deeper_than_256_ends_in_unknown() {
+    fn a_colour_space_chain_deeper_than_64_ends_in_unknown() {
         let objects: Vec<(u32, String)> = (10..310)
             .map(|n| (n, format!("[/Indexed {} 0 R 0 <00>]", n + 1)))
             .chain(std::iter::once((310, "/DeviceRGB".to_string())))
@@ -894,7 +885,7 @@ mod tests {
         let doc = doc_with(&objects);
         let cs = ColorSpace::resolve(&reference(10), &doc);
         let (depth, inner) = indexed_depth(&cs);
-        assert_eq!(depth, 256);
+        assert_eq!(depth, 64);
         assert!(matches!(inner, ColorSpace::Unknown(_)), "{inner:?}");
     }
 

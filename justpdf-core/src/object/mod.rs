@@ -8,10 +8,29 @@ pub use types::{IndirectRef, PdfDict, PdfObject};
 use crate::error::{JustPdfError, Result, preview_bytes};
 use crate::tokenizer::Tokenizer;
 use crate::tokenizer::token::{Keyword, Token};
+use crate::tree_walk::nested_in;
 
 /// Parse a single PDF object from the tokenizer's current position.
 /// Does NOT handle `N M obj ... endobj` wrappers — see `parse_indirect_object`.
+///
+/// Arrays and dictionaries nested more than 64 deep are
+/// [`JustPdfError::LimitExceeded`], which names object 0 here.
 pub fn parse_object(tokenizer: &mut Tokenizer<'_>) -> Result<PdfObject> {
+    parse_object_of(tokenizer, &IndirectRef::NONE)
+}
+
+pub(crate) fn parse_object_of(
+    tokenizer: &mut Tokenizer<'_>,
+    owner: &IndirectRef,
+) -> Result<PdfObject> {
+    parse_nested(tokenizer, owner, 0)
+}
+
+fn parse_nested(
+    tokenizer: &mut Tokenizer<'_>,
+    owner: &IndirectRef,
+    depth: usize,
+) -> Result<PdfObject> {
     let offset = tokenizer.pos();
     let Some(token) = tokenizer.next_token()? else {
         return Err(JustPdfError::UnexpectedEof { offset });
@@ -46,6 +65,7 @@ pub fn parse_object(tokenizer: &mut Tokenizer<'_>) -> Result<PdfObject> {
         Token::HexString(v) => Ok(PdfObject::String(v)),
         Token::Name(v) => Ok(PdfObject::Name(v)),
         Token::ArrayBegin => {
+            let depth = nested_in(owner, depth)?;
             let mut arr = Vec::new();
             loop {
                 let peek_pos = tokenizer.pos();
@@ -53,7 +73,7 @@ pub fn parse_object(tokenizer: &mut Tokenizer<'_>) -> Result<PdfObject> {
                     Some(Token::ArrayEnd) => break,
                     Some(_tok) => {
                         tokenizer.seek(peek_pos);
-                        arr.push(parse_object(tokenizer)?);
+                        arr.push(parse_nested(tokenizer, owner, depth)?);
                     }
                     None => {
                         return Err(JustPdfError::UnexpectedEof { offset });
@@ -63,7 +83,7 @@ pub fn parse_object(tokenizer: &mut Tokenizer<'_>) -> Result<PdfObject> {
             Ok(PdfObject::Array(arr))
         }
         Token::DictBegin => {
-            let dict = parse_dict_body(tokenizer, offset)?;
+            let dict = parse_dict_body(tokenizer, offset, owner, nested_in(owner, depth)?)?;
             Ok(PdfObject::Dict(dict))
         }
         _ => Err(JustPdfError::InvalidObject {
@@ -74,14 +94,19 @@ pub fn parse_object(tokenizer: &mut Tokenizer<'_>) -> Result<PdfObject> {
 }
 
 /// Parse dict entries until `>>`. Assumes `<<` has already been consumed.
-fn parse_dict_body(tokenizer: &mut Tokenizer<'_>, start: usize) -> Result<PdfDict> {
+fn parse_dict_body(
+    tokenizer: &mut Tokenizer<'_>,
+    start: usize,
+    owner: &IndirectRef,
+    depth: usize,
+) -> Result<PdfDict> {
     let mut dict = PdfDict::new();
     loop {
         let peek_pos = tokenizer.pos();
         match tokenizer.next_token()? {
             Some(Token::DictEnd) => break,
             Some(Token::Name(key)) => {
-                let value = parse_object(tokenizer)?;
+                let value = parse_nested(tokenizer, owner, depth)?;
                 dict.insert(key, value);
             }
             Some(tok) => {
@@ -106,14 +131,12 @@ fn parse_dict_body(tokenizer: &mut Tokenizer<'_>, start: usize) -> Result<PdfDic
 pub fn parse_indirect_object(tokenizer: &mut Tokenizer<'_>) -> Result<(IndirectRef, PdfObject)> {
     let offset = tokenizer.pos();
     let (obj_num, gen_num) = parse_indirect_header(tokenizer)?;
-    let obj = parse_indirect_body(tokenizer, offset)?;
-    Ok((
-        IndirectRef {
-            obj_num: obj_num as u32,
-            gen_num,
-        },
-        obj,
-    ))
+    let iref = IndirectRef {
+        obj_num: obj_num as u32,
+        gen_num,
+    };
+    let obj = parse_indirect_body(tokenizer, offset, &iref)?;
+    Ok((iref, obj))
 }
 
 pub(crate) fn parse_indirect_header(tokenizer: &mut Tokenizer<'_>) -> Result<(i64, u16)> {
@@ -155,8 +178,9 @@ pub(crate) fn parse_indirect_header(tokenizer: &mut Tokenizer<'_>) -> Result<(i6
 pub(crate) fn parse_indirect_body(
     tokenizer: &mut Tokenizer<'_>,
     offset: usize,
+    iref: &IndirectRef,
 ) -> Result<PdfObject> {
-    let obj = parse_object(tokenizer)?;
+    let obj = parse_object_of(tokenizer, iref)?;
 
     // Check for stream
     let saved = tokenizer.pos();
