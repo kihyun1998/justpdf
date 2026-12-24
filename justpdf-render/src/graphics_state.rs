@@ -143,7 +143,7 @@ impl Matrix {
 
 /// The deepest nesting of Form XObjects and Type3 glyphs drawn; the next level
 /// is skipped.
-pub(crate) const MAX_XOBJECT_DEPTH: u32 = 10;
+pub(crate) const MAX_NESTING_DEPTH: u32 = 10;
 
 /// The font `Tf` selected: its dictionary's reference, or for a direct
 /// dictionary, what holds the `/Font` entry and its name there.

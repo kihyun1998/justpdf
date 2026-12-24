@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Obj, Plain, Stream, page, page_with_forms};
+use common::{Obj, Plain, Stream, bounds, numbers, page, page_with_forms};
 use justpdf_core::PdfDocument;
 use justpdf_render::render_page_to_svg;
 use roxmltree::{Document, Node};
@@ -14,13 +14,6 @@ type Rect = [f64; 4];
 type Matrix = [f64; 6];
 
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-
-fn numbers(s: &str) -> Vec<f64> {
-    s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse().unwrap())
-        .collect()
-}
 
 fn apply([a, b, c, d, e, f]: Matrix, [x, y]: [f64; 2]) -> [f64; 2] {
     [a * x + c * y + e, b * x + d * y + f]
@@ -80,10 +73,7 @@ fn clip_path_corners(node: Node, space: Matrix) -> Vec<[f64; 2]> {
 }
 
 fn clip_path_box(node: Node, space: Matrix) -> Rect {
-    let own = clip_path_corners(node, space).into_iter().fold(
-        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
-        |r: Rect, [x, y]| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)],
-    );
+    let own = bounds(clip_path_corners(node, space));
     match clip_path(node) {
         Some(outer) => intersect(own, clip_path_box(outer, space)),
         None => own,

@@ -82,6 +82,31 @@ fn a_flate_stencil_mask_paints_only_its_marked_samples() {
     assert_eq!(rgb(&doc, 75, 50), WHITE);
 }
 
+#[test]
+fn a_stencil_mask_paints_at_the_fill_alpha_as_a_path_does() {
+    let dict = "/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true";
+    for (alpha, colour, expected) in [
+        ("0.5", "0 g", [128, 128, 128]),
+        ("0.5", "1 0 0 rg", [255, 128, 128]),
+        ("0.2", "0 g", [204, 204, 204]),
+        ("1", "1 0 0 rg", RED),
+        ("0", "0 g", WHITE),
+    ] {
+        let doc = page(
+            &format!("<< /XObject << /Im0 5 0 R >> /ExtGState << /G0 << /ca {alpha} >> >> >>"),
+            &format!("/G0 gs {colour} 0 0 50 100 re f q 50 0 0 100 50 0 cm /Im0 Do Q"),
+            vec![Stream(dict, "\0")],
+        );
+        for (x, painted) in [(25, "path"), (75, "stencil")] {
+            let got = rgb(&doc, x, 50);
+            assert!(
+                (0..3).all(|c| got[c].abs_diff(expected[c]) <= 1),
+                "{painted}, {colour} at {alpha}: {got:?} is not {expected:?}"
+            );
+        }
+    }
+}
+
 fn red_jpeg() -> Vec<u8> {
     let mut buf = std::io::Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 95)

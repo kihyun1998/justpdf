@@ -18,7 +18,7 @@ use justpdf_core::page::{PageInfo, Rect};
 
 use crate::error::{RenderError, Result};
 use crate::graphics_state::{
-    FontKey, GraphicsState, LineCap, LineJoin, MAX_XOBJECT_DEPTH, Matrix, PdfBlendMode,
+    FontKey, GraphicsState, LineCap, LineJoin, MAX_NESTING_DEPTH, Matrix, PdfBlendMode,
 };
 use crate::optional_content;
 use crate::resources::{ResourceScopes, Resources};
@@ -63,7 +63,7 @@ pub struct SvgRenderer<'a> {
     /// Stack of clip path IDs.
     clip_id_stack: Vec<Option<String>>,
     /// How many Form XObjects and Type3 glyphs are being executed.
-    xobject_depth: u32,
+    nesting_depth: u32,
     /// Form XObjects and Type3 glyphs being executed, outermost first.
     running_streams: Vec<IndirectRef>,
     /// Whether the stream being executed describes a shape, as a Type3
@@ -103,7 +103,7 @@ impl<'a> SvgRenderer<'a> {
             id_counter: 0,
             active_clip_id: None,
             clip_id_stack: Vec::new(),
-            xobject_depth: 0,
+            nesting_depth: 0,
             running_streams: Vec::new(),
             shape_only: false,
             oc_config: optional_content::default_config(doc),
@@ -1146,17 +1146,17 @@ impl<'a> SvgRenderer<'a> {
 
     /// Runs `f` with the Form XObject or Type3 glyph `stream` recorded as being
     /// executed, inside the scope of its `resources`. Does nothing when `stream`
-    /// is being executed already or is nested past `MAX_XOBJECT_DEPTH`.
+    /// is being executed already or is nested past `MAX_NESTING_DEPTH`.
     fn with_form_or_glyph(
         &mut self,
         stream: &IndirectRef,
         resources: Option<Resources>,
         f: impl FnOnce(&mut Self),
     ) {
-        if self.xobject_depth > MAX_XOBJECT_DEPTH || self.running_streams.contains(stream) {
+        if self.nesting_depth > MAX_NESTING_DEPTH || self.running_streams.contains(stream) {
             return;
         }
-        self.xobject_depth += 1;
+        self.nesting_depth += 1;
         self.running_streams.push(stream.clone());
         let entered = resources.is_some();
         if let Some(resources) = resources {
@@ -1167,7 +1167,7 @@ impl<'a> SvgRenderer<'a> {
             self.resources.leave();
         }
         self.running_streams.pop();
-        self.xobject_depth -= 1;
+        self.nesting_depth -= 1;
     }
 
     fn resolve_xobject(&mut self, name: &[u8]) -> Result<Option<XObjectData>> {

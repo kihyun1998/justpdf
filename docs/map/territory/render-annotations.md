@@ -21,7 +21,7 @@ Read from the source and the issues cited; no decision record states it.
   - Until #206 only the form's own `/Matrix` applied (measured: a highlight at `[100 500 300 520]` with Matrix `[1 0 0 1 -100 -500]` was drawn at page `(0..200, 0..20)`).
 - **Clipped to `/BBox`** in form space (`clip_to_bbox`): the BBox rectangle through `/Matrix × A × CTM`, intersected with any clip already set. Popping the graphics state after each annotation restores the clip (#50). Until #50 the device clip mask was saved and restored by hand around each annotation.
 - Page-content `Do` does not map onto a `/Rect`, but since #365 it clips to `/BBox` through the same `clip_to_bbox` ([Render clipping](render-clipping.md)). An appearance is not reached through `do_xobject`, so it is clipped once.
-- The appearance form is drawn in its own `/Resources` scope, else the page's — [resource name scope](../invariant/resource-scope.md). It is not entered through `with_running_stream` and does not count toward `xobject_depth`; a form it draws with `Do` does (inferred, `render_annotations`).
+- The appearance form is drawn in its own `/Resources` scope, else the page's — [resource name scope](../invariant/resource-scope.md). It is not entered through `with_running_stream` and does not count toward `nesting_depth`; a form it draws with `Do` does (inferred, `render_annotations`).
 - An annotation whose `/OC` is hidden under the default configuration is not drawn (`ocg::is_oc_visible`, #44) — [optional content](optional-content.md).
 
 ## Code

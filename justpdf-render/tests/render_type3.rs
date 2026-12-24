@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Obj, Plain, RED, Stream, WHITE, page, pixels};
+use common::{Obj, Plain, RED, Stream, WHITE, bounds, numbers, page, pixels};
 use justpdf_core::PdfDocument;
 use justpdf_render::render_page_to_svg;
 use roxmltree::{Document, Node};
@@ -65,21 +65,6 @@ const BAR: &str = "1000 0 0 0 1000 1000 d1 0 0 200 1000 re f";
 /// Shows `(A)` in red at 50 pt from (10, 40): [`BAR`] paints [`BAR_BOX`].
 const SHOW_A: &str = "1 0 0 rg BT /F1 50 Tf 10 40 Td (A) Tj ET";
 const BAR_BOX: Rect = [10.0, 40.0, 20.0, 90.0];
-
-fn numbers(s: &str) -> Vec<f64> {
-    s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse().unwrap())
-        .collect()
-}
-
-fn bounds(points: impl IntoIterator<Item = [f64; 2]>) -> Rect {
-    points
-        .into_iter()
-        .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, [x, y]| {
-            [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)]
-        })
-}
 
 /// What a path element of a rectangle, or of a stroked horizontal or vertical
 /// line, paints.
@@ -436,6 +421,21 @@ fn a_d1_glyph_strokes_in_the_fill_pattern_and_alpha_of_the_text() {
         "/G0 gs 1 0 0 rg BT /F1 40 Tf 10 40 Td (A) Tj ET",
         &[line],
         vec![],
+    );
+    assert_raster_paints(&doc, &[([255, 128, 128], [10.0, 40.0, 50.0, 80.0])]);
+}
+
+#[test]
+fn a_d1_glyph_paints_a_stencil_image_in_the_colour_and_alpha_of_the_text() {
+    let doc = show_with(
+        "/Resources << /XObject << /Im 7 0 R >> >>",
+        "/ExtGState << /G0 << /ca 0.5 >> >>",
+        "/G0 gs 1 0 0 rg BT /F1 40 Tf 10 40 Td (A) Tj ET",
+        &["1000 0 0 0 1000 1000 d1 1000 0 0 1000 0 0 cm /Im Do"],
+        vec![Stream(
+            "/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true",
+            "\0",
+        )],
     );
     assert_raster_paints(&doc, &[([255, 128, 128], [10.0, 40.0, 50.0, 80.0])]);
 }

@@ -22,7 +22,7 @@ use crate::device::PixmapDevice;
 use crate::error::{RenderError, Result};
 use crate::glyph_cache::GlyphCache;
 use crate::graphics_state::{
-    FontKey, GraphicsState, LineCap, LineJoin, MAX_XOBJECT_DEPTH, Matrix, PatternSelection,
+    FontKey, GraphicsState, LineCap, LineJoin, MAX_NESTING_DEPTH, Matrix, PatternSelection,
     PdfBlendMode, SharedMask, SoftMask, SoftMaskSubtype,
 };
 use crate::optional_content;
@@ -71,7 +71,7 @@ pub struct RenderInterpreter<'a> {
     path_builder: Option<PathBuilder>,
     pending_clip: Option<FillRule>,
     /// How many Form XObjects and Type3 glyphs are being executed.
-    xobject_depth: u32,
+    nesting_depth: u32,
     /// The `state_stack` depth `Q` cannot pop below: that on entry to the
     /// content stream being executed.
     state_floor: usize,
@@ -109,7 +109,7 @@ impl<'a> RenderInterpreter<'a> {
             stream_start: StreamStart::of(&GraphicsState::default()),
             path_builder: None,
             pending_clip: None,
-            xobject_depth: 0,
+            nesting_depth: 0,
             state_floor: 0,
             combined_mask: None,
             running_streams: Vec::new(),
@@ -1333,19 +1333,19 @@ impl<'a> RenderInterpreter<'a> {
 
     /// Runs `f` with the Form XObject or Type3 glyph `stream` recorded as being
     /// executed, inside the scope of its `resources`. Does nothing when `stream`
-    /// is being executed already or is nested past `MAX_XOBJECT_DEPTH`.
+    /// is being executed already or is nested past `MAX_NESTING_DEPTH`.
     fn with_form_or_glyph(
         &mut self,
         stream: &IndirectRef,
         resources: Option<Resources>,
         f: impl FnOnce(&mut Self),
     ) {
-        if self.xobject_depth > MAX_XOBJECT_DEPTH {
+        if self.nesting_depth > MAX_NESTING_DEPTH {
             return;
         }
-        self.xobject_depth += 1;
+        self.nesting_depth += 1;
         self.with_running_stream(Some(stream), |this| this.with_resources(resources, f));
-        self.xobject_depth -= 1;
+        self.nesting_depth -= 1;
     }
 
     /// Runs `f` inside the scope of `resources`, or in the current one when
@@ -1547,7 +1547,7 @@ impl<'a> RenderInterpreter<'a> {
             })
             .unwrap_or(false);
 
-        let fill_color = self.state.fill_color_rgba();
+        let [r, g, b, _] = self.state.fill_color_rgba();
         let mut rgba = vec![0u8; pixel_count * 4];
 
         // Unpack bits: the data is 1 bit per pixel, packed MSB first
@@ -1564,10 +1564,7 @@ impl<'a> RenderInterpreter<'a> {
             let paint = if invert { bit == 1 } else { bit == 0 };
 
             if paint {
-                rgba[i * 4] = fill_color[0];
-                rgba[i * 4 + 1] = fill_color[1];
-                rgba[i * 4 + 2] = fill_color[2];
-                rgba[i * 4 + 3] = fill_color[3];
+                rgba[i * 4..i * 4 + 4].copy_from_slice(&[r, g, b, 255]);
             }
             // else: transparent (0,0,0,0)
         }

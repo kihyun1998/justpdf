@@ -95,5 +95,22 @@ pub fn rgb(doc: &PdfDocument, x: u32, y: u32) -> [u8; 3] {
     [px.data[i], px.data[i + 1], px.data[i + 2]]
 }
 
+/// The numbers of an SVG attribute, such as a path's `d` or a `transform`.
+pub fn numbers(s: &str) -> Vec<f64> {
+    s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+        .collect()
+}
+
+/// The smallest box around `points`, as [x0, y0, x1, y1].
+pub fn bounds(points: impl IntoIterator<Item = [f64; 2]>) -> [f64; 4] {
+    points
+        .into_iter()
+        .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, [x, y]| {
+            [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)]
+        })
+}
+
 pub const RED: [u8; 3] = [255, 0, 0];
 pub const WHITE: [u8; 3] = [255, 255, 255];
