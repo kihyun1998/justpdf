@@ -11,7 +11,6 @@ use justpdf_core::font::{
     EncodingCMap, FontInfo, ToUnicodeCMap, descendant_font, parse_font_info, resolve_font_entries,
     type0_encoding_cmap,
 };
-use justpdf_core::image;
 use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::ocg::OCConfig;
 use justpdf_core::page::{PageInfo, Rect};
@@ -20,6 +19,7 @@ use crate::error::{RenderError, Result};
 use crate::graphics_state::{
     FontKey, GraphicsState, LineCap, LineJoin, MAX_NESTING_DEPTH, Matrix, PdfBlendMode,
 };
+use crate::image_pixels::{image_pixels, inline_image_dict};
 use crate::optional_content;
 use crate::resources::{ResourceScopes, Resources};
 use crate::type3::{Type3Glyphs, sets_colour};
@@ -700,8 +700,15 @@ impl<'a> SvgRenderer<'a> {
                 }
             }
 
-            // --- Inline image (skip for SVG) ---
-            "BI" => {}
+            // --- Inline image ---
+            "BI" => {
+                if let Some(Operand::InlineImage { dict, data }) = operands.first()
+                    && !data.is_empty()
+                {
+                    let dict = inline_image_dict(dict, &self.resources, self.doc);
+                    let _ = self.render_image(&dict, data);
+                }
+            }
 
             // --- Marked content: a hidden /OC section draws nothing through its matching EMC ---
             "BDC" => {
@@ -745,14 +752,14 @@ impl<'a> SvgRenderer<'a> {
         transform_attr(&self.effective_transform())
     }
 
-    fn fill_color_svg(&self) -> String {
+    fn fill_rgb(&self) -> [u8; 3] {
         let rgb = self.state.fill_color.to_rgb(&self.state.fill_cs);
-        format!(
-            "rgb({},{},{})",
-            (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-        )
+        rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
+    fn fill_color_svg(&self) -> String {
+        let [r, g, b] = self.fill_rgb();
+        format!("rgb({r},{g},{b})")
     }
 
     fn stroke_color_svg(&self) -> String {
@@ -1200,27 +1207,15 @@ impl<'a> SvgRenderer<'a> {
     }
 
     fn render_image(&mut self, dict: &PdfDict, data: &[u8]) -> Result<()> {
-        let decoded = image::decode_image(data, dict, self.doc).map_err(RenderError::Core)?;
-
-        let rgba_data = image_to_rgba(&decoded);
-        let w = decoded.width;
-        let h = decoded.height;
+        let image = image_pixels(dict, data, self.fill_rgb(), self.doc)?;
+        let (w, h) = (image.width, image.height);
 
         // Encode as PNG, then base64
-        let png_bytes = encode_rgba_to_png(&rgba_data, w, h);
+        let png_bytes = encode_rgba_to_png(&image.rgba, w, h);
         let b64 = base64_encode(&png_bytes);
 
-        // PDF images are placed in a 1x1 unit square, scaled by the CTM
-        let image_transform = Matrix {
-            a: 1.0 / w as f64,
-            b: 0.0,
-            c: 0.0,
-            d: -1.0 / h as f64,
-            e: 0.0,
-            f: 1.0,
-        };
-
-        let full_transform = image_transform
+        let full_transform = image
+            .to_unit_square()
             .concat(&self.state.ctm)
             .concat(&self.page_transform);
 
@@ -1460,14 +1455,6 @@ fn extract_font_family(info: &FontInfo) -> String {
     };
     // Replace common separators
     name.replace([',', '-'], " ")
-}
-
-/// Convert decoded image data to RGBA.
-fn image_to_rgba(img: &image::DecodedImage) -> Vec<u8> {
-    img.to_rgb8()
-        .chunks_exact(3)
-        .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-        .collect()
 }
 
 /// Encode RGBA data as PNG bytes (minimal encoder without external crate).

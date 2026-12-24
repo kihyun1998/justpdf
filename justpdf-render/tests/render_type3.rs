@@ -454,6 +454,29 @@ fn a_d1_glyph_paints_a_stencil_image_in_the_colour_and_alpha_of_the_text() {
     assert_raster_paints(&doc, &[([255, 128, 128], [10.0, 40.0, 50.0, 80.0])]);
 }
 
+#[test]
+fn a_glyph_drawn_with_an_inline_stencil_paints_in_the_colour_of_the_text() {
+    let doc = show(
+        "1 0 0 rg BT /F1 40 Tf 10 40 Td (AA) Tj ET",
+        &["1000 0 0 0 1000 1000 d1 500 0 0 1000 0 0 cm BI /W 1 /H 1 /IM true ID \0 EI"],
+    );
+    let boxes = [[10.0, 40.0, 30.0, 80.0], [50.0, 40.0, 70.0, 80.0]];
+    assert_raster_paints(&doc, &boxes.map(|b| (RED, b)));
+
+    let svg = render_page_to_svg(&doc, 0).unwrap();
+    let parsed = Document::parse(&svg).unwrap();
+    let placed: Vec<Rect> = parsed
+        .descendants()
+        .filter(|n| n.tag_name().name() == "image")
+        .map(|n| {
+            let m = numbers(n.attribute("transform").unwrap());
+            bounds([[m[4], 100.0 - m[5]], [m[4] + m[0], 100.0 - m[5] - m[3]]])
+                .map(|v| (v * 1000.0).round() / 1000.0)
+        })
+        .collect();
+    assert_eq!(placed, boxes, "{svg}");
+}
+
 /// A 200-unit cell in glyph space is 10 pt wide on the page.
 #[test]
 fn a_pattern_a_d0_glyph_sets_is_placed_in_the_glyph() {

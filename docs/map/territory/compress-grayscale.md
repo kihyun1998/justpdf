@@ -15,7 +15,7 @@ Turns colour image XObjects into grayscale JPEGs at a fixed quality of 65, and r
 - Operators other than the four are written back with `ContentOp::write_to`, so they read back the same (`test_grayscale_keeps_other_operators_unchanged`, #29). Before #29 its own `write_operand` did not escape names, rounded reals to 4 decimal places, and kept only `"BI "` of an inline image.
 - New gray values are written by `write_gray`: rounded to 4 decimal places, then through `object::write_real` (always a decimal point, NaN → `0.0`, ±Inf → ±`f32::MAX`) (`test_gray_values_read_back_as_reals`). Before #29 a value close to an integer was written as an integer and others with `{:.4}`, so an infinite input became `inf g` — [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md).
 - **Each `/Contents` stream is parsed on its own**, not joined with its siblings. The parser drops operands left over at the end of a stream (`ContentParser::next_op`, "Leftover operands without operator"), so when an operator's operands sit in one stream and the operator in the next, rewriting the first stream loses them (inferred, read at 88b2a08; it bites only a stream that also holds one of the four operators).
-- The gray weights are Rec.601, while the renderer's luminosity soft masks use Rec.709 (`0.2126`, `0.7152`, `0.0722` in `apply_image_smask` and `pixmap_to_mask`, `justpdf-render/src/interpreter.rs`).
+- The gray weights are Rec.601, while the renderer's luminosity soft masks use Rec.709 (`0.2126`, `0.7152`, `0.0722` in `Coverage::of`, `justpdf-render/src/image_pixels.rs`, and `pixmap_to_mask`, `interpreter.rs`).
 - **Input bounds**: none of its own; it handles every image stream and every page content stream, at whatever size they decode to.
 
 ## Code

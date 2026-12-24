@@ -11,7 +11,6 @@ use justpdf_core::font::{
     resolve_font_entries, type0_encoding_cmap,
 };
 use justpdf_core::function::PdfFunction;
-use justpdf_core::image;
 use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::ocg::OCConfig;
 use justpdf_core::page::PageInfo;
@@ -25,6 +24,7 @@ use crate::graphics_state::{
     FontKey, GraphicsState, LineCap, LineJoin, MAX_NESTING_DEPTH, Matrix, PatternSelection,
     PdfBlendMode, SharedMask, SoftMask, SoftMaskSubtype,
 };
+use crate::image_pixels::{image_pixels, inline_image_dict};
 use crate::optional_content;
 use crate::resources::{ResourceScopes, Resources};
 use crate::type3::{Type3Glyphs, sets_colour};
@@ -930,8 +930,11 @@ impl<'a> RenderInterpreter<'a> {
 
             // --- Inline image ---
             "BI" => {
-                if let Some(Operand::InlineImage { dict, data }) = operands.first() {
-                    self.render_inline_image(dict, data)?;
+                if let Some(Operand::InlineImage { dict, data }) = operands.first()
+                    && !data.is_empty()
+                {
+                    let dict = inline_image_dict(dict, &self.resources, self.doc);
+                    let _ = self.render_image(&dict, data);
                 }
             }
 
@@ -1432,298 +1435,37 @@ impl<'a> RenderInterpreter<'a> {
     }
 
     fn render_image(&mut self, dict: &PdfDict, data: &[u8]) -> Result<()> {
-        let info = image::image_info(dict);
-
-        // Check for ImageMask (stencil mask)
-        if let Some(ref img_info) = info
-            && img_info.is_mask
-        {
-            return self.render_image_mask(img_info, data, dict);
-        }
-
-        let decoded = image::decode_image(data, dict, self.doc).map_err(RenderError::Core)?;
-
-        // Convert decoded image to RGBA
-        let w = decoded.width;
-        let h = decoded.height;
-        let Some(size) = drawable_image_size(w, h) else {
+        let [r, g, b, _] = self.state.fill_color_rgba();
+        let mut image = image_pixels(dict, data, [r, g, b], self.doc)?;
+        let Some(size) = tiny_skia::IntSize::from_wh(image.width, image.height) else {
             return Ok(());
         };
-        let mut rgba_data = image_to_rgba(&decoded);
-
-        // Apply SMask if present on the image dict
-        if let Some(PdfObject::Reference(smask_ref)) = dict.get(b"SMask") {
-            let smask_ref = smask_ref.clone();
-            if let Ok(smask_obj) = self.doc.resolve(&smask_ref)
-                && let PdfObject::Stream {
-                    dict: smask_dict,
-                    data: smask_data,
-                } = smask_obj
-            {
-                self.apply_image_smask(&mut rgba_data, w, h, &smask_dict, &smask_data);
-            }
-        }
-
-        // Apply Mask (explicit mask) if present — a 1-bit image defining transparency
-        if let Some(PdfObject::Reference(mask_ref)) = dict.get(b"Mask") {
-            let mask_ref = mask_ref.clone();
-            if let Ok(mask_obj) = self.doc.resolve(&mask_ref)
-                && let PdfObject::Stream {
-                    dict: mask_dict,
-                    data: mask_data,
-                } = mask_obj
-            {
-                self.apply_image_explicit_mask(&mut rgba_data, w, h, &mask_dict, &mask_data);
-            }
-        }
-
-        let has_own_mask = dict.get(b"SMask").is_some() || dict.get(b"Mask").is_some();
-        if has_own_mask {
-            premultiply(&mut rgba_data);
-        }
-
-        let img_pixmap = match tiny_skia::Pixmap::from_vec(rgba_data, size) {
-            Some(p) => p,
-            None => return Ok(()),
-        };
-
-        // PDF images are placed in a 1x1 unit square, scaled by the CTM
-        let image_transform = Matrix {
-            a: 1.0 / w as f64,
-            b: 0.0,
-            c: 0.0,
-            d: -1.0 / h as f64, // flip Y (PDF images are top-down)
-            e: 0.0,
-            f: 1.0,
-        };
-
-        let full_transform = image_transform
+        let full_transform = image
+            .to_unit_square()
             .concat(&self.state.ctm)
             .concat(&self.page_transform);
 
+        if image.has_own_mask {
+            premultiply(&mut image.rgba);
+        }
+        let Some(pixmap) = Pixmap::from_vec(image.rgba, size) else {
+            return Ok(());
+        };
+
         let bm = self.blend_mode();
-        let mask = if has_own_mask {
+        let mask = if image.has_own_mask {
             self.state.clip.clone()
         } else {
             self.draw_mask()
         };
         self.device.draw_image(
-            &img_pixmap.as_ref(),
+            &pixmap.as_ref(),
             full_transform.to_skia(),
             self.state.fill_alpha as f32,
             bm,
             mask.as_ref().map(SharedMask::mask),
         );
 
-        Ok(())
-    }
-
-    /// Render a 1-bit image mask (stencil mask): paint current fill color
-    /// where mask bits are set.
-    fn render_image_mask(
-        &mut self,
-        info: &image::ImageInfo,
-        data: &[u8],
-        dict: &PdfDict,
-    ) -> Result<()> {
-        let w = info.width;
-        let h = info.height;
-        let Some(size) = drawable_image_size(w, h) else {
-            return Ok(());
-        };
-        let pixel_count = w as usize * h as usize;
-
-        // Decode the mask data if it has filters
-        let decoded_data = match dict.get(b"Filter") {
-            Some(_) => match image::decode_image(data, dict, self.doc) {
-                Ok(img) => img.data,
-                Err(_) => data.to_vec(),
-            },
-            None => data.to_vec(),
-        };
-
-        // Get the Decode array to determine polarity
-        // Default for ImageMask: [0 1] means 0=paint, 1=mask (transparent)
-        let invert = dict
-            .get_array(b"Decode")
-            .map(|arr| {
-                let d0 = arr.first().and_then(|o| o.as_f64()).unwrap_or(0.0);
-                d0 != 0.0 // [1 0] means inverted
-            })
-            .unwrap_or(false);
-
-        let [r, g, b, _] = self.state.fill_color_rgba();
-        let mut rgba = vec![0u8; pixel_count * 4];
-
-        // Unpack bits: the data is 1 bit per pixel, packed MSB first
-        for i in 0..pixel_count {
-            let byte_idx = i / 8;
-            let bit_idx = 7 - (i % 8);
-            let bit = if byte_idx < decoded_data.len() {
-                (decoded_data[byte_idx] >> bit_idx) & 1
-            } else {
-                0
-            };
-
-            // Determine if this pixel should be painted
-            let paint = if invert { bit == 1 } else { bit == 0 };
-
-            if paint {
-                rgba[i * 4..i * 4 + 4].copy_from_slice(&[r, g, b, 255]);
-            }
-            // else: transparent (0,0,0,0)
-        }
-
-        let img_pixmap = match tiny_skia::Pixmap::from_vec(rgba, size) {
-            Some(p) => p,
-            None => return Ok(()),
-        };
-
-        let image_transform = Matrix {
-            a: 1.0 / w as f64,
-            b: 0.0,
-            c: 0.0,
-            d: -1.0 / h as f64,
-            e: 0.0,
-            f: 1.0,
-        };
-
-        let full_transform = image_transform
-            .concat(&self.state.ctm)
-            .concat(&self.page_transform);
-
-        let bm = self.blend_mode();
-        let mask = self.draw_mask();
-        self.device.draw_image(
-            &img_pixmap.as_ref(),
-            full_transform.to_skia(),
-            self.state.fill_alpha as f32,
-            bm,
-            mask.as_ref().map(SharedMask::mask),
-        );
-
-        Ok(())
-    }
-
-    /// Apply an SMask (soft mask) from the image's own /SMask entry to the RGBA data.
-    fn apply_image_smask(
-        &mut self,
-        rgba: &mut [u8],
-        w: u32,
-        h: u32,
-        smask_dict: &PdfDict,
-        smask_data: &[u8],
-    ) {
-        let smask_decoded = match image::decode_image(smask_data, smask_dict, self.doc) {
-            Ok(img) => img,
-            Err(_) => return,
-        };
-
-        let pixel_count = w as usize * h as usize;
-        let mask_pixels = smask_decoded.data;
-
-        // SMask is typically a grayscale image — use its values as alpha
-        for i in 0..pixel_count {
-            let mask_val = if smask_decoded.components == 1 {
-                // Grayscale: direct alpha value
-                if smask_decoded.bpc == 8 {
-                    mask_pixels.get(i).copied().unwrap_or(255)
-                } else if smask_decoded.bpc == 1 {
-                    if mask_pixels.get(i).copied().unwrap_or(255) != 0 {
-                        255
-                    } else {
-                        0
-                    }
-                } else {
-                    mask_pixels.get(i).copied().unwrap_or(255)
-                }
-            } else {
-                // Multi-component: use luminosity
-                let idx = i * smask_decoded.components as usize;
-                let r = mask_pixels.get(idx).copied().unwrap_or(255) as f32;
-                let g = mask_pixels.get(idx + 1).copied().unwrap_or(255) as f32;
-                let b = mask_pixels.get(idx + 2).copied().unwrap_or(255) as f32;
-                (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 255.0) as u8
-            };
-
-            // Multiply existing alpha with mask value
-            let existing_alpha = rgba[i * 4 + 3] as u16;
-            rgba[i * 4 + 3] = ((existing_alpha * mask_val as u16) / 255) as u8;
-        }
-    }
-
-    /// Apply an explicit /Mask image (1-bit transparency mask) to the RGBA data.
-    fn apply_image_explicit_mask(
-        &mut self,
-        rgba: &mut [u8],
-        w: u32,
-        h: u32,
-        mask_dict: &PdfDict,
-        mask_data: &[u8],
-    ) {
-        let mask_decoded = match image::decode_image(mask_data, mask_dict, self.doc) {
-            Ok(img) => img,
-            Err(_) => return,
-        };
-
-        let pixel_count = w as usize * h as usize;
-
-        // Scale mask to image dimensions if different
-        let mask_w = mask_decoded.width as usize;
-        let mask_h = mask_decoded.height as usize;
-        let img_w = w as usize;
-        let img_h = h as usize;
-
-        for y in 0..img_h {
-            for x in 0..img_w {
-                let i = y * img_w + x;
-                if i >= pixel_count {
-                    break;
-                }
-
-                // Map to mask coordinates, computed in u64.
-                let mx = if mask_w > 0 {
-                    x as u64 * mask_w as u64 / img_w as u64
-                } else {
-                    0
-                };
-                let my = if mask_h > 0 {
-                    y as u64 * mask_h as u64 / img_h as u64
-                } else {
-                    0
-                };
-                let Ok(mi) = usize::try_from(my * mask_w as u64 + mx) else {
-                    continue;
-                };
-
-                let mask_bit = if mask_decoded.bpc == 1 {
-                    // 1-bit packed
-                    let byte_idx = mi / 8;
-                    let bit_idx = 7 - (mi % 8);
-                    if byte_idx < mask_decoded.data.len() {
-                        (mask_decoded.data[byte_idx] >> bit_idx) & 1
-                    } else {
-                        1
-                    }
-                } else {
-                    // 8bpc or higher
-                    if mi < mask_decoded.data.len() {
-                        if mask_decoded.data[mi] > 127 { 1 } else { 0 }
-                    } else {
-                        1
-                    }
-                };
-
-                // In PDF, mask bit 0 = paint (opaque), 1 = do not paint (transparent)
-                if mask_bit == 1 {
-                    rgba[i * 4 + 3] = 0; // transparent
-                }
-            }
-        }
-    }
-
-    fn render_inline_image(&mut self, _dict: &[(Vec<u8>, Operand)], _data: &[u8]) -> Result<()> {
-        // TODO: implement inline image rendering
         Ok(())
     }
 
@@ -2673,7 +2415,6 @@ enum XObjectData {
     },
 }
 
-/// Convert decoded image data to RGBA bytes.
 /// An annotation's decoded appearance stream: its reference (when it is
 /// indirect), dictionary and content.
 struct Appearance {
@@ -2703,21 +2444,6 @@ fn form_matrix(dict: &PdfDict) -> Matrix {
 /// onto `rect`; `None` when its box is degenerate.
 fn appearance_mapping(dict: &PdfDict, rect: &justpdf_core::page::Rect) -> Option<Matrix> {
     justpdf_core::annot::placement::appearance_matrix(dict, rect).map(matrix_of)
-}
-
-/// The pixmap size of a `w` × `h` image that is drawn: `None` when
-/// `image::rgba_len` refuses it (a side of 0, or an RGBA buffer over
-/// `i32::MAX` bytes).
-fn drawable_image_size(w: u32, h: u32) -> Option<tiny_skia::IntSize> {
-    image::rgba_len(w, h)?;
-    tiny_skia::IntSize::from_wh(w, h)
-}
-
-fn image_to_rgba(img: &image::DecodedImage) -> Vec<u8> {
-    img.to_rgb8()
-        .chunks_exact(3)
-        .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-        .collect()
 }
 
 /// tiny-skia takes pixels whose colour is multiplied by their alpha.

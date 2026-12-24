@@ -41,5 +41,5 @@ From reading the source and the unit tests in `content/mod.rs`; nothing in a rec
 
 ## Known holes / open
 - Array and dictionary nesting has no depth limit; a crafted content stream of about 100 KB of `[` aborts the process in any consumer (measured, above). Not tracked by an issue.
-- An inline image with no terminating `EI` silently takes the rest of the stream as consumed and yields empty data (inferred).
+- An inline image with no terminating `EI` silently takes the rest of the stream as consumed and yields empty data (inferred). So does one whose `EI` follows its data with no whitespace, such as `/F /AHx … 00>EI`, which PDFium reads: it runs on to the next `EI` that has whitespace before it, and without one it has no data, which the renderers skip (*measured* 2026-12-24, #42 check-it).
 - Operands written before `BI` are discarded (inferred).

@@ -34,4 +34,4 @@ Each of these was *measured* on 2026-11-01:
 - The direction at each site was the maintainer's call where one was asked: #433 chose 8 over skipping the shading, and #459 chose MuPDF's 1..=16 over the spec's set.
 
 ## Where it will recur
-**A function that reads an integer from a dictionary and uses it as a number of bits.** Command: `rg -n 'BitsPer|b"BPC"' justpdf-*/src`. Check the value against the allowed set or range before it reaches a shift, `1 << bits` or a bit reader, and test 0, a negative value and one above the range. Inline images' `/BPC` is not read today, because `render_inline_image` draws nothing. It becomes a fifth site when inline images are drawn (inferred).
+**A function that reads an integer from a dictionary and uses it as a number of bits.** Command: `rg -n 'BitsPer|b"BPC"' justpdf-*/src`. Check the value against the allowed set or range before it reaches a shift, `1 << bits` or a bit reader, and test 0, a negative value and one above the range. An inline image's `/BPC` is no fifth site: `inline_image_dict` renames it to `/BitsPerComponent` for `decode_image` (#42).

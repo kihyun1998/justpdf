@@ -5,16 +5,16 @@ A tiny-skia pixmap holds colours **multiplied by their alpha**: (200, 0, 0) at a
 
 ## Why it is cross-cutting
 Several places write or read pixmap bytes without going through a tiny-skia paint, and none calls another (inferred, read 2026-12-24):
-- `justpdf-render/src/interpreter.rs`, `render_image` — an image with an `/SMask` or `/Mask` entry goes through `premultiply` once both masks are applied; any other image is opaque, where the two forms are equal.
-- `interpreter.rs`, `render_image_mask` — every pixel is the fill colour at alpha 255, or (0, 0, 0, 0), so it needs no multiplication. An alpha between the two would.
+- `justpdf-render/src/interpreter.rs`, `render_image` — `image_pixels` gives straight RGBA; an image with an `/SMask` or `/Mask` entry goes through `premultiply`, and any other is opaque, where the two forms are equal.
+- `justpdf-render/src/image_pixels.rs`, `image_pixels`, for a stencil — every pixel is the fill colour at alpha 255, or (0, 0, 0, 0), so it needs no multiplication. An alpha between the two would.
 - `justpdf-render/src/shading.rs`, `radial_table` — `Color::premultiply`.
 - `shading.rs`, `rasterize_triangle` — writes the vertices' colours as they are. That holds only because `components_to_color` gives alpha 255; `PremultipliedColorU8::from_rgba` returns `None` for a channel above its alpha, and the pixel is then left out.
 - Readers: `interpreter.rs`, `pixmap_to_mask` (a soft mask's luminosity), and `justpdf-render/src/device.rs`, `raw_rgba` and `encode_jpeg`, which hand the multiplied values on ([Raster device](../territory/raster-device.md), *Known holes*).
 
-The SVG renderer is on the other side: `encode_rgba_to_png` takes straight RGBA, so it must not multiply.
+The SVG renderer is on the other side: `encode_rgba_to_png` takes straight RGBA, so it must not multiply (`the_svg_renderer_applies_an_images_own_masks`).
 
 ## Territories it holds in
-- [Render images](../territory/render-images.md) — `premultiply`, `render_image_mask`.
+- [Render images](../territory/render-images.md) — `premultiply`, `image_pixels`.
 - [Render shading](../territory/render-shading.md) — `radial_table`, `rasterize_triangle`, `mask_over`.
 - [Render transparency](../territory/render-transparency.md) — `pixmap_to_mask`.
 - [Raster device](../territory/raster-device.md) — `raw_rgba`, `encode_jpeg`.

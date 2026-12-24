@@ -12,6 +12,7 @@ pub mod error;
 pub mod glyph;
 pub mod glyph_cache;
 pub mod graphics_state;
+mod image_pixels;
 pub mod interpreter;
 mod optional_content;
 pub mod render;

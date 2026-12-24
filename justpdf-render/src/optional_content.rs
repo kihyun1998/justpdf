@@ -53,7 +53,7 @@ pub(crate) fn entry_visible(dict: &PdfDict, doc: &PdfDocument, config: Option<&O
     }
 }
 
-fn operand_to_pdf_object(op: &Operand) -> PdfObject {
+pub(crate) fn operand_to_pdf_object(op: &Operand) -> PdfObject {
     match op {
         Operand::Integer(v) => PdfObject::Integer(*v),
         Operand::Real(v) => PdfObject::Real(*v),
