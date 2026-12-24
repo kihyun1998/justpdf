@@ -597,7 +597,7 @@ fn source_objects(
     doc.object_refs()
         .filter(move |r| Some(r.obj_num) != encrypt_obj_num)
         .map(|r| {
-            let resolved = doc.resolve(&r);
+            let resolved = doc.resolve_held(&r);
             (r, resolved)
         })
 }
@@ -949,7 +949,7 @@ fn deep_copy_object(
             remap.insert(r.obj_num, new_num);
 
             // Resolve and deep-copy
-            let resolved = doc.resolve(r)?;
+            let resolved = doc.resolve_held(r)?;
             let copied = deep_copy_object(writer, doc, &resolved, remap)?;
             writer.set_object(new_num, copied);
 
@@ -1356,9 +1356,61 @@ mod tests {
                 obj_num: object.obj_num,
                 gen_num: object.gen_num,
             };
-            assert_eq!(object.error, doc.resolve(&iref).unwrap_err().to_string());
+            assert_eq!(doc.resolve(&iref).unwrap(), PdfObject::Null);
+            assert_eq!(
+                object.error,
+                format!("object not found: {} {} R", iref.obj_num, iref.gen_num)
+            );
             assert!(modifier.find_object_pub(object.obj_num).is_none());
         }
+    }
+
+    #[test]
+    fn test_an_unused_number_at_offset_0_is_not_listed_as_unreadable() {
+        let objects = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+                       2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n";
+        let mut data = format!("%PDF-1.7\n{objects}");
+        let xref = data.len();
+        let second = data.find("2 0 obj").unwrap();
+        data.push_str(&format!(
+            "xref\n0 4\n0000000000 65535 f \n{:010} 00000 n \n{second:010} 00000 n \n\
+             0000000000 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            9
+        ));
+        let doc = PdfDocument::from_bytes(data.into_bytes()).unwrap();
+        let modifier = DocumentModifier::from_document(&doc).unwrap();
+        assert!(modifier.unreadable_objects().is_empty());
+        assert!(modifier.find_object_pub(2).is_some());
+    }
+
+    #[test]
+    fn test_an_object_missing_from_the_file_is_not_copied_as_null() {
+        let source = PdfDocument::from_bytes(create_test_pdf("Original", 1)).unwrap();
+        let page_num = collect_pages(&source).unwrap()[0].page_ref.obj_num;
+        let mut modifier = DocumentModifier::from_document(&source).unwrap();
+        let mut page = modifier
+            .find_object(page_num)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .clone();
+        page.insert(
+            b"Probe".to_vec(),
+            PdfObject::Reference(IndirectRef {
+                obj_num: 100,
+                gen_num: 0,
+            }),
+        );
+        modifier.set_object(page_num, PdfObject::Dict(page));
+        let data = append_unresolvable_object(&modifier.build().unwrap(), 100, 0);
+        let doc = PdfDocument::from_bytes(data).unwrap();
+
+        assert!(matches!(
+            merge_documents(&[&doc]),
+            Err(crate::error::JustPdfError::ObjectNotFound { obj_num: 100, .. })
+        ));
+        let linearized = crate::writer::linearize::linearize(&doc, false).unwrap();
+        assert!(!linearized.windows(9).any(|w| w == b"100 0 obj"));
     }
 
     #[test]

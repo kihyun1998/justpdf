@@ -348,12 +348,17 @@ fn test_truncated_pdf() {
 #[test]
 fn test_corrupted_xref_bad_offset() {
     let doc = PdfDocument::open(&fixture("corrupted_xref.pdf")).unwrap();
-    // obj 1 has a wrong offset (99999), resolving it should fail
-    let result = doc.resolve(&IndirectRef {
-        obj_num: 1,
-        gen_num: 0,
-    });
-    assert!(result.is_err());
+    // obj 1 has a wrong offset (99999), it is found by its header
+    let catalog = doc
+        .resolve(&IndirectRef {
+            obj_num: 1,
+            gen_num: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        catalog.as_dict().and_then(|d| d.get_name(b"Type")),
+        Some(b"Catalog".as_slice())
+    );
 }
 
 // ============================================================

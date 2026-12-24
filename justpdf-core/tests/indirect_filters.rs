@@ -138,11 +138,11 @@ fn decode_image_picks_the_codec_from_a_filter_given_by_reference() {
     assert_eq!(decode("[7 0 R]"), direct);
 }
 
-fn packed_stream(bodies: &[&str]) -> (String, String, Vec<u8>) {
+fn packed_stream(objects: &[(u32, &str)]) -> (String, String, Vec<u8>) {
     let mut index = String::new();
     let mut content = String::new();
-    for body in bodies {
-        index += &format!("0 {} ", content.len());
+    for (num, body) in objects {
+        index += &format!("{num} {} ", content.len());
         content += body;
         content.push(' ');
     }
@@ -154,7 +154,7 @@ fn packed_stream(bodies: &[&str]) -> (String, String, Vec<u8>) {
         left = *byte;
     }
     (
-        format!("/Type /ObjStm /N {} /First {}", bodies.len(), index.len()),
+        format!("/Type /ObjStm /N {} /First {}", objects.len(), index.len()),
         format!("<< /Predictor 11 /Columns {} >>", payload.len()),
         flate(&row),
     )
@@ -166,7 +166,7 @@ fn catalog() -> (u32, Vec<u8>) {
 
 #[test]
 fn an_object_stream_reads_filters_given_by_reference() {
-    let (entries, parms, data) = packed_stream(&["42"]);
+    let (entries, parms, data) = packed_stream(&[(20, "42")]);
     for (filter, given) in [
         ("7 0 R", "6 0 R"),
         ("[7 0 R]", "[6 0 R]"),
@@ -197,8 +197,8 @@ fn an_object_stream_reads_filters_given_by_reference() {
 
 #[test]
 fn two_object_streams_may_name_their_filter_by_the_same_object() {
-    let (outer, outer_parms, outer_data) = packed_stream(&["42"]);
-    let (inner, inner_parms, inner_data) = packed_stream(&[&outer_parms]);
+    let (outer, outer_parms, outer_data) = packed_stream(&[(20, "42")]);
+    let (inner, inner_parms, inner_data) = packed_stream(&[(21, &outer_parms)]);
     let plain = vec![
         catalog(),
         (
@@ -224,9 +224,9 @@ fn two_object_streams_may_name_their_filter_by_the_same_object() {
 
 #[test]
 fn an_object_stream_whose_filter_leads_back_to_it_reads_it_as_missing() {
-    let content = b"0 0 0 3 42 /FlateDecode";
+    let content = b"20 0 21 3 42 /FlateDecode";
     let holding = |entries: &str, data: &[u8]| {
-        stream_obj(&format!("/Type /ObjStm /N 2 /First 8 {entries}"), data)
+        stream_obj(&format!("/Type /ObjStm /N 2 /First 10 {entries}"), data)
     };
     let own = vec![
         catalog(),
@@ -239,7 +239,7 @@ fn an_object_stream_whose_filter_leads_back_to_it_reads_it_as_missing() {
     let round = vec![
         catalog(),
         (STREAM, holding("/Filter [22 0 R]", &flate(content))),
-        (6, holding("/Filter 21 0 R", content)),
+        (6, holding("/Filter 21 0 R", b"20 0 22 3 42 /FlateDecode")),
     ];
     let round = file(&round, &[(20, STREAM, 0), (21, STREAM, 1), (22, 6, 1)]);
     for (what, bytes) in [("its own object", own), ("a cycle of two", round)] {
@@ -257,7 +257,7 @@ fn an_object_stream_reads_a_filter_of_another_generation_as_missing() {
         catalog(),
         (
             STREAM,
-            stream_obj("/Type /ObjStm /N 1 /First 4 /Filter 7 1 R", b"0 0 42"),
+            stream_obj("/Type /ObjStm /N 1 /First 5 /Filter 7 1 R", b"20 0 42"),
         ),
         (7, b"/FlateDecode".to_vec()),
     ];
@@ -301,11 +301,12 @@ fn nested_object_streams(count: u32) -> PdfDocument {
         } else {
             String::new()
         };
+        let pair = format!("{} 0 ", 10 + 2 * i);
         plain.push((
             11 + 2 * i,
             stream_obj(
-                &format!("/Type /ObjStm /N 1 /First 4 {filter}"),
-                b"0 0 /Crypt",
+                &format!("/Type /ObjStm /N 1 /First {} {filter}", pair.len()),
+                format!("{pair}/Crypt").as_bytes(),
             ),
         ));
         packed.push((10 + 2 * i, 11 + 2 * i, 0));

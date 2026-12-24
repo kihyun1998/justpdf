@@ -151,6 +151,10 @@ pub fn parse_xref_table(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEnt
             let obj_num = start_obj + i;
 
             let entry = match type_char {
+                b'n' if offset_str.parse() == Ok(0u64) => XrefEntry::Free {
+                    next_free: 0,
+                    gen_num: gen_val,
+                },
                 b'n' => XrefEntry::InUse {
                     offset: offset_val,
                     gen_num: gen_val,
@@ -268,6 +272,24 @@ mod tests {
         }
 
         assert_eq!(trailer.get_i64(b"Size"), Some(3));
+    }
+
+    #[test]
+    fn test_an_in_use_entry_at_offset_0_is_free() {
+        let xref_data = b"xref\n\
+            1 3\n\
+            0000000000 00003 n \r\n\
+            0000000001 00000 n \r\n\
+            99999999999999999999 00000 n \r\n\
+            trailer\n\
+            << /Size 4 >>";
+
+        let (entries, _) = parse_xref_table(xref_data, 0).unwrap();
+        let generations: Vec<Option<u16>> = entries
+            .iter()
+            .map(|(_, entry)| entry.defined_generation())
+            .collect();
+        assert_eq!(generations, [None, Some(0), Some(0)]);
     }
 
     #[test]

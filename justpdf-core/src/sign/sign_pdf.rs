@@ -34,7 +34,9 @@ const BYTE_RANGE_PLACEHOLDER: &str = "[0 0000000000 0000000000 0000000000]";
 /// `cert_chain_der`: DER-encoded X.509 certificates (signer first, then intermediates).
 /// `options`: signing options.
 ///
-/// Returns the signed PDF bytes.
+/// Returns the signed PDF bytes, or [`JustPdfError::ObjectNotFound`] when the
+/// form's `/Fields` or a field in it is an object the xref lists but the file
+/// does not hold.
 pub fn sign_pdf(
     pdf_data: &[u8],
     private_key_der: &[u8],
@@ -374,12 +376,12 @@ fn link_field(
     field_ref: &IndirectRef,
 ) -> Result<Linked> {
     let resolve_dict = |r: &IndirectRef| -> Result<PdfDict> {
-        Ok(doc.resolve(r)?.as_dict().cloned().unwrap_or_default())
+        Ok(doc.resolve_held(r)?.as_dict().cloned().unwrap_or_default())
     };
     let resolve_array = |obj: Option<&PdfObject>| -> Result<Vec<PdfObject>> {
         Ok(match obj {
             Some(PdfObject::Array(items)) => items.clone(),
-            Some(PdfObject::Reference(r)) => match doc.resolve(r)? {
+            Some(PdfObject::Reference(r)) => match doc.resolve_held(r)? {
                 PdfObject::Array(items) => items,
                 _ => Vec::new(),
             },

@@ -8,6 +8,7 @@ use crate::error::{JustPdfError, Result};
 use crate::object::{self, IndirectRef, PdfDict, PdfObject};
 use crate::parser::PdfDocument;
 use crate::tokenizer::Tokenizer;
+use crate::tokenizer::reader::is_pdf_regular;
 use crate::xref::{Xref, XrefEntry};
 
 /// Rebuild the cross-reference table by scanning the raw bytes for
@@ -73,7 +74,7 @@ pub fn repair_document(data: Vec<u8>) -> Result<PdfDocument> {
 /// Returns a map from object number to `(byte_offset, generation)`.
 /// If the same object number appears more than once, the *last*
 /// occurrence wins (mirrors incremental-update semantics).
-fn scan_object_headers(data: &[u8]) -> HashMap<u32, (usize, u16)> {
+pub(crate) fn scan_object_headers(data: &[u8]) -> HashMap<u32, (usize, u16)> {
     let mut map: HashMap<u32, (usize, u16)> = HashMap::new();
     let len = data.len();
     let mut i = 0;
@@ -173,19 +174,9 @@ fn match_obj_header(data: &[u8], pos: usize) -> Option<(u32, u16, usize)> {
         return None;
     }
     let after = i + 3;
-    // `obj` must be followed by a delimiter (whitespace, <, [, /) or EOF.
-    if after < len {
-        let ch = data[after];
-        if !(ch == b' '
-            || ch == b'\t'
-            || ch == b'\n'
-            || ch == b'\r'
-            || ch == b'<'
-            || ch == b'['
-            || ch == b'/')
-        {
-            return None; // e.g. "object" — not the keyword we want.
-        }
+    // `obj` must be followed by whitespace, a delimiter or EOF.
+    if after < len && is_pdf_regular(data[after]) {
+        return None; // e.g. "object" — not the keyword we want.
     }
 
     Some((obj_num, gen_num, after))

@@ -3,6 +3,8 @@
 //! `/M` and `/ContactInfo` in the signature dictionary, so `detect_signatures`
 //! finds it and `verify_signature` accepts it (#37).
 
+#[path = "common/missing.rs"]
+mod missing;
 #[path = "common/pdf.rs"]
 mod pdf;
 #[path = "common/signer.rs"]
@@ -12,6 +14,7 @@ use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::object::{IndirectRef, PdfObject};
 use justpdf_core::sign::{SigningOptions, detect_signatures, sign_pdf, verify_signature};
+use missing::without_object;
 use pdf::pdf;
 use signer::{CERT, KEY};
 
@@ -138,6 +141,29 @@ fn existing_fields_are_kept_and_the_name_is_new() {
         assert_eq!(sigs.len(), 1, "{catalog}");
         assert_eq!(sigs[0].field_name, "Signature2", "{catalog}");
     }
+}
+
+#[test]
+fn signing_fails_when_the_existing_fields_are_nowhere_in_the_file() {
+    let source = pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"),
+        (4, "<< /FT /Tx /T (Signature1) >>"),
+        (5, "<< /Fields 6 0 R >>"),
+        (6, "[4 0 R]"),
+    ]);
+    let options = SigningOptions::default();
+    sign(&source, &options);
+    let failed: Vec<u32> = [4, 6]
+        .into_iter()
+        .filter(|&missing| {
+            let source = without_object(source.clone(), missing);
+            let result = sign_pdf(&source, KEY, &[CERT], &options);
+            matches!(result, Err(JustPdfError::ObjectNotFound { obj_num, .. }) if obj_num == missing)
+        })
+        .collect();
+    assert_eq!(failed, [4, 6]);
 }
 
 #[test]

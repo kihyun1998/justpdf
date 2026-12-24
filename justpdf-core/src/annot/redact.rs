@@ -36,7 +36,10 @@ use super::types::AnnotColor;
 /// page has no `/Rect`, or one that is not an array of four numbers, and when
 /// objects of `modifier` were packed into object streams, by
 /// [`DocumentModifier::pack_object_streams`] or
-/// [`pack_object_streams`](crate::writer::pack_object_streams).
+/// [`pack_object_streams`](crate::writer::pack_object_streams). Returns
+/// [`JustPdfError::ObjectNotFound`] when the page's `/Annots`, an annotation
+/// in it, a `/Rect` or the page content is an object the xref lists but the
+/// file does not hold.
 ///
 /// Once this has found a Redact annotation and read the page content,
 /// [`incremental_save`](crate::writer::incremental_save) refuses `modifier`
@@ -74,7 +77,7 @@ pub fn apply_redactions(
         Some(PdfObject::Array(arr)) => arr.clone(),
         Some(PdfObject::Reference(r)) => {
             let r = r.clone();
-            match doc.resolve(&r)? {
+            match doc.resolve_held(&r)? {
                 PdfObject::Array(arr) => arr,
                 _ => return Ok(()),
             }
@@ -89,7 +92,7 @@ pub fn apply_redactions(
         let annot_dict = match item {
             PdfObject::Reference(r) => {
                 let r = r.clone();
-                match doc.resolve(&r)? {
+                match doc.resolve_held(&r)? {
                     PdfObject::Dict(d) => d,
                     _ => {
                         remaining_annots.push(item.clone());
@@ -685,7 +688,7 @@ fn rects_overlap(a: &Rect, b: &Rect) -> bool {
 
 fn resolve_entry(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfObject> {
     match entry {
-        Some(PdfObject::Reference(r)) => doc.resolve(r),
+        Some(PdfObject::Reference(r)) => doc.resolve_held(r),
         Some(obj) => Ok(obj.clone()),
         None => Ok(PdfObject::Null),
     }

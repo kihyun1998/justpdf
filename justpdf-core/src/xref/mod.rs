@@ -214,6 +214,10 @@ fn xref_stream_entry(
             next_free: field1.try_into().ok()?,
             gen_num: field2.try_into().ok()?,
         },
+        1 if field1 == 0 => XrefEntry::Free {
+            next_free: 0,
+            gen_num: field2.try_into().ok()?,
+        },
         1 => XrefEntry::InUse {
             offset: field1,
             gen_num: field2.try_into().ok()?,
@@ -359,6 +363,16 @@ mod tests {
             ][obj_num as usize];
             assert_eq!((second, third), expected, "object {obj_num}");
         }
+    }
+
+    #[test]
+    fn test_an_in_use_xref_stream_entry_at_offset_0_is_free() {
+        let entries = entries_of([1, 2, 1], &[[1, 0, 3], [1, 1, 0], [2, 0, 0]]);
+        let generations: Vec<Option<u16>> = entries
+            .iter()
+            .map(|(_, entry)| entry.defined_generation())
+            .collect();
+        assert_eq!(generations, [None, Some(0), Some(0)]);
     }
 
     #[test]

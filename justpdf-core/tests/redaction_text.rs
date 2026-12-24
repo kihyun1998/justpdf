@@ -2,6 +2,8 @@
 mod bytes;
 #[path = "common/file.rs"]
 mod file;
+#[path = "common/missing.rs"]
+mod missing;
 #[path = "common/page.rs"]
 mod page;
 #[path = "common/pdf.rs"]
@@ -13,10 +15,12 @@ use bytes::contains;
 use file::{assert_not_in_file, stream};
 use justpdf_core::PdfDocument;
 use justpdf_core::annot::redact::apply_redactions;
+use justpdf_core::error::JustPdfError;
 use justpdf_core::object::{PdfDict, PdfObject};
 use justpdf_core::page::collect_pages;
 use justpdf_core::text::extract_page_text;
 use justpdf_core::writer::DocumentModifier;
+use missing::without_object;
 use page::page_content;
 use redact::{document, with_redactions_applied};
 
@@ -691,4 +695,42 @@ fn a_property_list_another_page_uses_stays_there() {
         assert_eq!(list(1).get_string(b"Alt"), Some(&b"SECRET"[..]));
         assert_eq!(list(1).len(), 4);
     }
+}
+
+#[test]
+fn redaction_fails_when_an_object_it_needs_is_nowhere_in_the_file() {
+    let area = [0.0, 0.0, 200.0, 200.0];
+    let mut all = objects("BT /F1 10 Tf 20 100 Td (SECRET) Tj ET", area);
+    all.push((9, "[6 0 R]".into()));
+    all.push((10, "[4 0 R]".into()));
+    let page =
+        |contents: u32| format!("/Contents {contents} 0 R /Annots 9 0 R /Resources << {FONTS} >>");
+    let apply = |bytes: Vec<u8>| {
+        let doc = PdfDocument::from_bytes(bytes).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        apply_redactions(&mut modifier, &doc, 0)
+    };
+    let mut failed = Vec::new();
+    for (contents, missing) in [(4, 4), (4, 6), (4, 9), (10, 4), (10, 10)] {
+        let source = document("", 20, &[page(contents)], &all);
+        assert!(apply(source.clone()).is_ok());
+        let result = apply(without_object(source, missing));
+        if matches!(&result, Err(JustPdfError::ObjectNotFound { obj_num, .. }) if *obj_num == missing)
+        {
+            failed.push((contents, missing));
+        }
+    }
+    assert_eq!(failed, [(4, 4), (4, 6), (4, 9), (10, 4), (10, 10)]);
+}
+
+#[test]
+fn an_annots_entry_naming_an_undefined_object_is_absent() {
+    let page = format!("/Contents 4 0 R /Annots 99 0 R /Resources << {FONTS} >>");
+    let content = "BT /F1 10 Tf 20 100 Td (kept) Tj ET";
+    let source = document("", 20, &[page], &objects(content, [0.0; 4]));
+    let (_, modifier) = with_redactions_applied(&source);
+    assert_eq!(
+        shown(&modifier.build().unwrap()).len(),
+        shown(&source).len()
+    );
 }

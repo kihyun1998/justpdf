@@ -105,9 +105,22 @@ fn parse_dict_body(tokenizer: &mut Tokenizer<'_>, start: usize) -> Result<PdfDic
 /// Returns (IndirectRef, PdfObject).
 pub fn parse_indirect_object(tokenizer: &mut Tokenizer<'_>) -> Result<(IndirectRef, PdfObject)> {
     let offset = tokenizer.pos();
+    let (obj_num, gen_num) = parse_indirect_header(tokenizer)?;
+    let obj = parse_indirect_body(tokenizer, offset)?;
+    Ok((
+        IndirectRef {
+            obj_num: obj_num as u32,
+            gen_num,
+        },
+        obj,
+    ))
+}
+
+pub(crate) fn parse_indirect_header(tokenizer: &mut Tokenizer<'_>) -> Result<(i64, u16)> {
+    let offset = tokenizer.pos();
 
     let obj_num = match tokenizer.next_token()? {
-        Some(Token::Integer(n)) => n as u32,
+        Some(Token::Integer(n)) => n,
         _ => {
             return Err(JustPdfError::InvalidObject {
                 offset,
@@ -136,6 +149,13 @@ pub fn parse_indirect_object(tokenizer: &mut Tokenizer<'_>) -> Result<(IndirectR
         }
     }
 
+    Ok((obj_num, gen_num))
+}
+
+pub(crate) fn parse_indirect_body(
+    tokenizer: &mut Tokenizer<'_>,
+    offset: usize,
+) -> Result<PdfObject> {
     let obj = parse_object(tokenizer)?;
 
     // Check for stream
@@ -170,7 +190,7 @@ pub fn parse_indirect_object(tokenizer: &mut Tokenizer<'_>) -> Result<(IndirectR
             stream_obj
         }
         Some(Token::Keyword(Keyword::EndObj)) => {
-            return Ok((IndirectRef { obj_num, gen_num }, obj));
+            return Ok(obj);
         }
         _ => {
             tokenizer.seek(saved);
@@ -186,7 +206,7 @@ pub fn parse_indirect_object(tokenizer: &mut Tokenizer<'_>) -> Result<(IndirectR
         tokenizer.seek(saved);
     }
 
-    Ok((IndirectRef { obj_num, gen_num }, result))
+    Ok(result)
 }
 
 /// The raw data of a stream whose `stream` keyword the tokenizer has just

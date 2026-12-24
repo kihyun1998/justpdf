@@ -64,7 +64,7 @@ pub fn linearize(doc: &PdfDocument, allow_invalidating_signatures: bool) -> Resu
     let mut generations: HashMap<u32, u16> = HashMap::new();
     let refs: Vec<IndirectRef> = doc.object_refs().collect();
     for iref in &refs {
-        if let Ok(obj) = doc.resolve(iref) {
+        if let Ok(obj) = doc.resolve_held(iref) {
             all_objects.push((iref.obj_num, obj));
             if iref.gen_num != 0 {
                 generations.insert(iref.obj_num, iref.gen_num);
