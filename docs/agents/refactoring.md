@@ -26,3 +26,4 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - The 1 em rule in `content/interpret.rs` tells a box without a horizontal extent by `llx == urx`, not by a type of its own: four tests fail when a width is put there by mistake (#482).
 - The test code that breaks one object of a PDF by overwriting its header stays written in `writer/compress.rs`, `justpdf/src/lib.rs` and `justpdf-cli/tests/unreadable.rs`: they are three crates, so sharing it would need a public API or a new crate (#97).
 - The CLI's exit codes stay listed in `--help`, `docs/src/cli.md`, `README.md` and `justpdf-cli/README.md`: a reader of one may not have the others (#97).
+- `split_at_gutters` rebuilds every line of a page it splits, also those that stay whole: the output is the same, and keeping the originals would add a second path (#520).
