@@ -269,65 +269,67 @@ fn base_font_name(dict: &PdfDict) -> &[u8] {
 
 /// A copy of the font dictionary `dict` whose indirect `/Widths`,
 /// `/FontMatrix` and `/FontBBox` (and each indirect element of those arrays),
-/// `/FirstChar`, `/LastChar`, `/Encoding`, `/CharProcs`, `/FontDescriptor`
-/// (and the `/MissingWidth` inside it), and a CID font's `/W` and `/W2` (with
-/// the arrays and values inside them), `/DW` and `/DW2` (with its elements) are
-/// replaced by what `resolve` returns for them.
+/// `/FirstChar`, `/LastChar`, `/Encoding` (and the `/BaseEncoding` and
+/// `/Differences` inside it, with the elements of the latter), `/CharProcs`,
+/// `/FontDescriptor` (and the `/MissingWidth` inside it), and a CID font's `/W`
+/// and `/W2` (with the arrays and values inside them), `/DW` and `/DW2` (with
+/// its elements) are replaced by what `resolve` returns for them.
 /// A reference `resolve` returns `None` for is left as it is.
 pub fn resolve_font_entries(
     dict: &PdfDict,
     mut resolve: impl FnMut(&IndirectRef) -> Option<PdfObject>,
 ) -> PdfDict {
     let mut resolved = dict.clone();
-    for key in [
-        &b"Widths"[..],
-        b"FontMatrix",
-        b"FontBBox",
-        b"FirstChar",
-        b"LastChar",
-        b"Encoding",
-        b"CharProcs",
-        b"W",
-        b"DW",
-        b"W2",
-        b"DW2",
-        b"FontDescriptor",
-    ] {
-        if let Some(PdfObject::Reference(r)) = resolved.get(key)
-            && let Some(value) = resolve(r)
-        {
-            resolved.insert(key.to_vec(), value);
-        }
-    }
-    if let Some(PdfObject::Dict(descriptor)) = resolved.get(b"FontDescriptor")
-        && let Some(PdfObject::Reference(r)) = descriptor.get(b"MissingWidth")
-        && let Some(width) = resolve(r)
-    {
+    resolve_values(
+        &mut resolved,
+        &[
+            b"Widths",
+            b"FontMatrix",
+            b"FontBBox",
+            b"FirstChar",
+            b"LastChar",
+            b"Encoding",
+            b"CharProcs",
+            b"W",
+            b"DW",
+            b"W2",
+            b"DW2",
+            b"FontDescriptor",
+        ],
+        &mut resolve,
+    );
+    if let Some(PdfObject::Dict(descriptor)) = resolved.get(b"FontDescriptor") {
         let mut descriptor = descriptor.clone();
-        descriptor.insert(b"MissingWidth".to_vec(), width);
+        resolve_values(&mut descriptor, &[b"MissingWidth"], &mut resolve);
         resolved.insert(b"FontDescriptor".to_vec(), PdfObject::Dict(descriptor));
     }
-    let mut resolve_elements = |array: &[PdfObject]| -> Vec<PdfObject> {
-        array
-            .iter()
-            .map(|o| match o {
-                PdfObject::Reference(r) => resolve(r).unwrap_or_else(|| o.clone()),
-                other => other.clone(),
-            })
-            .collect()
-    };
+    if let Some(PdfObject::Dict(encoding)) = resolved.get(b"Encoding") {
+        let mut encoding = encoding.clone();
+        resolve_values(
+            &mut encoding,
+            &[b"BaseEncoding", b"Differences"],
+            &mut resolve,
+        );
+        if let Some(PdfObject::Array(values)) = encoding.get(b"Differences") {
+            let values = resolve_elements(values, &mut resolve);
+            encoding.insert(b"Differences".to_vec(), PdfObject::Array(values));
+        }
+        resolved.insert(b"Encoding".to_vec(), PdfObject::Dict(encoding));
+    }
     for key in [&b"Widths"[..], b"FontMatrix", b"FontBBox", b"DW2"] {
         if let Some(PdfObject::Array(values)) = resolved.get(key) {
-            let values = resolve_elements(values);
+            let values = resolve_elements(values, &mut resolve);
             resolved.insert(key.to_vec(), PdfObject::Array(values));
         }
     }
     for key in [&b"W"[..], b"W2"] {
         if let Some(PdfObject::Array(entries)) = resolved.get(key) {
-            let entries = resolve_elements(entries)
+            let entries = resolve_elements(entries, &mut resolve)
                 .into_iter()
                 .map(|o| match o {
-                    PdfObject::Array(list) => PdfObject::Array(resolve_elements(&list)),
+                    PdfObject::Array(list) => {
+                        PdfObject::Array(resolve_elements(&list, &mut resolve))
+                    }
                     other => other,
                 })
                 .collect();
@@ -335,6 +337,33 @@ pub fn resolve_font_entries(
         }
     }
     resolved
+}
+
+fn resolve_values(
+    dict: &mut PdfDict,
+    keys: &[&[u8]],
+    resolve: &mut impl FnMut(&IndirectRef) -> Option<PdfObject>,
+) {
+    for key in keys {
+        if let Some(PdfObject::Reference(r)) = dict.get(key)
+            && let Some(value) = resolve(r)
+        {
+            dict.insert(key.to_vec(), value);
+        }
+    }
+}
+
+fn resolve_elements(
+    array: &[PdfObject],
+    resolve: &mut impl FnMut(&IndirectRef) -> Option<PdfObject>,
+) -> Vec<PdfObject> {
+    array
+        .iter()
+        .map(|o| match o {
+            PdfObject::Reference(r) => resolve(r).unwrap_or_else(|| o.clone()),
+            other => other.clone(),
+        })
+        .collect()
 }
 
 /// The descendant CID font of the Type0 font dictionary `dict`: the first

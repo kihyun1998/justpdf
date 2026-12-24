@@ -2977,6 +2977,25 @@ mod tests {
     }
 
     #[test]
+    fn test_subset_font_keeps_the_glyph_an_indirect_differences_names() {
+        let mut pdf = TrueTypePdf::new();
+        let differences = pdf.modifier.add_object(PdfObject::Array(vec![
+            PdfObject::Integer(72),
+            PdfObject::Name(b"o".to_vec()),
+        ]));
+        let mut font = pdf.dict(pdf.font);
+        let mut encoding = PdfDict::new();
+        encoding.insert(b"Differences".to_vec(), PdfObject::Reference(differences));
+        font.insert(b"Encoding".to_vec(), PdfObject::Dict(encoding));
+        pdf.set_dict(pdf.font, font);
+        pdf.set_content(b"BT /F1 24 Tf 72 720 Td (H) Tj ET");
+
+        let (stats, original, subset) = compress_and_fonts(&pdf.build());
+        assert_eq!(stats.fonts_subsetted, 1);
+        assert_char_outline_kept(&original, &subset, 'o');
+    }
+
+    #[test]
     fn test_subset_skips_font_with_unresolvable_glyph_name() {
         let mut pdf = TrueTypePdf::new();
         let mut font = pdf.dict(pdf.font);

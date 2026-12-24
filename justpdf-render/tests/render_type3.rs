@@ -255,6 +255,20 @@ fn indirect_char_procs_and_encoding_are_read_and_a_font_bbox_is_not_needed() {
 }
 
 #[test]
+fn an_indirect_differences_array_names_the_glyphs() {
+    let font = type3(
+        "/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /bar 6 0 R >> \
+         /Encoding << /Differences 7 0 R >>",
+    );
+    let doc = page(
+        "<< /Font << /F1 5 0 R >> >>",
+        SHOW_A,
+        vec![Plain(&font), Stream("", BAR), Plain("[65 /bar]")],
+    );
+    assert_paints(&doc, &[(RED, BAR_BOX)]);
+}
+
+#[test]
 fn a_named_encoding_names_the_glyphs() {
     for encoding in [
         "/WinAnsiEncoding",

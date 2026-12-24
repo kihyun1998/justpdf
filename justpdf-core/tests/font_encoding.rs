@@ -191,3 +191,23 @@ fn indirect_encoding_dictionary_is_resolved() {
 fn indirect_encoding_name_is_resolved() {
     assert_eq!(extract("6 0 R", "<8E>", &["/MacRomanEncoding"]), "é");
 }
+
+#[test]
+fn an_encoding_with_an_indirect_differences_array_is_read() {
+    assert_eq!(
+        extract("<< /Differences 6 0 R >>", "(A)", &["[65 /H]"]),
+        "H"
+    );
+}
+
+#[test]
+fn an_encoding_with_indirect_elements_in_its_differences_is_read() {
+    let enc = "<< /Differences [6 0 R 7 0 R /I] >>";
+    assert_eq!(extract(enc, "(AB)", &["65", "/H"]), "HI");
+}
+
+#[test]
+fn an_indirect_base_encoding_is_read() {
+    let enc = "<< /BaseEncoding 6 0 R >>";
+    assert_eq!(extract(enc, "<8E>", &["/MacRomanEncoding"]), "é");
+}
