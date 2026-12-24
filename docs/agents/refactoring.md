@@ -22,5 +22,7 @@ The refactoring standard: one line per choice, its reason and the issue it came 
 - A duplicate or detour older than the change is not tidied on the back of it, since that edits files outside its scope: `stream` in `tests/common/type0.rs`, and the clones in `rewrite_references_in_dict` of `writer/clean.rs` (#58).
 - The Standard 14 width table is looked up per character (`FontEntry::advance`) and copied per measured text (`form/appearance.rs`): 6-24 ns and 59 ns do not pay for more state (#292).
 - The copies `standard14.rs` and `recovery.rs` share (`strip_subset_prefix`, the 14 names) are not merged on the back of another change: a fix stays apart from a tidy-up (#292).
+- Text of Symbol and ZapfDingbats codes goes through the glyph name (`decode_glyph_names`), not a generated code-to-character table: no slowdown was measured that would pay for another table (#482).
+- The 1 em rule in `content/interpret.rs` tells a box without a horizontal extent by `llx == urx`, not by a type of its own: four tests fail when a width is put there by mistake (#482).
 - The test code that breaks one object of a PDF by overwriting its header stays written in `writer/compress.rs`, `justpdf/src/lib.rs` and `justpdf-cli/tests/unreadable.rs`: they are three crates, so sharing it would need a public API or a new crate (#97).
 - The CLI's exit codes stay listed in `--help`, `docs/src/cli.md`, `README.md` and `justpdf-cli/README.md`: a reader of one may not have the others (#97).
