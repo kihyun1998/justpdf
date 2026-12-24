@@ -1,5 +1,6 @@
 pub mod format;
 mod gutter;
+mod hyphens;
 pub mod layout;
 pub mod search;
 pub mod text_layout;
@@ -103,7 +104,8 @@ pub struct TextLine {
     pub writing_mode: WritingMode,
 }
 
-/// A block of text: a sequence of lines grouped spatially.
+/// A block of text: a sequence of lines grouped spatially. In `text` a word
+/// split by a hyphen at a line end is joined; `lines` are as drawn.
 #[derive(Debug, Clone)]
 pub struct TextBlock {
     pub text: String,
@@ -326,36 +328,37 @@ fn mupdf_adds_space_after(ch: &TextChar) -> bool {
 }
 
 fn is_nonspacing_mark(ch: &TextChar) -> bool {
-    ch.writing_mode == WritingMode::Horizontal
-        && ch.unicode.chars().all(|c| {
-            matches!(c,
-                '\u{300}'..='\u{36F}'
-                | '\u{483}'..='\u{487}'
-                | '\u{591}'..='\u{5BD}'
-                | '\u{5BF}'
-                | '\u{5C1}'..='\u{5C2}'
-                | '\u{5C4}'..='\u{5C5}'
-                | '\u{5C7}'
-                | '\u{610}'..='\u{61A}'
-                | '\u{64B}'..='\u{65F}'
-                | '\u{670}'
-                | '\u{6D6}'..='\u{6DC}'
-                | '\u{6DF}'..='\u{6E4}'
-                | '\u{6E7}'..='\u{6E8}'
-                | '\u{6EA}'..='\u{6ED}'
-                | '\u{898}'..='\u{89F}'
-                | '\u{8CA}'..='\u{8E1}'
-                | '\u{8E3}'..='\u{8FF}'
-                | '\u{1AB0}'..='\u{1ABD}'
-                | '\u{1ABF}'..='\u{1ACE}'
-                | '\u{1DC0}'..='\u{1DFF}'
-                | '\u{20D0}'..='\u{20DC}'
-                | '\u{20E1}'
-                | '\u{20E5}'..='\u{20F0}'
-                | '\u{FB1E}'
-                | '\u{FE20}'..='\u{FE2F}'
-            )
-        })
+    ch.writing_mode == WritingMode::Horizontal && ch.unicode.chars().all(is_mark)
+}
+
+fn is_mark(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{36F}'
+        | '\u{483}'..='\u{487}'
+        | '\u{591}'..='\u{5BD}'
+        | '\u{5BF}'
+        | '\u{5C1}'..='\u{5C2}'
+        | '\u{5C4}'..='\u{5C5}'
+        | '\u{5C7}'
+        | '\u{610}'..='\u{61A}'
+        | '\u{64B}'..='\u{65F}'
+        | '\u{670}'
+        | '\u{6D6}'..='\u{6DC}'
+        | '\u{6DF}'..='\u{6E4}'
+        | '\u{6E7}'..='\u{6E8}'
+        | '\u{6EA}'..='\u{6ED}'
+        | '\u{898}'..='\u{89F}'
+        | '\u{8CA}'..='\u{8E1}'
+        | '\u{8E3}'..='\u{8FF}'
+        | '\u{1AB0}'..='\u{1ABD}'
+        | '\u{1ABF}'..='\u{1ACE}'
+        | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{20D0}'..='\u{20DC}'
+        | '\u{20E1}'
+        | '\u{20E5}'..='\u{20F0}'
+        | '\u{FB1E}'
+        | '\u{FE20}'..='\u{FE2F}'
+    )
 }
 
 fn group_into_lines(words: &[TextWord]) -> Vec<TextLine> {

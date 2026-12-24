@@ -1,6 +1,7 @@
 //! Advanced layout analysis: multi-column detection, reading order, dehyphenation.
 
 use super::gutter::{ColumnLines, split_at_gutters};
+use super::hyphens::{Spellings, joined_end};
 use super::{TextBlock, TextLine, TextWord, WritingMode};
 
 pub(super) fn read_in_columns(lines: Vec<TextLine>) -> (Vec<TextLine>, Vec<TextBlock>) {
@@ -15,14 +16,15 @@ pub(super) fn read_in_columns(lines: Vec<TextLine>) -> (Vec<TextLine>, Vec<TextB
         let blocks = detect_columns_and_reorder(&lines);
         return (lines, blocks);
     };
+    let spellings = Spellings::of(&lines);
     let blocks = parts
         .iter()
         .flat_map(|part| {
             let lines: Vec<&TextLine> = part.lines.iter().map(|&i| &split[i]).collect();
             if part.is_column {
-                dehyphenated_blocks(&lines)
+                dehyphenated_blocks(&lines, &spellings)
             } else {
-                group_horizontal_lines(&lines)
+                group_horizontal_lines(&lines, &spellings)
             }
         })
         .collect();
@@ -43,7 +45,7 @@ pub fn detect_columns_and_reorder(lines: &[TextLine]) -> Vec<TextBlock> {
         .iter()
         .partition(|l| l.writing_mode == WritingMode::Vertical);
     merge_by_top_edge(
-        group_horizontal_lines(&horizontal),
+        group_horizontal_lines(&horizontal, &Spellings::of(lines)),
         group_vertical_columns(vertical),
     )
 }
@@ -78,7 +80,7 @@ fn top_edge(block: &TextBlock) -> f64 {
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
-fn group_horizontal_lines(lines: &[&TextLine]) -> Vec<TextBlock> {
+fn group_horizontal_lines(lines: &[&TextLine], spellings: &Spellings) -> Vec<TextBlock> {
     if lines.is_empty() {
         return Vec::new();
     }
@@ -88,7 +90,7 @@ fn group_horizontal_lines(lines: &[&TextLine]) -> Vec<TextBlock> {
 
     if columns.len() <= 1 {
         // Single column: just group into blocks by vertical spacing
-        return dehyphenated_blocks(lines);
+        return dehyphenated_blocks(lines, spellings);
     }
 
     // Multi-column: assign each line to a column, then process each column
@@ -110,7 +112,7 @@ fn group_horizontal_lines(lines: &[&TextLine]) -> Vec<TextBlock> {
         if col.is_empty() {
             continue;
         }
-        blocks.extend(dehyphenated_blocks(col));
+        blocks.extend(dehyphenated_blocks(col, spellings));
     }
 
     blocks
@@ -221,12 +223,12 @@ fn find_column_for_line(line: &TextLine, columns: &[ColumnBound]) -> usize {
 
 /// Group lines into blocks with dehyphenation applied.
 pub fn group_into_blocks_with_dehyphenation(lines: &[TextLine]) -> Vec<TextBlock> {
-    dehyphenated_blocks(&lines.iter().collect::<Vec<_>>())
+    dehyphenated_blocks(&lines.iter().collect::<Vec<_>>(), &Spellings::of(lines))
 }
 
-fn dehyphenated_blocks(lines: &[&TextLine]) -> Vec<TextBlock> {
+fn dehyphenated_blocks(lines: &[&TextLine], spellings: &Spellings) -> Vec<TextBlock> {
     split_at_wide_gaps(lines)
-        .map(build_block_dehyphenated)
+        .map(|lines| build_block_dehyphenated(lines, spellings))
         .collect()
 }
 
@@ -257,35 +259,23 @@ fn is_far(prev: &TextLine, line: &TextLine) -> bool {
     gap > font_size * 2.0
 }
 
-fn build_block_dehyphenated(lines: Vec<TextLine>) -> TextBlock {
+fn build_block_dehyphenated(lines: Vec<TextLine>, spellings: &Spellings) -> TextBlock {
     let mut result_lines: Vec<String> = Vec::new();
 
-    for (i, line) in lines.iter().enumerate() {
-        let text = &line.text;
-
-        // Check if this line ends with a hyphen and there's a next line
-        if i + 1 < lines.len() && text.ends_with('-') {
-            // Dehyphenate: remove trailing hyphen and join with next line's first word
-            let dehyphenated = text.trim_end_matches('-').to_string();
-            // We'll merge with next line
-            if let Some(last) = result_lines.last_mut() {
-                last.push(' ');
-                last.push_str(&dehyphenated);
-            } else {
-                result_lines.push(dehyphenated);
+    for line in &lines {
+        let mut text = line.text.as_str();
+        if let Some(last) = result_lines.last_mut() {
+            let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+            if let Some(end) = joined_end(last, word, spellings) {
+                last.truncate(end);
+                last.push_str(word);
+                if rest.is_empty() {
+                    continue;
+                }
+                text = rest.trim_start();
             }
-        } else if let Some(last) = result_lines.last_mut() {
-            // Check if previous line was dehyphenated (no trailing hyphen, just continue)
-            // Normal line: just add
-            if last.ends_with('-') {
-                // Previous was a partial dehyphenation - shouldn't happen with above logic
-                last.push_str(text);
-            } else {
-                result_lines.push(text.clone());
-            }
-        } else {
-            result_lines.push(text.clone());
         }
+        result_lines.push(text.to_string());
     }
 
     let text = result_lines.join("\n");
@@ -452,9 +442,7 @@ mod tests {
 
         let blocks = group_into_blocks_with_dehyphenation(&lines);
         assert_eq!(blocks.len(), 1);
-        // The hyphen should be removed and lines joined
-        assert!(blocks[0].text.contains("para"));
-        assert!(!blocks[0].text.contains("para-\n"));
+        assert_eq!(blocks[0].text, "This is a long paragraph\ncontinues here");
     }
 
     #[test]
