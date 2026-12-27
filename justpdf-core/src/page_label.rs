@@ -188,8 +188,10 @@ fn build_nums_array(entries: &[(i64, PdfObject)]) -> Vec<PdfObject> {
 /// Returns an empty vec if no page labels are defined. A number tree kid that
 /// points back at one of its ancestors is skipped, and so is a kid whose
 /// reading would, through shared nodes, take the walk past a few times the
-/// size of the tree. Fails with `LimitExceeded` when a node is nested more than
-/// 64 levels deep.
+/// size of the tree. A range is skipped when reading its dictionary, which
+/// others share, would pass a few times the dictionaries' distinct size plus
+/// 1 MiB. Fails with `LimitExceeded` when a node is nested more than 64 levels
+/// deep.
 pub fn read_page_labels(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
     // Get catalog
     let catalog_ref = match doc.catalog_ref() {
@@ -211,11 +213,12 @@ pub fn read_page_labels(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
 
     // Parse the number tree
     let mut entries: Vec<(i64, PdfObject)> = Vec::new();
+    let mut budget = VisitBudget::default();
     parse_number_tree(
         doc,
         &page_labels_obj,
         &mut ancestors,
-        &mut VisitBudget::default(),
+        &mut budget,
         &mut entries,
     )?;
 
@@ -225,16 +228,8 @@ pub fn read_page_labels(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
     // Convert entries to PageLabelRange structs
     let mut ranges = Vec::with_capacity(entries.len());
     for (page_index, value) in &entries {
-        let label_dict = match value {
-            PdfObject::Dict(d) => d.clone(),
-            PdfObject::Reference(r) => {
-                let r = r.clone();
-                match doc.resolve(&r)? {
-                    PdfObject::Dict(d) => d,
-                    _ => continue,
-                }
-            }
-            _ => continue,
+        let Some(PdfObject::Dict(label_dict)) = budget.value(value, |r| doc.resolve(r))? else {
+            continue;
         };
 
         let style = match label_dict.get_name(b"S") {

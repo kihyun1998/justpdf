@@ -15,7 +15,9 @@ use super::types::SignatureInfo;
 /// and extracts the signature information. Fails with `CircularReference`
 /// when a field lists one of its own ancestors as a kid, and with
 /// `LimitExceeded` when shared fields make the walk read more than a few times
-/// the size of the tree or a field is nested more than 64 levels deep.
+/// the size of the tree, when fields sharing a `/V` make it read more than a few
+/// times the distinct size of the values plus 1 MiB, or when a field is nested
+/// more than 64 levels deep.
 pub fn detect_signatures(doc: &PdfDocument) -> Result<Vec<SignatureInfo>> {
     let Some(acroform_dict) = crate::form::parse::acroform_dict(doc)? else {
         return Ok(Vec::new());
@@ -107,7 +109,7 @@ fn collect_sig_fields(
     let sig_dict = match dict.get(b"V") {
         Some(PdfObject::Dict(d)) => d.clone(),
         Some(PdfObject::Reference(r)) => {
-            let resolved = doc.resolve(r)?;
+            let resolved = budget.enter_value(r, || doc.resolve(r))?;
             match resolved.as_dict() {
                 Some(d) => d.clone(),
                 None => return Ok(()),

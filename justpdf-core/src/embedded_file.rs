@@ -66,8 +66,13 @@ fn obj_to_string(obj: &PdfObject) -> Option<String> {
     }
 }
 
-/// Parse a single FileSpec dictionary into a `FileSpec`.
-fn parse_file_spec_dict(doc: &PdfDocument, dict: &PdfDict) -> Result<FileSpec> {
+/// Parse a single FileSpec dictionary into a `FileSpec`. `None` when
+/// `budget` refuses its `/EF` dictionary or its embedded file stream.
+fn parse_file_spec_dict(
+    doc: &PdfDocument,
+    dict: &PdfDict,
+    budget: &mut VisitBudget,
+) -> Result<Option<FileSpec>> {
     // Filename: prefer /UF (Unicode), fall back to /F
     let filename = dict
         .get(b"UF")
@@ -85,15 +90,27 @@ fn parse_file_spec_dict(doc: &PdfDocument, dict: &PdfDict) -> Result<FileSpec> {
     let mut creation_date: Option<String> = None;
     let mut mod_date: Option<String> = None;
 
-    if let Some(ef_dict) = resolve_dict(doc, dict, b"EF")? {
+    let ef_dict = match dict.get(b"EF") {
+        Some(ef) => match budget.value(ef, |r| doc.resolve_without_data(r))? {
+            Some(PdfObject::Dict(d)) => Some(d),
+            Some(_) => None,
+            None => return Ok(None),
+        },
+        None => None,
+    };
+    if let Some(ef_dict) = ef_dict {
         // The /F entry inside /EF is a reference to the embedded stream
         if let Some(r) = ef_dict.get_ref(b"F") {
             let stream_ref = r.clone();
 
             // Resolve the stream to extract params
-            if let Ok(stream_obj) = doc.resolve(&stream_ref)
-                && let PdfObject::Stream { dict: s_dict, .. } = stream_obj
-            {
+            let read = || doc.resolve_without_data(&stream_ref);
+            let stream_obj = match budget.visit_value(&stream_ref, read) {
+                Ok(None) => return Ok(None),
+                Ok(resolved) => resolved,
+                Err(_) => None,
+            };
+            if let Some(PdfObject::Stream { dict: s_dict, .. }) = stream_obj {
                 // MIME type from /Subtype
                 if let Some(name) = s_dict.get_name(b"Subtype") {
                     let raw = String::from_utf8_lossy(name).into_owned();
@@ -114,7 +131,7 @@ fn parse_file_spec_dict(doc: &PdfDocument, dict: &PdfDict) -> Result<FileSpec> {
         }
     }
 
-    Ok(FileSpec {
+    Ok(Some(FileSpec {
         filename,
         description,
         mime_type,
@@ -123,7 +140,7 @@ fn parse_file_spec_dict(doc: &PdfDocument, dict: &PdfDict) -> Result<FileSpec> {
         creation_date,
         mod_date,
         ef_stream_ref,
-    })
+    }))
 }
 
 /// Resolve a dict entry that might be an indirect reference to a dict.
@@ -152,8 +169,10 @@ fn resolve_dict(doc: &PdfDocument, parent: &PdfDict, key: &[u8]) -> Result<Optio
 /// a `Vec<FileSpec>` for each attachment found. A name tree kid that points
 /// back at one of its ancestors is skipped, and so is a kid whose reading
 /// would, through shared nodes, take the walk past a few times the size of
-/// the tree. Fails with `LimitExceeded` when a node is nested more than 64
-/// levels deep.
+/// the tree. An attachment is skipped when reading its objects, which others
+/// share, would pass a few times their distinct size plus 1 MiB; the data of
+/// the embedded files is not counted. Fails with `LimitExceeded` when a node
+/// is nested more than 64 levels deep.
 pub fn read_embedded_files(doc: &PdfDocument) -> Result<Vec<FileSpec>> {
     // Get catalog
     let catalog_ref = match doc.catalog_ref() {
@@ -209,19 +228,10 @@ fn collect_name_tree_values(
         while i + 1 < pairs.len() {
             // pairs[i] is the name key (string), pairs[i+1] is the value (dict or ref)
             let value = &pairs[i + 1];
-            let fs_dict = match value {
-                PdfObject::Dict(d) => Some(d.clone()),
-                PdfObject::Reference(r) => {
-                    let r = r.clone();
-                    match doc.resolve(&r)? {
-                        PdfObject::Dict(d) => Some(d),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            if let Some(d) = fs_dict {
-                out.push(parse_file_spec_dict(doc, &d)?);
+            if let Some(PdfObject::Dict(d)) =
+                budget.value(value, |r| doc.resolve_without_data(r))?
+            {
+                out.extend(parse_file_spec_dict(doc, &d, budget)?);
             }
             i += 2;
         }
@@ -235,7 +245,7 @@ fn collect_name_tree_values(
                 if ancestors.contains(r) {
                     continue;
                 }
-                let Some(child) = budget.visit(r, || doc.resolve(r))? else {
+                let Some(child) = budget.visit(r, || doc.resolve_without_data(r))? else {
                     continue;
                 };
                 ancestors.enter(Some(r))?;

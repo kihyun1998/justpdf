@@ -137,8 +137,10 @@ fn read_outline_siblings(
 /// and legacy Catalog -> /Dests (dictionary).
 /// A name tree kid that points back at one of its ancestors is skipped, and so
 /// is a kid whose reading would, through shared nodes, take the walk past a
-/// few times the size of the tree. Fails with `LimitExceeded` when a node is
-/// nested more than 64 levels deep.
+/// few times the size of the tree. A name is skipped when reading its
+/// destination, which others share, would pass a few times the destinations'
+/// distinct size plus 1 MiB. Fails with `LimitExceeded` when a node is nested
+/// more than 64 levels deep.
 pub fn read_named_destinations(doc: &PdfDocument) -> Result<Vec<(String, Destination)>> {
     let catalog_ref = match doc.catalog_ref() {
         Some(r) => r.clone(),
@@ -210,11 +212,11 @@ pub fn read_named_destinations(doc: &PdfDocument) -> Result<Vec<(String, Destina
         let dests_ref = dests_ref.clone();
         let dests_obj = doc.resolve(&dests_ref)?;
         if let Some(dests_dict) = dests_obj.as_dict() {
+            let mut budget = VisitBudget::default();
             for (key, val) in dests_dict.iter() {
                 let name = String::from_utf8_lossy(key).into_owned();
-                let dest_obj = match val {
-                    PdfObject::Reference(r) => doc.resolve(r)?,
-                    other => other.clone(),
+                let Some(dest_obj) = budget.value(val, |r| doc.resolve(r))? else {
+                    continue;
                 };
                 // Value can be array or dict with /D
                 let dest = match &dest_obj {
@@ -263,13 +265,10 @@ fn parse_name_tree(
                 }
             };
             let val = &names_arr[i + 1];
-            let val_resolved = match val {
-                PdfObject::Reference(r) => doc.resolve(r)?,
-                other => other.clone(),
-            };
+            let val_resolved = budget.value(val, |r| doc.resolve(r))?;
             let dest = match &val_resolved {
-                PdfObject::Array(_) => Destination::from_object(&val_resolved),
-                PdfObject::Dict(d) => d.get(b"D").and_then(Destination::from_object),
+                Some(array @ PdfObject::Array(_)) => Destination::from_object(array),
+                Some(PdfObject::Dict(d)) => d.get(b"D").and_then(Destination::from_object),
                 _ => None,
             };
             if let Some(d) = dest {

@@ -14,7 +14,7 @@ From reading the source; no record governs it.
 - **Name tree** (`collect_name_tree_values`): a kid that points at an ancestor, and a kid past the visit budget, are skipped; an indirect root is put among the ancestors first — [Tree traversal cycles](../invariant/tree-traversal-cycles.md).
 - **`extract_file`** decodes the stream through its filters (`PdfDocument::decode_stream`, [Stream filters](stream-filters.md)) and, when `/CheckSum` is present, fails with `StreamDecode` on an MD5 mismatch.
 - **Adding** compresses the data with Flate, writes `/Size` and `/CheckSum`, a `/Filespec` with `/F` and `/UF` as the Rust string's UTF-8 bytes, and appends the name and reference to the name tree **root's** `/Names` without sorting, even when the root has `/Kids` (inferred, `wire_into_name_tree`). A missing `/Names` or `/EmbeddedFiles` is created as an indirect object.
-- **Bounds on input**: kids are counted by the visit budget; a node past the shared nesting limit is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A name-tree value that is a reference is resolved and cloned per entry outside the budget (measured on #135: 840 ms at K = M = 4,000). `extract_file` decodes the whole stream into memory, bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161); past it, `DecodeLimitExceeded`.
+- **Bounds on input**: kids are counted by the visit budget; a node past the shared nesting limit is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). File specifications, `/EF` dictionaries and embedded file streams that are references are charged as values there, a stream by its dictionary only (#135). `extract_file` decodes the whole stream into memory, bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161); past it, `DecodeLimitExceeded`.
 
 ## Code
 - `justpdf-core/src/embedded_file.rs` — `FileSpec`, `obj_to_string`, `parse_file_spec_dict`, `resolve_dict`, `read_embedded_files`, `collect_name_tree_values`, `extract_file`, `add_embedded_file`, `wire_into_name_tree`
@@ -37,5 +37,5 @@ From reading the source; no record governs it.
 ## Known holes / open
 - There is no extraction round-trip test (only reading the MIME back after adding: `test_mime_type_is_written_once_escaped`).
 - Adding to a tree whose root has `/Kids` puts the entry in the root's `/Names` (inferred).
-- Name-tree values are resolved outside the visit budget. Tracked: #135
+- Attachments sharing a very large file specification, `/EF` or stream dictionary are dropped past the budget, without an error ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)).
 - File names are written as BOM-less UTF-8, and non-BOM strings read as lossy UTF-8. Tracked: #33

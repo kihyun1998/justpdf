@@ -6,13 +6,13 @@ mod numbered;
 mod timeout;
 
 use justpdf_core::color::ColorSpace;
-use justpdf_core::embedded_file::read_embedded_files;
+use justpdf_core::embedded_file::{add_embedded_file, extract_file, read_embedded_files};
 use justpdf_core::form::parse_acroform;
 use justpdf_core::outline::{read_named_destinations, read_outlines};
 use justpdf_core::page::{collect_pages, find_page, get_page, page_count};
 use justpdf_core::page_label::read_page_labels;
 use justpdf_core::sign::detect_signatures;
-use justpdf_core::writer::{CompressOptions, compress_pdf, merge_documents};
+use justpdf_core::writer::{CompressOptions, DocumentModifier, compress_pdf, merge_documents};
 use justpdf_core::{IndirectRef, JustPdfError, PdfDocument, PdfObject};
 
 /// Builds a PDF whose object `n` (1-based) is `objects[n - 1]`, with a
@@ -1014,4 +1014,206 @@ fn a_tree_and_its_deepest_object_at_the_limit_fit_a_1_mib_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+const LEAF_ENTRIES: usize = 2000;
+
+fn shared_leaf_entries(key: impl Fn(usize) -> String) -> String {
+    (0..LEAF_ENTRIES)
+        .map(|i| format!("{} 4 0 R ", key(i)))
+        .collect()
+}
+
+fn assert_stops_within_allowance(len: usize) {
+    let most = 4 + (1 << 20) / LEAF_ENTRIES;
+    assert!((5..=most).contains(&len), "got {len} entries");
+}
+
+fn wide_array() -> String {
+    format!("[{}]", "0 ".repeat(LEAF_ENTRIES))
+}
+
+#[test]
+fn read_page_labels_is_charged_for_a_shared_value() {
+    let nums = shared_leaf_entries(|i| i.to_string());
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /PageLabels 3 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< /Nums [{nums}] >>"),
+        &format!("<< /S /D /X {} >>", wide_array()),
+    ]);
+    assert_stops_within_allowance(read_page_labels(&doc).unwrap().len());
+}
+
+#[test]
+fn read_embedded_files_is_charged_for_a_shared_value() {
+    let names = shared_leaf_entries(|i| format!("(a{i})"));
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< /Names [{names}] >>"),
+        &format!("<< /F (a.txt) /X {} >>", wide_array()),
+    ]);
+    assert_stops_within_allowance(read_embedded_files(&doc).unwrap().len());
+}
+
+#[test]
+fn read_embedded_files_is_charged_for_a_shared_ef_dictionary() {
+    let names: String = (0..LEAF_ENTRIES)
+        .map(|i| format!("(a{i}) << /F (a.txt) /EF 4 0 R >> "))
+        .collect();
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< /Names [{names}] >>"),
+        &format!("<< /X {} >>", wide_array()),
+    ]);
+    assert_stops_within_allowance(read_embedded_files(&doc).unwrap().len());
+}
+
+#[test]
+fn read_named_destinations_is_charged_for_a_shared_value() {
+    let names = shared_leaf_entries(|i| format!("(a{i})"));
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< /Names [{names}] >>"),
+        &format!("<< /D [2 0 R /Fit] /X {} >>", wide_array()),
+    ]);
+    assert_stops_within_allowance(read_named_destinations(&doc).unwrap().len());
+}
+
+#[test]
+fn read_named_destinations_is_charged_for_a_shared_value_of_the_dests_dictionary() {
+    let dests = shared_leaf_entries(|i| format!("/a{i}"));
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Dests 3 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< {dests} >>"),
+        &format!("<< /D [2 0 R /Fit] /X {} >>", wide_array()),
+    ]);
+    assert_stops_within_allowance(read_named_destinations(&doc).unwrap().len());
+}
+
+#[test]
+fn page_label_ranges_sharing_one_dictionary_are_all_read() {
+    let nums: String = (0..200).map(|i| format!("{} 4 0 R ", i * 10)).collect();
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /PageLabels 3 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< /Nums [{nums}] >>"),
+        "<< /S /D /P (Appendix A-) >>",
+    ]);
+    let ranges = read_page_labels(&doc).unwrap();
+    assert_eq!(ranges.len(), 200);
+    assert_eq!(ranges[199].start_page, 1990);
+    assert_eq!(ranges[199].prefix, "Appendix A-");
+}
+
+#[test]
+fn names_sharing_one_destination_are_all_read() {
+    let names: String = (0..200)
+        .map(|i| format!("(chapter.{i:03}) 4 0 R "))
+        .collect();
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &format!("<< /Names [{names}] >>"),
+        "[2 0 R /XYZ 0 792 null]",
+    ]);
+    let dests = read_named_destinations(&doc).unwrap();
+    assert_eq!(dests.len(), 200);
+    assert_eq!(dests[199].0, "chapter.199");
+    assert_eq!(dests[199].1, dests[0].1);
+}
+
+#[test]
+fn one_file_attached_under_many_names_is_listed_under_each_after_compression() {
+    let mut state = 1u32;
+    let incompressible: Vec<u8> = (0..10_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    let base = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    ]);
+    for names in [5, 200] {
+        let mut modifier = DocumentModifier::from_document(&base).unwrap();
+        for i in 0..names {
+            let name = format!("copy{i}.bin");
+            add_embedded_file(&mut modifier, &name, &incompressible, None, None).unwrap();
+        }
+        let built = modifier.build().unwrap();
+        let (compressed, _) = compress_pdf(&built, &CompressOptions::preset_low()).unwrap();
+        let doc = PdfDocument::from_bytes(compressed).unwrap();
+        let files = read_embedded_files(&doc).unwrap();
+        assert_eq!(files.len(), names);
+        let last = files.last().unwrap();
+        assert_eq!(last.filename, format!("copy{}.bin", names - 1));
+        assert_eq!(last.size, Some(incompressible.len()));
+        assert_eq!(last.ef_stream_ref, files[0].ef_stream_ref);
+        assert_eq!(extract_file(&doc, last).unwrap(), incompressible);
+    }
+}
+
+#[test]
+fn a_shared_value_does_not_take_the_reads_of_a_shared_node() {
+    let fields: String = (0..20).map(|i| format!("{} 0 R ", 5 + i)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R 3 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [] /Count 0 >>".to_string(),
+        format!("<< /T (form) /Kids [{fields}] >>"),
+        format!("<< /Contents <{}> >>", "30".repeat(100)),
+    ];
+    objects.extend((0..20).map(|i| format!("<< /T (s{i}) /FT /Sig /V 4 0 R >>")));
+    let form = pdf(&objects.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(detect_signatures(&form).unwrap().len(), 40);
+
+    let names: String = (0..20).map(|i| format!("(a{i}) 5 0 R ")).collect();
+    let attachments = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        "<< /Kids [4 0 R 4 0 R] >>",
+        &format!("<< /Names [{names}] >>"),
+        "<< /Type /Filespec /F (a-file-name-of-some-length.txt) >>",
+    ]);
+    assert_eq!(read_embedded_files(&attachments).unwrap().len(), 40);
+}
+
+#[test]
+fn signature_fields_sharing_a_small_value_are_all_read() {
+    let doc = signatures_sharing(&format!("<< /Contents <{}> >>", "30".repeat(1 << 10)), 200);
+    assert_eq!(detect_signatures(&doc).unwrap().len(), 200);
+}
+
+fn signatures_sharing(value: &str, fields: usize) -> PdfDocument {
+    let refs: String = (0..fields).map(|i| format!("{} 0 R ", 4 + i)).collect();
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{refs}] >> >>"),
+        "<< /Type /Pages /Kids [] /Count 0 >>".to_string(),
+        value.to_string(),
+    ];
+    objects.extend((0..fields).map(|i| format!("<< /T (s{i}) /FT /Sig /V 3 0 R >>")));
+    pdf(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn detect_signatures_is_charged_for_a_shared_value() {
+    let value = format!("<< /Filter /X /ByteRange {} >>", wide_array());
+    assert_limit(detect_signatures(&signatures_sharing(&value, LEAF_ENTRIES)));
+}
+
+#[test]
+fn detect_signatures_is_charged_for_the_bytes_of_shared_contents() {
+    let value = format!("<< /Filter /X /Contents <{}> >>", "30".repeat(20 << 10));
+    let read = |fields| detect_signatures(&signatures_sharing(&value, fields));
+    let signatures = read(1).unwrap();
+    assert_eq!(signatures[0].contents_raw, vec![b'0'; 20 << 10]);
+    assert_limit(read(200));
 }

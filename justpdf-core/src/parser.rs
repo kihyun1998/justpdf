@@ -303,6 +303,17 @@ impl Loaded {
     }
 }
 
+fn without_data(held: &Option<PdfObject>) -> PdfObject {
+    match held {
+        Some(PdfObject::Stream { dict, .. }) => PdfObject::Stream {
+            dict: dict.clone(),
+            data: Vec::new(),
+        },
+        Some(obj) => obj.clone(),
+        None => PdfObject::Null,
+    }
+}
+
 fn not_found(iref: &IndirectRef) -> JustPdfError {
     JustPdfError::ObjectNotFound {
         obj_num: iref.obj_num,
@@ -653,18 +664,29 @@ impl PdfDocument {
         Ok(obj.unwrap_or(PdfObject::Null))
     }
 
+    pub(crate) fn resolve_without_data(&self, iref: &IndirectRef) -> Result<PdfObject> {
+        self.lookup_with(iref, without_data)
+    }
+
     fn lookup(&self, iref: &IndirectRef) -> Result<Option<PdfObject>> {
-        if let Some(obj) = self.cached(iref) {
-            return Ok(obj);
+        self.lookup_with(iref, Clone::clone)
+    }
+
+    fn lookup_with<T>(
+        &self,
+        iref: &IndirectRef,
+        copy: impl Fn(&Option<PdfObject>) -> T,
+    ) -> Result<T> {
+        let cached = self.objects.write().unwrap().get(iref).map(&copy);
+        if let Some(copied) = cached {
+            return Ok(copied);
         }
         let obj = self.read_object(iref)?;
+        let copied = copy(&obj);
         if self.defines(iref) {
-            self.objects
-                .write()
-                .unwrap()
-                .insert(iref.clone(), obj.clone());
+            self.objects.write().unwrap().insert(iref.clone(), obj);
         }
-        Ok(obj)
+        Ok(copied)
     }
 
     fn cached(&self, iref: &IndirectRef) -> Option<Option<PdfObject>> {
@@ -2338,6 +2360,34 @@ mod tests {
         // Re-resolving ref1 should work (re-parsed from data).
         doc.resolve(&ref1).unwrap();
         assert!(doc.objects.read().unwrap().contains_key(&ref1));
+    }
+
+    #[test]
+    fn a_stream_resolved_without_data_is_cached_whole() {
+        let stream = (
+            "3 0",
+            "<< /Length 4 /Kind /Test >>\nstream\nabcd\nendstream",
+        );
+        let bytes = build_pdf_with_xref_at(
+            &[CATALOG, PAGES, stream],
+            &["1 0 obj", "2 0 obj", "3 0 obj"],
+        );
+        let doc = PdfDocument::from_bytes(bytes).unwrap();
+        let iref = IndirectRef {
+            obj_num: 3,
+            gen_num: 0,
+        };
+        let data_of = |obj: PdfObject| match obj {
+            PdfObject::Stream { dict, data } => {
+                assert_eq!(dict.get_name(b"Kind"), Some(b"Test".as_slice()));
+                data
+            }
+            other => panic!("expected a stream, got {other:?}"),
+        };
+        assert!(data_of(doc.resolve_without_data(&iref).unwrap()).is_empty());
+        assert!(doc.objects.read().unwrap().contains_key(&iref));
+        assert_eq!(data_of(doc.resolve(&iref).unwrap()), b"abcd");
+        assert!(data_of(doc.resolve_without_data(&iref).unwrap()).is_empty());
     }
 
     #[test]

@@ -12,7 +12,7 @@ From reading the source; no record governs it.
 - **A range**: `/S` (an unknown name is no numbering), `/P` decoded lossily — [Text string encoding](../invariant/text-string-encoding.md) — and `/St`, default 1. A negative key is cast to `usize` and so becomes a range no page reaches (inferred).
 - **`label_for_page`**: the last range starting at or before the index; no ranges, or none before the index, gives `index + 1`. The number is `/St + (index − start)`; roman and letters give the empty string for values below 1.
 - **Writing** (`set_page_labels`): a new indirect number tree with one sorted `/Nums` array, `/S` when there is a style, `/P` as the Rust string's UTF-8 bytes when non-empty, `/St` when not 1; the catalog's `/PageLabels` points at it. A catalog missing from the modifier, or not a dictionary, is reported as `FormError`.
-- **Bounds on input**: kids are counted by the visit budget; a node past the shared nesting limit, kids written inside their parent counted, is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A `/Nums` value that is a reference is resolved and cloned per entry outside the budget (measured on #135: 855 ms at K = M = 4,000, a 78 KB file). **`/St` is not bounded**: `to_roman` writes one `M` per thousand, so its output grows linearly with the value (measured 2026-10-30 at 88b2a08, scratch probe: `to_roman(2_000_000)` is 2,000 characters; a file's `/St` of 10¹² would ask for 10⁹), and `/St + offset` can overflow `i64` (inferred).
+- **Bounds on input**: kids are counted by the visit budget; a node past the shared nesting limit, kids written inside their parent counted, is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A `/Nums` value that is a reference is charged as a value there. **`/St` is not bounded**: `to_roman` writes one `M` per thousand, so its output grows linearly with the value (measured 2026-10-30 at 88b2a08, scratch probe: `to_roman(2_000_000)` is 2,000 characters; a file's `/St` of 10¹² would ask for 10⁹), and `/St + offset` can overflow `i64` (inferred).
 
 ## Code
 - `justpdf-core/src/page_label.rs` — `PageLabelStyle`, `PageLabelRange`, `parse_number_tree`, `build_nums_array`, `read_page_labels`, `label_for_page`, `to_roman`, `to_alpha`, `set_page_labels`
@@ -31,7 +31,7 @@ From reading the source; no record governs it.
 - [Facade](facade.md) — `Document::page_labels` returns `PageLabelRange`, so a field change is a public API change.
 
 ## Known holes / open
-- `/Nums` values are resolved outside the visit budget. Tracked: #135
+- Ranges sharing a very large value are dropped past the budget, without an error, and their pages take the label of the range before (inferred; [Tree traversal cycles](../invariant/tree-traversal-cycles.md)).
 - A large `/St` makes `label_for_page` build a roman numeral as long as `/St / 1000`, and `/St + offset` can overflow (above; not tracked).
 - Page edits do not move labels; merging drops them (inferred).
 - Prefixes are written as BOM-less UTF-8 and read as lossy UTF-8. Tracked: #33
