@@ -40,7 +40,7 @@ From reading the source and the unit tests in `content/mod.rs`; nothing in a rec
 
 ## Cross-cutting invariants
 - [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md) — `write_content`, `Operand::write_to`.
-- [Page content assembly](../invariant/page-content-assembly.md) — each consumer builds this parser's input from `/Contents` in its own way.
+- [Page content assembly](../invariant/page-content-assembly.md) — this parser's input is built from `/Contents` by one function in core and by three in the renderers.
 
 ## Blast radius
 - [Content interpreter](content-interpreter.md), [Render interpreter](render-interpreter.md), [SVG renderer](svg-renderer.md), [BBox device](bbox-device.md) — they read operands by shape (`as_f64`, `as_name`, `as_str`, `as_array`); a token read as a different `Operand` variant is silently ignored by all of them.
@@ -62,4 +62,4 @@ From reading the source and the unit tests in `content/mod.rs`; nothing in a rec
 - Content nested past the limit is left out without an error, with an operand 65 deep where 64 is read (*measured* 2026-12-24, #122):
   - a form's text is missing from text extraction, as a form's that does not decode is (`content/interpret.rs`, `load_form`; maintainer decision, 2026-12-24);
   - the raster renderer draws nothing for a form, a tiling pattern, a soft mask's `/G` or a Type3 glyph, and the SVG renderer nothing for a form or a Type3 glyph; a page's own content is an error in both. Not tracked by an issue;
-  - the grayscale pass leaves that content stream in colour ([Compress grayscale](compress-grayscale.md)); nothing is lost.
+  - the grayscale pass leaves the whole page in colour, where that content is one of its streams ([Compress grayscale](compress-grayscale.md)); nothing is lost.

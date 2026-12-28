@@ -1,3 +1,5 @@
+pub(crate) mod contents;
+
 use std::sync::Arc;
 
 use crate::error::{JustPdfError, Result};

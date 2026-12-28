@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
@@ -9,6 +10,7 @@ use crate::content::interpret::{
 use crate::content::{ContentOp, Operand, content_op, parse_content_stream, write_content};
 use crate::error::{JustPdfError, Result};
 use crate::object::{Number, PdfDict, PdfObject};
+use crate::page::contents::read_page_content;
 use crate::page::{Rect, listed_page};
 use crate::parser::PdfDocument;
 use crate::writer::encode::make_stream;
@@ -696,18 +698,12 @@ fn resolve_entry(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfObje
 }
 
 fn get_page_content(doc: &PdfDocument, page_dict: &PdfDict) -> Result<Vec<u8>> {
-    let streams = match resolve_entry(doc, page_dict.get(b"Contents"))? {
-        PdfObject::Array(items) => items,
-        single => vec![single],
-    };
-    let mut content = Vec::new();
-    for item in &streams {
-        if let PdfObject::Stream { dict, data } = resolve_entry(doc, Some(item))? {
-            content.extend_from_slice(&doc.decode_stream(&dict, &data)?);
-            content.push(b'\n');
-        }
-    }
-    Ok(content)
+    let content = read_page_content(
+        page_dict.get(b"Contents"),
+        |r| doc.resolve_held(r).map(Cow::Owned),
+        |dict, data| doc.decode_stream(dict, data),
+    )?;
+    Ok(content.bytes)
 }
 
 #[cfg(test)]

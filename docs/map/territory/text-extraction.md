@@ -29,16 +29,17 @@ From reading the source, the maintainer decision cited, and the tests named.
 - **Word gaps, measured** (2026-12-23, `justpdf text`): arXiv 1706.03762 (pdfTeX, 15 pages) gives 5,838 words, 1 of them over 25 characters, where it gave 1,702 and 410; "The Transformer" on its page 3 has a gap of 0.25 em. Of the 24 PDFs in the repository only `testpdf.pdf` changes, on 2 of its 392 pages: page 211 gains a space after a dash (`It –much` is now `It – much`), and page 1, the cover, whose turned text is out of order before and after, has fewer split letters and three lines that gain their spaces.
 - **Word boxes**: `TextWord::width` is the length along the writing mode; in vertical writing, down the page (*measured* 2026-12-22, #323). A word reaches to the furthest end of its characters, and a horizontal one starts at the leftmost, so a character drawn back over an earlier one stays inside (#298). After a space a horizontal word starts at the space's end, a vertical one at its own first glyph (inferred).
 - **Lines**: words are sorted top to bottom, then left to right, and a new line starts where a word's baseline differs from the line's by more than 0.5 × its font size (`group_into_lines`). The grouping spans the whole page width, so words of two columns on one baseline become one line, which [Reading order](reading-order.md) splits again where both are columns of body text; `PageText::lines` then holds the two halves, left before right, in place of the line (#520). Vertical words are grouped apart from horizontal ones, by x: those within 0.5 × font size of the column's rightmost word are one vertical column, its words ordered top to bottom and joined by a space. `PageText::lines` holds the horizontal lines, then the vertical columns right to left (maintainer decision at the confirm stop of #323's run, 2026-12-22; the issue does not say it); the reading order is that of `PageText::blocks`. Columns 一二三 and, to its left, 四五六 are the lines `一二三`, `四五六`; before #323 they were `四 一`, `五 二`, `六 三` (*measured* 2026-12-22). Pinned by `tests/vertical_writing.rs`.
-- **Content assembly**: `get_page_content_data` concatenates the page's streams with a space between them, its own private function — [Page content assembly](../invariant/page-content-assembly.md).
+- **Content assembly**: `get_page_content_data` reads the page through `read_page_content`, the function core shares — [Page content assembly](../invariant/page-content-assembly.md). `tests/text_page_content.rs` pins what it does with an entry that is no stream and with a stream that does not decode. A `/Contents` that refers to an array read as an empty page until #138.
 - **Joins**: `PageText::plain_text` joins blocks with a blank line, and `extract_all_text_string` joins pages with a blank line.
 - **Bounds on input**: one page's decoded content is held whole (bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161)); the number of characters, words and lines is not bounded; grouping is a sort plus linear passes.
 
 ## Code
-- `justpdf-core/src/text/mod.rs` — `TextChar`, `TextQuad`, `TextQuad::union`, `TextWord`, `TextLine`, `TextBlock`, `PageText`, `PageText::plain_text`, `TextInterpreter`, `CharCollector`, `WritingMode`, `group_into_words`, `empty_word_at`, `Boundary`, `boundaries`, `boundary`, `end_of`, `is_word_gap`, `mupdf_adds_space_after`, `is_nonspacing_mark`, `is_mark`, `LINE_OFFSET_EM`, `SPACE_GAP_EM`, `WIDE_GAP_EM`, `JUMP_BACK_EM`, `group_into_lines`, `lines_of_one_mode`, `build_line`, `get_page_content_data`, `decode_content_obj`, `TextExtractOptions`, `extract_page_text`, `extract_page_text_with_options`, `extract_all_text`, `extract_all_text_with_options`, `extract_page_text_string`, `extract_all_text_string`
+- `justpdf-core/src/text/mod.rs` — `TextChar`, `TextQuad`, `TextQuad::union`, `TextWord`, `TextLine`, `TextBlock`, `PageText`, `PageText::plain_text`, `TextInterpreter`, `CharCollector`, `WritingMode`, `group_into_words`, `empty_word_at`, `Boundary`, `boundaries`, `boundary`, `end_of`, `is_word_gap`, `mupdf_adds_space_after`, `is_nonspacing_mark`, `is_mark`, `LINE_OFFSET_EM`, `SPACE_GAP_EM`, `WIDE_GAP_EM`, `JUMP_BACK_EM`, `group_into_lines`, `lines_of_one_mode`, `build_line`, `get_page_content_data`, `TextExtractOptions`, `extract_page_text`, `extract_page_text_with_options`, `extract_all_text`, `extract_all_text_with_options`, `extract_page_text_string`, `extract_all_text_string`
 - `justpdf-core/tests/word_gaps.rs` — where a gap starts a word in horizontal writing, and the boxes of the words
 - `justpdf-core/tests/text_width.rs` — character widths, words and the search box where `Tf`, `Tm`, `cm` or `Tz` sets the size
 - `justpdf-core/tests/vertical_writing.rs` — vertical glyph positions, words, columns, blocks and JSON
 - `justpdf-core/tests/text_forms.rs` — text in Form XObjects: placement, resources, nesting, cycles, repeats, hidden forms
+- `justpdf-core/tests/text_page_content.rs` — the forms `/Contents` can take
 - `justpdf-core/tests/text_optional_content.rs` — `a_hidden_layer_is_left_out_unless_asked_for`, `hidden_text_still_moves_the_text_position`
 
 ## Reference behaviour
@@ -58,7 +59,7 @@ Column order is under [Reading order](reading-order.md).
 
 ## Cross-cutting invariants
 - [Font resolution](../invariant/font-resolution.md) — `CharCollector` (Unicode).
-- [Page content assembly](../invariant/page-content-assembly.md) — `get_page_content_data`.
+- [Page content assembly](../invariant/page-content-assembly.md) — `get_page_content_data` calls `read_page_content`.
 
 ## Blast radius
 - [Content interpreter](content-interpreter.md) — positions, widths, fonts and the `hidden` flag come from there; a unit changed there (text space versus user space) breaks the gap thresholds here.

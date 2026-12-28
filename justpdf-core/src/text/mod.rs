@@ -6,6 +6,7 @@ pub mod search;
 mod search_text;
 pub mod text_layout;
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 #[cfg(test)]
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ use crate::error::Result;
 use crate::font::decode_text;
 #[cfg(test)]
 use crate::font::{Encoding, FontInfo};
-use crate::object::PdfObject;
+use crate::page::contents::read_page_content;
 use crate::page::{PageInfo, Rect, collect_pages};
 use crate::parser::PdfDocument;
 
@@ -506,44 +507,12 @@ fn build_line(mut words: Vec<TextWord>) -> TextLine {
 // ---------------------------------------------------------------------------
 
 fn get_page_content_data(doc: &PdfDocument, page: &PageInfo) -> Result<Vec<u8>> {
-    let contents_obj = match &page.contents_ref {
-        Some(obj) => obj.clone(),
-        None => return Ok(Vec::new()),
-    };
-
-    match contents_obj {
-        PdfObject::Reference(r) => {
-            let obj = doc.resolve(&r)?;
-            decode_content_obj(doc, &obj)
-        }
-        PdfObject::Array(arr) => {
-            let mut combined = Vec::new();
-            for item in &arr {
-                let data = match item {
-                    PdfObject::Reference(r) => {
-                        let r = r.clone();
-                        let obj = doc.resolve(&r)?;
-                        decode_content_obj(doc, &obj)?
-                    }
-                    _ => Vec::new(),
-                };
-                if !combined.is_empty() {
-                    combined.push(b' ');
-                }
-                combined.extend_from_slice(&data);
-            }
-            Ok(combined)
-        }
-        PdfObject::Stream { dict, data } => doc.decode_stream(&dict, &data),
-        _ => Ok(Vec::new()),
-    }
-}
-
-fn decode_content_obj(doc: &PdfDocument, obj: &PdfObject) -> Result<Vec<u8>> {
-    match obj {
-        PdfObject::Stream { dict, data } => doc.decode_stream(dict, data),
-        _ => Ok(Vec::new()),
-    }
+    let content = read_page_content(
+        page.contents_ref.as_ref(),
+        |r| doc.resolve(r).map(Cow::Owned),
+        |dict, data| doc.decode_stream(dict, data),
+    )?;
+    Ok(content.bytes)
 }
 
 // ---------------------------------------------------------------------------

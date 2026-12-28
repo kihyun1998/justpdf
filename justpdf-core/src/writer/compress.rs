@@ -6,14 +6,18 @@
 
 mod strip;
 
+use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::content::parse_content_stream;
+use crate::content::{ContentOp, parse_content_stream};
 use crate::error::{JustPdfError, Result};
 use crate::font::subset::subset_font;
 use crate::image::{self, ImageInfo};
-use crate::object::{PdfDict, PdfObject};
+use crate::object::{IndirectRef, PdfDict, PdfObject};
+use crate::page::contents::{PageContent, read_page_content};
 use crate::parser::PdfDocument;
+use crate::stream::with_direct_filters;
 use crate::writer::clean::merge_duplicates;
 use crate::writer::encode::{encode_flate, encode_flate_best};
 use crate::writer::modify::{DocumentModifier, UnreadableObject};
@@ -259,7 +263,7 @@ pub fn compress_pdf(data: &[u8], options: &CompressOptions) -> Result<(Vec<u8>, 
     // --- Step 1.5: Grayscale conversion ---
     if options.grayscale {
         convert_images_to_grayscale(&mut modifier, &doc, &mut stats);
-        rewrite_color_operators_to_gray(&mut modifier);
+        rewrite_color_operators_to_gray(&mut modifier)?;
     }
 
     // --- Step 1.6: Font subsetting ---
@@ -549,74 +553,21 @@ struct ImageDisplaySizes {
 /// Collect image display sizes from content streams using CTM analysis.
 ///
 /// `largest` maps an XObject's object number to (display_width_pt,
-/// display_height_pt); `unknown` holds every object a page whose content does
-/// not parse can reach. Parses `cm` operators to track the current
+/// display_height_pt); `unknown` holds every object a page whose content cannot
+/// be read whole can reach. Parses `cm` operators to track the current
 /// transformation matrix, and extracts display dimensions when `Do` is invoked
 /// on an image.
 fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> ImageDisplaySizes {
     let mut result = ImageDisplaySizes::default();
 
-    // Collect page data
-    #[allow(clippy::type_complexity)]
-    let mut pages: Vec<(Vec<u32>, PdfDict, HashMap<Vec<u8>, u32>)> = Vec::new();
-
-    let page_raw: Vec<(Vec<u32>, PdfDict)> = modifier
-        .writer()
-        .objects
-        .iter()
-        .filter_map(|(_, obj)| {
-            if let PdfObject::Dict(dict) = obj {
-                if dict.get_name(b"Type") != Some(b"Page") {
-                    return None;
-                }
-                let content_obj_nums = match dict.get(b"Contents") {
-                    Some(PdfObject::Reference(r)) => vec![r.obj_num],
-                    Some(PdfObject::Array(arr)) => arr
-                        .iter()
-                        .filter_map(|o| {
-                            if let PdfObject::Reference(r) = o {
-                                Some(r.obj_num)
-                            } else {
-                                None
-                            }
-                        })
-                        .collect(),
-                    _ => return None,
-                };
-                Some((content_obj_nums, dict.clone()))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    for (content_obj_nums, page_dict) in page_raw {
-        // Get XObject resources: name → obj_num
-        let xobject_map = extract_xobject_map(&page_dict, modifier);
-        pages.push((content_obj_nums, page_dict, xobject_map));
-    }
-
-    let mut unparsed_pages: Vec<&PdfDict> = Vec::new();
-    for (content_obj_nums, page_dict, xobject_map) in &pages {
-        let mut stream_data = Vec::new();
-        for &obj_num in content_obj_nums {
-            if let Some(data) = get_stream_decoded_data(obj_num, modifier) {
-                stream_data.extend_from_slice(&data);
-                stream_data.push(b'\n');
-            }
-        }
-
-        if stream_data.is_empty() {
+    let pages = page_dicts(modifier);
+    let mut unread_pages: Vec<&PdfDict> = Vec::new();
+    for page_dict in pages.values() {
+        let Some(ops) = page_ops(page_dict, modifier) else {
+            unread_pages.push(page_dict);
             continue;
-        }
-
-        let ops = match parse_content_stream(&stream_data) {
-            Ok(ops) => ops,
-            Err(_) => {
-                unparsed_pages.push(page_dict);
-                continue;
-            }
         };
+        let xobject_map = extract_xobject_map(page_dict, modifier);
 
         // Track CTM with graphics state stack
         // CTM is [a b c d e f] where the image unit square maps to:
@@ -675,7 +626,7 @@ fn collect_image_display_sizes(modifier: &mut DocumentModifier) -> ImageDisplayS
         }
     }
 
-    result.unknown = reachable_from_resources(&unparsed_pages, modifier);
+    result.unknown = reachable_from_resources(&unread_pages, modifier);
     result
 }
 
@@ -994,125 +945,128 @@ fn encode_jpeg_gray(gray_data: &[u8], width: u32, height: u32, quality: u8) -> R
 ///
 /// `sc`/`SC`/`scn`/`SCN` are left unchanged. Only page `/Contents` streams are
 /// rewritten, not Form XObjects.
-fn rewrite_color_operators_to_gray(modifier: &mut DocumentModifier) {
-    // Find all content stream objects (pages' /Contents)
-    let content_obj_nums: Vec<u32> = modifier
-        .writer()
-        .objects
-        .iter()
-        .filter_map(|(_, obj)| {
-            if let PdfObject::Dict(dict) = obj
-                && dict.get_name(b"Type") == Some(b"Page")
-            {
-                return match dict.get(b"Contents") {
-                    Some(PdfObject::Reference(r)) => Some(vec![r.obj_num]),
-                    Some(PdfObject::Array(arr)) => Some(
-                        arr.iter()
-                            .filter_map(|o| {
-                                if let PdfObject::Reference(r) = o {
-                                    Some(r.obj_num)
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect(),
-                    ),
-                    _ => None,
-                };
-            }
-            None
-        })
-        .flatten()
-        .collect();
+fn rewrite_color_operators_to_gray(modifier: &mut DocumentModifier) -> Result<()> {
+    let pages = page_dicts(modifier);
+    let mut kept: HashSet<u32> = HashSet::new();
+    let mut in_place: BTreeMap<u32, PdfObject> = BTreeMap::new();
+    let mut coloured: Vec<(&u32, &PdfDict, Option<Vec<u32>>)> = Vec::new();
 
-    for obj_num in content_obj_nums {
-        let (dict, data) = match modifier.find_object_pub(obj_num) {
-            Some(PdfObject::Stream { dict, data }) => (dict.clone(), data.clone()),
-            _ => continue,
+    for (page_num, page) in &pages {
+        let read = page_content(page, modifier)
+            .and_then(|content| Some((parse_content_stream(&content.bytes).ok()?, content)));
+        let Some((ops, content)) = read else {
+            kept.extend(contents_streams(page, modifier));
+            continue;
         };
-
-        let decoded = match crate::stream::decode_stream(&data, &dict) {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-
-        let ops = match parse_content_stream(&decoded) {
-            Ok(ops) => ops,
-            Err(_) => continue,
-        };
-
-        // Check if any color operators exist
-        let has_color_ops = ops
-            .iter()
-            .any(|op| matches!(op.operator.as_slice(), b"rg" | b"RG" | b"k" | b"K"));
-
-        if !has_color_ops {
+        if !has_device_color(&ops) {
+            kept.extend(content.stream_numbers());
             continue;
         }
-
-        // Rebuild content stream with rewritten operators
-        let mut new_content = Vec::new();
-        for op in &ops {
-            match op.operator.as_slice() {
-                b"rg" if op.operands.len() >= 3 => {
-                    // RGB non-stroking → grayscale
-                    let gray = rgb_to_gray_from_operands(&op.operands);
-                    write_gray(&mut new_content, gray);
-                    new_content.extend_from_slice(b" g\n");
-                }
-                b"RG" if op.operands.len() >= 3 => {
-                    // RGB stroking → grayscale
-                    let gray = rgb_to_gray_from_operands(&op.operands);
-                    write_gray(&mut new_content, gray);
-                    new_content.extend_from_slice(b" G\n");
-                }
-                b"k" if op.operands.len() >= 4 => {
-                    // CMYK non-stroking → grayscale
-                    let gray = cmyk_to_gray_from_operands(&op.operands);
-                    write_gray(&mut new_content, gray);
-                    new_content.extend_from_slice(b" g\n");
-                }
-                b"K" if op.operands.len() >= 4 => {
-                    // CMYK stroking → grayscale
-                    let gray = cmyk_to_gray_from_operands(&op.operands);
-                    write_gray(&mut new_content, gray);
-                    new_content.extend_from_slice(b" G\n");
-                }
-                _ => {
-                    op.write_to(&mut new_content);
-                    new_content.push(b'\n');
-                }
-            }
-        }
-
-        // Re-encode with FlateDecode
-        let new_dict = dict.clone();
-        let compressed = match encode_flate_best(&new_content) {
-            Ok(c) => c,
-            Err(_) => continue,
+        let Some(mut streams) = ops_by_stream(&content, &ops) else {
+            coloured.push((page_num, page, None));
+            continue;
         };
-
-        let mut final_dict = PdfDict::new();
-        // Preserve non-filter/length keys
-        for (key, val) in new_dict.iter() {
-            if key != b"Length" && key != b"Filter" && key != b"DecodeParms" {
-                final_dict.insert(key.clone(), val.clone());
+        streams.retain(|(_, ops)| has_device_color(ops));
+        for (obj_num, ops) in &streams {
+            if let Entry::Vacant(entry) = in_place.entry(*obj_num) {
+                let dict = find_object_dict(*obj_num, modifier).unwrap_or_default();
+                entry.insert(gray_stream(dict, ops)?);
             }
         }
-        final_dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
-        final_dict.insert(
-            b"Length".to_vec(),
-            PdfObject::Integer(compressed.len() as i64),
-        );
-
-        modifier.set_object(
-            obj_num,
-            PdfObject::Stream {
-                dict: final_dict,
-                data: compressed,
-            },
-        );
+        let streams = streams.into_iter().map(|(obj_num, _)| obj_num).collect();
+        coloured.push((page_num, page, Some(streams)));
     }
+
+    for (page_num, page, streams) in coloured {
+        if streams.is_some_and(|streams| streams.iter().all(|obj_num| !kept.contains(obj_num))) {
+            continue;
+        }
+        let Some(ops) = page_ops(page, modifier) else {
+            continue;
+        };
+        let contents = modifier.add_object(gray_stream(PdfDict::new(), &ops)?);
+        let mut page = page.clone();
+        page.insert(b"Contents".to_vec(), PdfObject::Reference(contents));
+        modifier.set_object(*page_num, PdfObject::Dict(page));
+    }
+    for (obj_num, stream) in in_place {
+        if !kept.contains(&obj_num) {
+            modifier.set_object(obj_num, stream);
+        }
+    }
+    Ok(())
+}
+
+fn contents_streams(page: &PdfDict, modifier: &DocumentModifier) -> Vec<u32> {
+    let content = read_page_content(
+        page.get(b"Contents"),
+        |r| Ok(load_object(r, modifier).unwrap_or(Cow::Owned(PdfObject::Null))),
+        |_, _| Ok(Vec::new()),
+    );
+    content.map_or_else(|_| Vec::new(), |content| content.stream_numbers().collect())
+}
+
+fn ops_by_stream<'a>(
+    content: &PageContent,
+    ops: &'a [ContentOp],
+) -> Option<Vec<(u32, Cow<'a, [ContentOp]>)>> {
+    if let [(obj_num, _)] = content.streams[..] {
+        return Some(vec![(obj_num, Cow::Borrowed(ops))]);
+    }
+    let mut streams: Vec<(u32, Cow<[ContentOp]>)> = Vec::new();
+    for (obj_num, range) in &content.streams {
+        let alone = parse_content_stream(&content.bytes[range.clone()]).ok()?;
+        streams.push((*obj_num, Cow::Owned(alone)));
+    }
+    let alone = streams.iter().flat_map(|(_, ops)| ops.iter());
+    alone.eq(ops).then_some(streams)
+}
+
+fn has_device_color(ops: &[ContentOp]) -> bool {
+    ops.iter()
+        .any(|op| matches!(op.operator.as_slice(), b"rg" | b"RG" | b"k" | b"K"))
+}
+
+fn gray_stream(mut dict: PdfDict, ops: &[ContentOp]) -> Result<PdfObject> {
+    let mut content = Vec::new();
+    for op in ops {
+        match op.operator.as_slice() {
+            b"rg" if op.operands.len() >= 3 => {
+                // RGB non-stroking → grayscale
+                let gray = rgb_to_gray_from_operands(&op.operands);
+                write_gray(&mut content, gray);
+                content.extend_from_slice(b" g\n");
+            }
+            b"RG" if op.operands.len() >= 3 => {
+                // RGB stroking → grayscale
+                let gray = rgb_to_gray_from_operands(&op.operands);
+                write_gray(&mut content, gray);
+                content.extend_from_slice(b" G\n");
+            }
+            b"k" if op.operands.len() >= 4 => {
+                // CMYK non-stroking → grayscale
+                let gray = cmyk_to_gray_from_operands(&op.operands);
+                write_gray(&mut content, gray);
+                content.extend_from_slice(b" g\n");
+            }
+            b"K" if op.operands.len() >= 4 => {
+                // CMYK stroking → grayscale
+                let gray = cmyk_to_gray_from_operands(&op.operands);
+                write_gray(&mut content, gray);
+                content.extend_from_slice(b" G\n");
+            }
+            _ => {
+                op.write_to(&mut content);
+                content.push(b'\n');
+            }
+        }
+    }
+
+    let data = encode_flate_best(&content)?;
+    dict.remove(b"DecodeParms");
+    dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
+    dict.insert(b"Length".to_vec(), PdfObject::Integer(data.len() as i64));
+    Ok(PdfObject::Stream { dict, data })
 }
 
 fn operand_to_f64(op: &crate::content::Operand) -> f64 {
@@ -1154,75 +1108,23 @@ fn write_gray(buf: &mut Vec<u8>, val: f64) {
 /// reaches it. Glyph IDs are kept, so the font dictionaries are left as they
 /// are. A stream is left whole when a font reaching it is reachable from
 /// anything other than a page's own `/Resources`, is reachable from a page
-/// whose content does not parse, is shown with the `"` operator, or gets
+/// whose content cannot be read whole, is shown with the `"` operator, or gets
 /// `None` from [`simple_font_glyph_ids`] / [`cid_font_glyph_ids`], or when the
 /// stream or an object between it and the fonts is referenced by something
 /// outside that chain.
 fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressStats) {
-    // Step 1: Find all Page objects and collect content refs + resource refs.
-    // We collect raw data first to avoid borrow conflicts.
-    let mut page_raw: Vec<(Vec<u32>, PdfDict)> = Vec::new();
-
-    for (_, obj) in modifier.writer().objects.iter() {
-        if let PdfObject::Dict(dict) = obj {
-            if dict.get_name(b"Type") != Some(b"Page") {
-                continue;
-            }
-
-            let content_obj_nums = match dict.get(b"Contents") {
-                Some(PdfObject::Reference(r)) => vec![r.obj_num],
-                Some(PdfObject::Array(arr)) => arr
-                    .iter()
-                    .filter_map(|o| {
-                        if let PdfObject::Reference(r) = o {
-                            Some(r.obj_num)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-                _ => continue,
-            };
-
-            page_raw.push((content_obj_nums, dict.clone()));
-        }
-    }
-
-    // Now resolve font maps outside the borrow
-    #[allow(clippy::type_complexity)]
-    let mut page_data: Vec<(Vec<u32>, PdfDict, HashMap<Vec<u8>, u32>)> = Vec::new();
-    for (content_obj_nums, page_dict) in page_raw {
-        let font_map = extract_font_map(&page_dict, modifier);
-        page_data.push((content_obj_nums, page_dict, font_map));
-    }
-
-    // Step 2: Parse content streams and collect used char codes per font obj_num
+    // Step 1: Parse each page's content and collect used char codes per font obj_num
     let mut font_char_codes: HashMap<u32, HashSet<u16>> = HashMap::new();
     let mut unsafe_fonts: HashSet<u32> = HashSet::new();
 
-    let mut unparsed_pages: Vec<&PdfDict> = Vec::new();
-    for (content_obj_nums, page_dict, font_map) in &page_data {
-        // Concatenate content stream data
-        let mut stream_data = Vec::new();
-        for &obj_num in content_obj_nums {
-            if let Some(data) = get_stream_decoded_data(obj_num, modifier) {
-                stream_data.extend_from_slice(&data);
-                stream_data.push(b'\n');
-            }
-        }
-
-        if stream_data.is_empty() {
+    let pages = page_dicts(modifier);
+    let mut unread_pages: Vec<&PdfDict> = Vec::new();
+    for page_dict in pages.values() {
+        let Some(ops) = page_ops(page_dict, modifier) else {
+            unread_pages.push(page_dict);
             continue;
-        }
-
-        // Parse and collect char codes per font name
-        let ops = match parse_content_stream(&stream_data) {
-            Ok(ops) => ops,
-            Err(_) => {
-                unparsed_pages.push(page_dict);
-                continue;
-            }
         };
+        let font_map = extract_font_map(page_dict, modifier);
 
         let mut current_font_name: Option<Vec<u8>> = None;
         let mut saved_font_names: Vec<Option<Vec<u8>>> = Vec::new();
@@ -1278,9 +1180,9 @@ fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressSt
         }
     }
 
-    unsafe_fonts.extend(reachable_from_resources(&unparsed_pages, modifier));
+    unsafe_fonts.extend(reachable_from_resources(&unread_pages, modifier));
 
-    // Step 3: Group the fonts by the FontFile2 stream they reach, and subset
+    // Step 2: Group the fonts by the FontFile2 stream they reach, and subset
     // each stream once with the glyphs of all of them.
     let candidates: HashSet<u32> = font_char_codes.keys().copied().collect();
     let referrers = object_referrers(modifier);
@@ -1790,9 +1692,73 @@ fn get_stream_raw_data(obj_num: u32, modifier: &DocumentModifier) -> Option<Vec<
 fn get_stream_decoded_data(obj_num: u32, modifier: &DocumentModifier) -> Option<Vec<u8>> {
     let obj = modifier.find_object_pub(obj_num)?;
     match obj {
-        PdfObject::Stream { dict, data } => crate::stream::decode_stream(data, dict).ok(),
+        PdfObject::Stream { dict, data } => decode_following_references(dict, data, modifier).ok(),
         _ => None,
     }
+}
+
+fn decode_following_references(
+    dict: &PdfDict,
+    data: &[u8],
+    modifier: &DocumentModifier,
+) -> Result<Vec<u8>> {
+    let not_followed = || JustPdfError::StreamDecode {
+        filter: "compress".into(),
+        detail: "a reference in /Filter or /DecodeParms leads to another".into(),
+    };
+    let dict = with_direct_filters(dict, |r| match &*load_object(r, modifier)? {
+        PdfObject::Reference(_) => Err(not_followed()),
+        value => Ok(value.clone()),
+    })?;
+    let mut left = Vec::new();
+    for entry in [&b"Filter"[..], b"DecodeParms"].map(|key| dict.get(key)) {
+        entry
+            .into_iter()
+            .for_each(|entry| collect_reference_targets(entry, &mut left));
+    }
+    if !left.is_empty() {
+        return Err(not_followed());
+    }
+    crate::stream::decode_stream(data, &dict)
+}
+
+fn load_object<'a>(r: &IndirectRef, modifier: &'a DocumentModifier) -> Result<Cow<'a, PdfObject>> {
+    if let Some(obj) = modifier.find_object_pub(r.obj_num) {
+        return Ok(Cow::Borrowed(obj));
+    }
+    let unreadable = modifier.unreadable_objects();
+    match unreadable.binary_search_by_key(&r.obj_num, |object| object.obj_num) {
+        Ok(_) => Err(JustPdfError::ObjectNotFound {
+            obj_num: r.obj_num,
+            gen_num: r.gen_num,
+        }),
+        Err(_) => Ok(Cow::Owned(PdfObject::Null)),
+    }
+}
+
+fn page_dicts(modifier: &mut DocumentModifier) -> BTreeMap<u32, PdfDict> {
+    let objects = &modifier.writer().objects;
+    let pages = objects.iter().filter_map(|(obj_num, obj)| match obj {
+        PdfObject::Dict(dict) if dict.get_name(b"Type") == Some(b"Page") => {
+            Some((*obj_num, dict.clone()))
+        }
+        _ => None,
+    });
+    pages.collect()
+}
+
+fn page_content(page: &PdfDict, modifier: &DocumentModifier) -> Option<PageContent> {
+    read_page_content(
+        page.get(b"Contents"),
+        |r| load_object(r, modifier),
+        |dict, data| decode_following_references(dict, data, modifier),
+    )
+    .ok()
+    .filter(|content| !content.skipped_an_entry)
+}
+
+fn page_ops(page: &PdfDict, modifier: &DocumentModifier) -> Option<Vec<ContentOp>> {
+    parse_content_stream(&page_content(page, modifier)?.bytes).ok()
 }
 
 type UsedNames = BTreeMap<&'static [u8], HashSet<Vec<u8>>>;
@@ -1886,9 +1852,9 @@ fn page_used_names(page: &PdfDict, modifier: &DocumentModifier) -> Option<UsedNa
         .map(|key| (key, HashSet::new()))
         .into();
     let mut forms: Vec<u32> = Vec::new();
-    let mut content = page_content(page, modifier)?;
+    let mut ops = page_ops(page, modifier)?;
     loop {
-        for op in parse_content_stream(&content).ok()? {
+        for op in ops {
             let key: &[u8] = match op.operator.as_slice() {
                 b"Tf" => b"Font",
                 b"Do" => b"XObject",
@@ -1911,25 +1877,8 @@ fn page_used_names(page: &PdfDict, modifier: &DocumentModifier) -> Option<UsedNa
         let Some(form) = forms.pop() else {
             return Some(used);
         };
-        content = get_stream_decoded_data(form, modifier)?;
+        ops = parse_content_stream(&get_stream_decoded_data(form, modifier)?).ok()?;
     }
-}
-
-fn page_content(page: &PdfDict, modifier: &DocumentModifier) -> Option<Vec<u8>> {
-    let streams = match page.get(b"Contents") {
-        None | Some(PdfObject::Null) => &[],
-        Some(PdfObject::Array(streams)) => streams.as_slice(),
-        Some(stream) => std::slice::from_ref(stream),
-    };
-    let mut content = Vec::new();
-    for stream in streams {
-        content.extend(get_stream_decoded_data(
-            stream.as_reference()?.obj_num,
-            modifier,
-        )?);
-        content.push(b'\n');
-    }
-    Some(content)
 }
 
 fn prune_resources(
@@ -3785,14 +3734,19 @@ mod tests {
     }
 
     fn stream(dict: &str, content: &str) -> PdfObject {
+        encoded(dict, content.as_bytes().to_vec())
+    }
+
+    fn encoded(dict: &str, data: Vec<u8>) -> PdfObject {
         let PdfObject::Dict(mut dict) = object(dict) else {
             panic!("not a dictionary: {dict}")
         };
-        dict.insert(b"Length".to_vec(), PdfObject::Integer(content.len() as i64));
-        PdfObject::Stream {
-            dict,
-            data: content.as_bytes().to_vec(),
-        }
+        dict.insert(b"Length".to_vec(), PdfObject::Integer(data.len() as i64));
+        PdfObject::Stream { dict, data }
+    }
+
+    fn hex(content: &str) -> String {
+        content.bytes().map(|b| format!("{b:02x}")).collect()
     }
 
     fn pdf_with_pages(pages: &[(&str, &str)], others: Vec<(u32, PdfObject)>) -> Vec<u8> {
@@ -3849,7 +3803,7 @@ mod tests {
         format!("{}{} pop\n", "[".repeat(depth), "]".repeat(depth))
     }
 
-    fn add_page(pdf: &mut TrueTypePdf, resources: &str, content: &str) {
+    fn add_page(pdf: &mut TrueTypePdf, resources: &str, content: &str) -> u32 {
         let contents = pdf.modifier.add_object(stream("<< >>", content));
         let page = pdf.modifier.add_object(object(&format!(
             "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 100 100] /Contents {} 0 R \
@@ -3861,6 +3815,27 @@ mod tests {
         pages.insert(b"Kids".to_vec(), kids);
         pages.insert(b"Count".to_vec(), PdfObject::Integer(2));
         pdf.set_dict(pdf.pages, pages);
+        page.obj_num
+    }
+
+    fn jpeg_xobject(width: u32, height: u32) -> PdfObject {
+        encoded(
+            &format!(
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
+                 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode >>"
+            ),
+            create_test_jpeg(width, height, 95),
+        )
+    }
+
+    fn compressed_image_width(pdf: &[u8]) -> i64 {
+        let (output, _) = compress_pdf(pdf, &CompressOptions::preset_high()).unwrap();
+        let doc = PdfDocument::from_bytes(output).unwrap();
+        let image = doc.object_refs().find_map(|r| match doc.resolve(&r) {
+            Ok(PdfObject::Stream { dict, .. }) if is_image_xobject(&dict) => Some(dict),
+            _ => None,
+        });
+        image.unwrap().get_i64(b"Width").unwrap()
     }
 
     #[test]
@@ -3901,27 +3876,8 @@ mod tests {
     fn test_images_a_page_that_does_not_parse_reaches_keep_their_size() {
         const IMAGE: &str = "/XObject << /Im1 8 0 R >>";
         const DRAW: &str = "q 72 0 0 72 0 0 cm /Im1 Do Q";
-        let jpeg = |width: u32, height: u32| {
-            let PdfObject::Dict(dict) = object(&format!(
-                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
-                 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode >>"
-            )) else {
-                unreachable!()
-            };
-            PdfObject::Stream {
-                dict,
-                data: create_test_jpeg(width, height, 95),
-            }
-        };
         let compress = |pages: &[(&str, &str)], others: Vec<(u32, PdfObject)>| {
-            let pdf = pdf_with_pages(pages, others);
-            let (output, _) = compress_pdf(&pdf, &CompressOptions::preset_high()).unwrap();
-            let doc = PdfDocument::from_bytes(output).unwrap();
-            let image = doc.object_refs().find_map(|r| match doc.resolve(&r) {
-                Ok(PdfObject::Stream { dict, .. }) if is_image_xobject(&dict) => Some(dict),
-                _ => None,
-            });
-            image.unwrap().get_i64(b"Width").unwrap()
+            compressed_image_width(&pdf_with_pages(pages, others))
         };
 
         let own = format!("/Resources << {IMAGE} >>");
@@ -3944,7 +3900,7 @@ mod tests {
                 ],
                 vec![
                     (2, inherited.clone()),
-                    (8, jpeg(600, 600)),
+                    (8, jpeg_xobject(600, 600)),
                     (9, form.clone()),
                 ],
             )
@@ -3958,7 +3914,7 @@ mod tests {
             let content = format!("{}/X1 Do", nested_operand(depth));
             compress(
                 &[(in_form, &content)],
-                vec![(8, jpeg(2200, 600)), (9, form.clone())],
+                vec![(8, jpeg_xobject(2200, 600)), (9, form.clone())],
             )
         };
         assert_eq!(alone(64), 2100);
@@ -4095,25 +4051,334 @@ mod tests {
 
     #[test]
     fn test_unused_resources_shared_with_a_page_not_read_whole_are_left() {
-        for (case, contents) in [
-            ("a reference to an array", "/Contents 30 0 R"),
-            ("one stream does not decode", "/Contents [22 0 R 31 0 R]"),
-        ] {
+        let second = format!("/Resources 8 0 R /Contents {CONTENTS} 0 R");
+        for (case, contents) in contents_not_read_whole(DRAW_F2) {
             for resources in [DIRECT_FONTS, INDIRECT_FONTS] {
                 assert_shared_fonts_are_left_whole(
                     case,
                     resources,
-                    &[
-                        ("/Resources 8 0 R", DRAW_F1),
-                        (&format!("/Resources 8 0 R {contents}"), DRAW_F2),
-                    ],
-                    vec![
-                        (30, object("[22 0 R]")),
-                        (31, stream("<< /Filter /FlateDecode >>", "not deflate data")),
-                    ],
+                    &[("/Resources 8 0 R", DRAW_F1), (&second, "")],
+                    contents.clone(),
                 );
             }
         }
+    }
+
+    const CONTENTS: u32 = 90;
+
+    fn contents_read_through_references(
+        content: &str,
+    ) -> Vec<(&'static str, Vec<(u32, PdfObject)>)> {
+        let png_rows: Vec<u8> = content.bytes().flat_map(|b| [0, b]).collect();
+        let hex_filter = (92, object("/ASCIIHexDecode"));
+        vec![
+            (
+                "an array",
+                vec![
+                    (CONTENTS, object("[91 0 R]")),
+                    (91, stream("<< >>", content)),
+                ],
+            ),
+            (
+                "/Filter",
+                vec![
+                    (CONTENTS, stream("<< /Filter 92 0 R >>", &hex(content))),
+                    hex_filter.clone(),
+                ],
+            ),
+            (
+                "a /Filter element",
+                vec![
+                    (CONTENTS, stream("<< /Filter [92 0 R] >>", &hex(content))),
+                    hex_filter,
+                ],
+            ),
+            (
+                "/DecodeParms",
+                vec![
+                    (
+                        CONTENTS,
+                        encoded(
+                            "<< /Filter /FlateDecode /DecodeParms 93 0 R >>",
+                            encode_flate(&png_rows).unwrap(),
+                        ),
+                    ),
+                    (93, object("<< /Predictor 12 /Columns 1 >>")),
+                ],
+            ),
+        ]
+    }
+
+    fn contents_not_read_whole(content: &str) -> Vec<(&'static str, Vec<(u32, PdfObject)>)> {
+        let first_of_two = |second: PdfObject| {
+            vec![
+                (CONTENTS, object("[91 0 R 94 0 R]")),
+                (91, stream("<< >>", content)),
+                (94, second),
+            ]
+        };
+        let mut no_second = first_of_two(PdfObject::Null);
+        no_second.pop();
+        let mut unreadable_filter = first_of_two(stream("<< /Filter 96 0 R >>", ""));
+        let too_deep = (0..70).fold(PdfObject::Null, |inner, _| PdfObject::Array(vec![inner]));
+        unreadable_filter.push((96, too_deep));
+        let through_two = |entries: &str| {
+            let mut objects = first_of_two(stream(&format!("<< {entries} >>"), ""));
+            objects.extend([(92, object("/ASCIIHexDecode")), (97, object("92 0 R"))]);
+            objects
+        };
+        let mut parameter = first_of_two(encoded(
+            "<< /Filter /FlateDecode /DecodeParms << /Predictor 98 0 R /Columns 1 >> >>",
+            encode_flate(b"").unwrap(),
+        ));
+        parameter.push((98, object("12")));
+        vec![
+            (
+                "a stream that does not decode",
+                first_of_two(stream("<< /Filter /FlateDecode >>", "not deflate data")),
+            ),
+            ("an entry that is no stream", first_of_two(object("<< >>"))),
+            ("an entry that is missing", no_second),
+            ("a filter that cannot be read", unreadable_filter),
+            (
+                "a filter two references away",
+                through_two("/Filter 97 0 R"),
+            ),
+            (
+                "a filter element two references away",
+                through_two("/Filter [97 0 R]"),
+            ),
+            ("a filter parameter by reference", parameter),
+            (
+                "a filter list past the limit",
+                first_of_two(stream(
+                    &format!("<< /Filter [{}] >>", "95 0 R ".repeat(9)),
+                    "",
+                )),
+            ),
+        ]
+    }
+
+    #[test]
+    fn test_subset_keeps_the_glyphs_of_a_page_read_through_references() {
+        for (case, objects) in contents_read_through_references("BT /F1 24 Tf (Q) Tj ET") {
+            let (stats, original, subset) = compress_with_second_page(objects);
+            assert_eq!(stats.fonts_subsetted, 1, "{case}");
+            for c in ['H', 'Q'] {
+                assert_char_outline_kept(&original, &subset, c);
+            }
+        }
+    }
+
+    #[test]
+    fn test_subset_keeps_every_font_a_page_not_read_whole_reaches() {
+        for (case, objects) in contents_not_read_whole("BT /F1 24 Tf (Q) Tj ET") {
+            let (stats, original, subset) = compress_with_second_page(objects);
+            assert_eq!(stats.fonts_subsetted, 0, "{case}");
+            assert_eq!(subset, original, "{case}");
+        }
+    }
+
+    fn compress_with_second_page(
+        contents: Vec<(u32, PdfObject)>,
+    ) -> (CompressStats, Vec<u8>, Vec<u8>) {
+        let mut pdf = TrueTypePdf::new();
+        pdf.set_content(b"BT /F1 24 Tf 72 720 Td (H) Tj ET");
+        let resources = format!("<< /Font << /F1 {} 0 R >> >>", pdf.font);
+        let page = add_page(&mut pdf, &resources, "");
+        let mut dict = pdf.dict(page);
+        dict.insert(b"Contents".to_vec(), object(&format!("{CONTENTS} 0 R")));
+        pdf.set_dict(page, dict);
+        for (num, obj) in contents {
+            pdf.modifier.set_object(num, obj);
+        }
+        compress_and_fonts(&pdf.build())
+    }
+
+    #[test]
+    fn test_images_of_a_page_read_through_references_are_sized_by_it() {
+        const IMAGE: &str = "/Resources << /XObject << /Im1 8 0 R >> >>";
+        const ONE_INCH: &str = "q 72 0 0 72 0 0 cm /Im1 Do Q";
+        const TWO_INCHES: &str = "q 144 0 0 144 0 0 cm /Im1 Do Q";
+        let width_beside = |contents: Vec<(u32, PdfObject)>| {
+            let second = format!("{IMAGE} /Contents {CONTENTS} 0 R");
+            let mut others = vec![(8, jpeg_xobject(600, 600))];
+            others.extend(contents);
+            compressed_image_width(&pdf_with_pages(&[(IMAGE, ONE_INCH), (&second, "")], others))
+        };
+        for (case, contents) in contents_read_through_references(TWO_INCHES) {
+            assert_eq!(width_beside(contents), 300, "{case}");
+        }
+        for (case, contents) in contents_not_read_whole(ONE_INCH) {
+            assert_eq!(width_beside(contents), 600, "{case}");
+        }
+    }
+
+    #[test]
+    fn test_unused_resources_of_a_page_read_through_references_are_pruned() {
+        let page = format!("/Resources {DIRECT_FONTS} /Contents {CONTENTS} 0 R");
+        for (case, contents) in contents_read_through_references(DRAW_F2) {
+            let (doc, removed) = remove_unused(&pdf_with_pages(&[(&page, "")], contents));
+            assert_eq!(names_at(&doc, 11, PAGE_FONTS), ["F2"], "{case}");
+            assert_eq!(removed, 2, "{case}");
+        }
+    }
+
+    #[test]
+    fn test_unused_resources_of_a_form_decoded_through_references_are_kept() {
+        const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 99 99]";
+        let resources = format!("/Resources << /Font {THREE_FONTS} /XObject << /X1 9 0 R >> >>");
+        let pdf = pdf_with_pages(
+            &[(&resources, "/X1 Do")],
+            vec![
+                (
+                    9,
+                    stream(&format!("<< {FORM} /Filter 92 0 R >>"), &hex(DRAW_F2)),
+                ),
+                (92, object("/ASCIIHexDecode")),
+            ],
+        );
+        let (doc, removed) = remove_unused(&pdf);
+        assert_eq!(names_at(&doc, 11, PAGE_FONTS), ["F2"]);
+        assert_eq!(removed, 2);
+    }
+
+    fn to_gray(pages: &[(&str, &str)], others: Vec<(u32, PdfObject)>) -> PdfDocument {
+        let mut options = CompressOptions::preset_low();
+        options.grayscale = true;
+        let (output, _) = compress_pdf(&pdf_with_pages(pages, others), &options).unwrap();
+        PdfDocument::from_bytes(output).unwrap()
+    }
+
+    fn reference(obj_num: u32) -> PdfObject {
+        PdfObject::Reference(IndirectRef {
+            obj_num,
+            gen_num: 0,
+        })
+    }
+
+    fn contents_array(doc: &PdfDocument, page: u32) -> Vec<PdfObject> {
+        let page = doc.resolve(reference(page).as_reference().unwrap());
+        let page = page.unwrap().as_dict().unwrap().clone();
+        page.get_array(b"Contents").unwrap().to_vec()
+    }
+
+    fn page_content_after(doc: &PdfDocument, page: u32) -> String {
+        let follow = |obj: &PdfObject| match obj {
+            PdfObject::Reference(r) => doc.resolve(r).unwrap(),
+            direct => direct.clone(),
+        };
+        let page = follow(&reference(page));
+        let contents = page.as_dict().unwrap().get(b"Contents").unwrap().clone();
+        let streams = match follow(&contents) {
+            PdfObject::Array(items) => items,
+            _ => vec![contents],
+        };
+        let content: Vec<String> = streams
+            .iter()
+            .filter_map(|item| match follow(item) {
+                PdfObject::Stream { dict, data } => doc.decode_stream(&dict, &data).ok(),
+                _ => None,
+            })
+            .map(|data| String::from_utf8(data).unwrap())
+            .collect();
+        let words: Vec<&str> = content.iter().flat_map(|c| c.split_whitespace()).collect();
+        words.join(" ")
+    }
+
+    #[test]
+    fn test_grayscale_converts_a_page_read_through_references() {
+        let page = format!("/Contents {CONTENTS} 0 R");
+        for (case, contents) in contents_read_through_references("1 0 0 rg 0 0 9 9 re f") {
+            let doc = to_gray(&[(&page, "")], contents);
+            assert_eq!(
+                page_content_after(&doc, 11),
+                "0.299 g 0 0 9 9 re f",
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_grayscale_leaves_a_page_not_read_whole_in_colour() {
+        const RED: &str = "1 0 0 rg 0 0 9 9 re f";
+        let unread = format!("/Contents {CONTENTS} 0 R");
+        for (case, contents) in contents_not_read_whole(RED) {
+            let doc = to_gray(&[(&unread, ""), ("/Contents [91 0 R]", "")], contents);
+            assert_eq!(page_content_after(&doc, 11), RED, "{case}");
+            assert_eq!(
+                page_content_after(&doc, 12),
+                "0.299 g 0 0 9 9 re f",
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_grayscale_keeps_operands_in_the_stream_before_their_operator() {
+        let doc = to_gray(
+            &[
+                ("/Contents [30 0 R 32 0 R]", ""),
+                ("/Contents [31 0 R 32 0 R]", ""),
+                ("/Contents [33 0 R 34 0 R]", ""),
+            ],
+            vec![
+                (30, stream("<< >>", "1 0 0 rg 0 0 9 9 re f 1 0 0")),
+                (31, stream("<< >>", "1 0 0 rg 0 0 9 9 re f 0 1 0")),
+                (32, stream("<< >>", "rg 0 0 5 5 re f")),
+                (33, stream("<< >>", "1 0 0 rg BT [(a)")),
+                (34, stream("<< >>", "(b)] TJ ET")),
+            ],
+        );
+        for (page, second) in [(11, "0.299"), (12, "0.587")] {
+            assert_eq!(
+                page_content_after(&doc, page),
+                format!("0.299 g 0 0 9 9 re f {second} g 0 0 5 5 re f")
+            );
+        }
+        assert_eq!(page_content_after(&doc, 13), "0.299 g BT [(a) (b)] TJ ET");
+    }
+
+    #[test]
+    fn test_grayscale_rewrites_a_stream_pages_share_once() {
+        let doc = to_gray(
+            &[
+                ("/Contents [30 0 R 21 0 R]", "0 1 0 rg 0 0 5 5 re f"),
+                ("/Contents [30 0 R 22 0 R]", "0 0 5 5 re f"),
+                ("/Contents 22 0 R", ""),
+            ],
+            vec![(30, stream("<< >>", "1 0 0 rg 0 0 9 9 re f"))],
+        );
+        for page in [11, 12] {
+            assert_eq!(contents_array(&doc, page)[0], reference(30));
+        }
+        assert_eq!(
+            page_content_after(&doc, 11),
+            "0.299 g 0 0 9 9 re f 0.587 g 0 0 5 5 re f"
+        );
+        assert_eq!(
+            page_content_after(&doc, 12),
+            "0.299 g 0 0 9 9 re f 0 0 5 5 re f"
+        );
+    }
+
+    #[test]
+    fn test_grayscale_leaves_a_shared_stream_another_page_shows_as_text() {
+        const RED: &str = "1 0 0 rg 0 0 9 9 re f";
+        let doc = to_gray(
+            &[
+                ("/Contents 30 0 R", ""),
+                ("/Contents [31 0 R 30 0 R 32 0 R]", ""),
+            ],
+            vec![
+                (30, stream("<< >>", RED)),
+                (31, stream("<< >>", "BT (")),
+                (32, stream("<< >>", ") Tj ET")),
+            ],
+        );
+        assert_eq!(page_content_after(&doc, 11), "0.299 g 0 0 9 9 re f");
+        assert_eq!(page_content_after(&doc, 12), format!("BT ( {RED} ) Tj ET"));
+        assert_eq!(contents_array(&doc, 12), [31, 30, 32].map(reference));
     }
 
     const BLANK_CONTENTS: &[&str] = &["", "/Contents null", "/Contents []"];

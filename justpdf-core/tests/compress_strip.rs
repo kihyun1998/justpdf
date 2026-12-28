@@ -909,6 +909,30 @@ fn a_declaration_is_read_from_utf_16() {
 }
 
 #[test]
+fn a_declaration_is_read_from_a_packet_encoded_through_references() {
+    let (_, packet) =
+        xmp("<rdf:Description rdf:about=\"\" pdfaid:part=\"3\" pdfaid:conformance=\"B\"/>");
+    let packet = &packet[packet.find("<?xpacket").unwrap()..packet.find("\nendstream").unwrap()];
+    let hex: String = packet.bytes().map(|b| format!("{b:02x}")).collect();
+    for filter in ["13 0 R", "[13 0 R]"] {
+        let file = document(
+            "/Metadata 12 0 R",
+            "",
+            &[
+                (
+                    12,
+                    stream(&format!("/Type /Metadata /Filter {filter}"), &hex),
+                ),
+                (13, "/ASCIIHexDecode".to_string()),
+            ],
+        );
+        let output = high(&file);
+        assert_eq!(output.catalog_has(&["Metadata"]), [true], "{filter}");
+        assert_eq!(output.preserved(), Some("PDF/A-3B"), "{filter}");
+    }
+}
+
+#[test]
 fn a_pdf_ua_document_keeps_the_files_of_its_structure_elements() {
     let catalog = format!("/Metadata 12 0 R /StructTreeRoot 13 0 R {EMBEDDED}");
     for (page, associated, page_keeps_it) in [

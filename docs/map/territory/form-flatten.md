@@ -34,6 +34,7 @@ Draws each widget's normal appearance into its page's content, removes every wid
 - ISO 32000-2 §12.5.5 (clause not re-read for #40; the #40 and #206 briefs' statement of it was followed).
 
 ## Cross-cutting invariants
+- [Page content assembly](../invariant/page-content-assembly.md) — `add_drawn_content` writes `/Contents` around the page's streams; it does not hold for a reference to an array (Known holes).
 - [Hidden content state](../invariant/hidden-content-state.md) — `flatten_form` paints a widget whose own `/OC` is off, which the renderer skips.
 
 ## Blast radius
@@ -44,5 +45,6 @@ Draws each widget's normal appearance into its page's content, removes every wid
 - [Document modifier](document-modifier.md) — reads go to the modifier first; the page, its `/Resources` and `/Contents` are rewritten through `set_object` and `add_object`.
 
 ## Known holes / open
+- **A `/Contents` that refers to an array loses the page's content**: `add_drawn_content` puts that reference into the new array as if it named a stream, and readers pass over an entry that is no stream. A page showing `Body` through `/Contents 6 0 R`, object 6 being `[4 0 R]`, extracts nothing after `flatten_form`; with `4 0 R` or `[4 0 R]` it extracts `Body` (*measured* 2026-12-28, #138 check step). [Page content assembly](../invariant/page-content-assembly.md). Not tracked by an issue.
 - The widget's `/OC`, the Print flag, NoZoom and NoRotate are not looked at (inferred). A widget in hidden optional content is flattened as visible.
 - Open question (maintainer): should a widget whose `/OC` is hidden under the default configuration be removed without being drawn, as Hidden and NoView widgets are, so that flattening agrees with the renderer?
