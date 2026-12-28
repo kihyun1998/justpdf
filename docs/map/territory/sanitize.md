@@ -42,7 +42,7 @@ Where a first slice would start, on existing symbols:
 - `justpdf-core/src/conformance.rs — declared_conformance` (crate-private, #58): the PDF/A and PDF/UA declaration of a decoded XMP packet.
 - `justpdf-core/src/writer/compress/strip.rs — strip_non_essential` (private): already removes the catalog XMP, `/PieceInfo`, embedded files and JavaScript, `/Next` chains included, for compression's `strip_metadata`/`strip_extras`. For a declared standard it keeps the whole XMP packet, where ADR 0005 keeps only the declarations.
 - `justpdf-core/src/writer/modify.rs — DocumentModifier::garbage_collect`, `DocumentModifier::set_info`, `incremental_save`.
-- For unseen content: `justpdf-core/src/content/interpret.rs — interpret`, `ContentVisitor`, `Glyph` (its `quad` and `hidden`), `TextState::render_mode`; `justpdf-core/src/ocg/parse.rs — is_ocg_visible`, `is_ocmd_visible`. The interpreter already reads `BDC /OC` and reports `Glyph::hidden` under the default configuration (a step past what #321's brief describes); it does not track clipping.
+- For unseen content: `justpdf-core/src/content/interpret.rs — interpret`, `ContentVisitor`, `Glyph` (its `quad` and `hidden`), `TextState::render_mode`; `justpdf-core/src/ocg/parse.rs — is_ocg_visible`, `is_ocmd_visible`. The interpreter already reads `BDC /OC` and reports `Glyph::hidden` under the default configuration (a step past what #321's brief describes); of clipping it tracks only a box around the clip (`Clip`, #210).
 
 ## Reference behaviour
 - Acrobat separates "Redact" from "Sanitize document" (removing metadata, bookmarks, attachments, hidden text and hidden layers) — from memory, not checked (#310, #321).

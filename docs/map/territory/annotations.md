@@ -28,7 +28,7 @@ From reading the source; no record governs it.
 ## Blast radius
 - [Annotation appearance](annotation-appearance.md) — the dictionary `build_dict` writes (`/Rect`, `/C`, `/IC`, `/BS /W`, `/QuadPoints`, `/L`, `/InkList`, `/Name`) is the generator's only input; a key renamed or moved here draws nothing or the default there.
 - [Render annotations](render-annotations.md) — draws what `add_annotation` attaches, through `/AP /N` and `/Rect`; a change to which annotations get `/AP` changes what is drawn.
-- [Redaction](redaction.md) — reads Redact annotations (`/Rect`, `/IC`, `/OverlayText`) from `/Annots` with its own loop; the keys `AnnotationBuilder::redact` writes are the ones it reads.
+- [Redaction](redaction.md) — reads Redact annotations (`/Rect`, `/QuadPoints`, `/IC`, `/OverlayText`) from `/Annots` with its own loop; the keys `AnnotationBuilder::redact` writes are among them, and `/QuadPoints` it does not write.
 - [Sanitize](sanitize.md) — ADR 0005's annotation-text and attachment categories remove keys and annotation types this model reads and writes (not built: #310).
 - [Document modifier](document-modifier.md) — additions and deletions are written through `set_object` on the page in the modifier; the indirect-`/Annots` loss above sits on that boundary.
 - [Facade](facade.md) — `Document::annotations` returns this module's `Annotation` type, so a field change is a public API change.

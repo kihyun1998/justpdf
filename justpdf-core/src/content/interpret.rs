@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::content::path::{Clip, Path, PathEnd, StrokeStyle, is_construction};
 use crate::content::{ContentOp, Operand, parse_content_stream};
 use crate::font::{
     Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, descendant_font,
@@ -24,7 +25,7 @@ use crate::parser::PdfDocument;
 // 2D affine transformation matrix [a b 0; c d 0; e f 1]
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Matrix {
     pub a: f64,
     pub b: f64,
@@ -255,14 +256,21 @@ pub(crate) struct FormXObject<'r> {
     pub(crate) hidden: bool,
 }
 
+pub(crate) struct ExtGState {
+    pub(crate) font: Option<(Rc<ResolvedFont>, f64)>,
+    pub(crate) line_width: Option<f64>,
+    pub(crate) line_cap: Option<i64>,
+    pub(crate) line_join: Option<i64>,
+    pub(crate) miter_limit: Option<f64>,
+    pub(crate) has_soft_mask: Option<bool>,
+}
+
 /// Where the interpreter looks up resource names.
 pub(crate) trait ContentResources {
     /// The font named `name` in the `/Font` category.
     fn font(&mut self, name: &[u8]) -> Option<Rc<ResolvedFont>>;
 
-    /// The font and size the `/Font [font size]` entry of the ExtGState
-    /// named `name` sets; `None` when the entry is missing or malformed.
-    fn ext_gstate_font(&mut self, name: &[u8]) -> Option<(Rc<ResolvedFont>, f64)>;
+    fn ext_gstate(&mut self, name: &[u8]) -> Option<ExtGState>;
 
     /// The Form XObject named `name` in the `/XObject` category. `None` for
     /// an image, a missing name or a stream that does not decode.
@@ -372,6 +380,17 @@ impl<'d> DocResources<'d> {
         })
     }
 
+    fn ext_gstate_font(&self, ext_gstate: &PdfDict) -> Option<(Rc<ResolvedFont>, f64)> {
+        let Some(PdfObject::Array(entry)) = ext_gstate.get(b"Font") else {
+            return None;
+        };
+        let [PdfObject::Reference(font), size] = entry.as_slice() else {
+            return None;
+        };
+        let size = size.as_f64()?;
+        Some((self.font_by_ref(font)?, size))
+    }
+
     fn load_form(&self, r: &IndirectRef) -> Option<LoadedForm> {
         let PdfObject::Stream { dict, data } = self.doc.resolve_uncached(r).ok()? else {
             return None;
@@ -451,16 +470,20 @@ impl ContentResources for DocResources<'_> {
         })?
     }
 
-    fn ext_gstate_font(&mut self, name: &[u8]) -> Option<(Rc<ResolvedFont>, f64)> {
-        let ext_gstate = resolve_dict(self.doc, &self.lookup(b"ExtGState", name)?)?;
-        let Some(PdfObject::Array(entry)) = ext_gstate.get(b"Font") else {
-            return None;
-        };
-        let [PdfObject::Reference(font), size] = entry.as_slice() else {
-            return None;
-        };
-        let size = size.as_f64()?;
-        Some((self.font_by_ref(font)?, size))
+    fn ext_gstate(&mut self, name: &[u8]) -> Option<ExtGState> {
+        let dict = resolve_dict(self.doc, &self.lookup(b"ExtGState", name)?)?;
+        let entry = |key: &[u8]| resolved(dict.get(key), self.doc);
+        Some(ExtGState {
+            font: self.ext_gstate_font(&dict),
+            line_width: entry(b"LW").as_f64(),
+            line_cap: entry(b"LC").as_i64(),
+            line_join: entry(b"LJ").as_i64(),
+            miter_limit: entry(b"ML").as_f64(),
+            has_soft_mask: match entry(b"SMask") {
+                PdfObject::Null => None,
+                mask => Some(mask.as_name() != Some(b"None")),
+            },
+        })
     }
 
     fn form(&mut self, name: &[u8]) -> Option<FormXObject<'_>> {
@@ -608,6 +631,10 @@ pub(crate) struct GraphicsState {
     /// Current transformation matrix, user space to the page's default space.
     pub(crate) ctm: Matrix,
     pub(crate) text: TextState,
+    pub(crate) stroke: StrokeStyle,
+    pub(crate) clip: Clip,
+    pub(crate) has_pattern_fill: bool,
+    pub(crate) has_soft_mask: bool,
 }
 
 impl GraphicsState {
@@ -615,6 +642,10 @@ impl GraphicsState {
         Self {
             ctm,
             text: TextState::default(),
+            stroke: StrokeStyle::default(),
+            clip: Clip::default(),
+            has_pattern_fill: false,
+            has_soft_mask: false,
         }
     }
 }
@@ -656,6 +687,13 @@ pub(crate) struct Glyph<'a> {
     /// `/OC` marked-content section, or a form whose `/OC` is hidden, at any
     /// level of nesting.
     pub(crate) hidden: bool,
+}
+
+pub(crate) struct PaintedPath<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) is_filled: bool,
+    pub(crate) is_stroked: bool,
+    pub(crate) is_clip: bool,
 }
 
 /// Why a `Do` naming a Form XObject was not entered.
@@ -712,6 +750,8 @@ pub(crate) trait ContentVisitor {
     /// A glyph, with the state it is shown in.
     fn glyph(&mut self, _glyph: &Glyph<'_>, _state: &GraphicsState) {}
 
+    fn path(&mut self, _op_index: usize, _path: &PaintedPath<'_>, _state: &GraphicsState) {}
+
     /// The `Do` at `op_index` enters the form `id`; operations reported until
     /// the matching [`leave_form`](Self::leave_form) are the form's.
     fn enter_form(&mut self, _op_index: usize, _id: &IndirectRef) {}
@@ -747,6 +787,8 @@ pub(crate) fn interpret(
         stack_floor: 0,
         tm: Matrix::identity(),
         tlm: Matrix::identity(),
+        path: Path::default(),
+        is_path_clip: false,
         options,
         active_forms: Vec::new(),
         repeats: RepeatBudget::default(),
@@ -767,6 +809,8 @@ struct Interpreter {
     tm: Matrix,
     /// Text line matrix (Tlm).
     tlm: Matrix,
+    path: Path,
+    is_path_clip: bool,
     options: InterpretOptions,
     /// Forms being interpreted, outermost first.
     active_forms: Vec<IndirectRef>,
@@ -853,11 +897,9 @@ impl Interpreter {
             }
             b"gs" => {
                 if let Some(name) = op.operands.first().and_then(|o| o.as_name())
-                    && let Some((font, size)) = resources.ext_gstate_font(name)
+                    && let Some(ext_gstate) = resources.ext_gstate(name)
                 {
-                    self.gs.text.font_name = Vec::new();
-                    self.gs.text.font = Some(font);
-                    self.gs.text.font_size = size;
+                    self.apply_ext_gstate(ext_gstate);
                 }
             }
             b"Tr" => {
@@ -865,6 +907,16 @@ impl Interpreter {
                     self.gs.text.render_mode = v;
                 }
             }
+
+            b"w" | b"J" | b"j" | b"M" => self.gs.stroke.set(op),
+
+            b"sc" | b"scn" => {
+                self.gs.has_pattern_fill =
+                    op.operands.last().is_some_and(|o| o.as_name().is_some());
+            }
+            b"cs" | b"g" | b"rg" | b"k" => self.gs.has_pattern_fill = false,
+
+            b"W" | b"W*" => self.is_path_clip = true,
 
             b"BT" => {
                 self.tm = Matrix::identity();
@@ -936,8 +988,46 @@ impl Interpreter {
                 }
             }
 
-            _ => {}
+            operator => {
+                if is_construction(operator) {
+                    self.path.construct(index, op, &self.gs.ctm);
+                } else if let Some(end) = PathEnd::of(operator) {
+                    self.end_path(index, end, visitor);
+                }
+            }
         }
+    }
+
+    fn apply_ext_gstate(&mut self, ext_gstate: ExtGState) {
+        if let Some((font, size)) = ext_gstate.font {
+            self.gs.text.font_name = Vec::new();
+            self.gs.text.font = Some(font);
+            self.gs.text.font_size = size;
+        }
+        let stroke = &mut self.gs.stroke;
+        stroke.width = ext_gstate.line_width.or(stroke.width);
+        stroke.cap = ext_gstate.line_cap.or(stroke.cap);
+        stroke.join = ext_gstate.line_join.or(stroke.join);
+        stroke.miter_limit = ext_gstate.miter_limit.or(stroke.miter_limit);
+        self.gs.has_soft_mask = ext_gstate.has_soft_mask.unwrap_or(self.gs.has_soft_mask);
+    }
+
+    fn end_path(&mut self, op_index: usize, end: PathEnd, visitor: &mut dyn ContentVisitor) {
+        let is_clip = std::mem::take(&mut self.is_path_clip);
+        self.path.end(&self.gs.ctm, end.closes);
+        if !self.path.is_empty() {
+            let painted = PaintedPath {
+                path: &self.path,
+                is_filled: end.is_filled,
+                is_stroked: end.is_stroked,
+                is_clip,
+            };
+            visitor.path(op_index, &painted, &self.gs);
+            if is_clip {
+                self.gs.clip.narrow(&self.path);
+            }
+        }
+        self.path.clear();
     }
 
     fn move_line(&mut self, tx: f64, ty: f64) {
@@ -978,6 +1068,8 @@ impl Interpreter {
         let saved_floor = self.stack_floor;
         let (saved_tm, saved_tlm) = (self.tm, self.tlm);
         let saved_marked = (self.marked_depth, self.hidden_at, self.hidden_outside);
+        let saved_path = std::mem::take(&mut self.path);
+        let saved_is_path_clip = std::mem::take(&mut self.is_path_clip);
 
         self.gs.ctm = form.matrix.concat(&self.gs.ctm);
         self.hidden_outside = self.is_hidden() || form.hidden;
@@ -996,6 +1088,8 @@ impl Interpreter {
         self.gs = saved_gs;
         self.tm = saved_tm;
         self.tlm = saved_tlm;
+        self.path = saved_path;
+        self.is_path_clip = saved_is_path_clip;
         (self.marked_depth, self.hidden_at, self.hidden_outside) = saved_marked;
     }
 
@@ -1179,7 +1273,7 @@ impl ContentResources for MapResources {
         self.fonts.get(name).cloned()
     }
 
-    fn ext_gstate_font(&mut self, _name: &[u8]) -> Option<(Rc<ResolvedFont>, f64)> {
+    fn ext_gstate(&mut self, _name: &[u8]) -> Option<ExtGState> {
         None
     }
 
@@ -1282,6 +1376,7 @@ mod tests {
         depth: usize,
         entered: Vec<(usize, IndirectRef)>,
         refused: Vec<(usize, FormRefusal)>,
+        paths: Vec<(usize, Option<Rect>)>,
     }
 
     impl ContentVisitor for Recorder {
@@ -1304,6 +1399,9 @@ mod tests {
                 form_depth: self.depth,
                 hidden: g.hidden,
             });
+        }
+        fn path(&mut self, op_index: usize, painted: &PaintedPath<'_>, _state: &GraphicsState) {
+            self.paths.push((op_index, painted.path.fill_box()));
         }
         fn enter_form(&mut self, op_index: usize, id: &IndirectRef) {
             self.depth += 1;
@@ -2183,6 +2281,31 @@ mod tests {
         assert!(Rc::ptr_eq(&first, &again.ops));
         let inside = again.resources.form(b"Fm").unwrap();
         assert!(Rc::ptr_eq(&first, &inside.ops));
+    }
+
+    #[test]
+    fn a_path_begun_in_a_form_or_before_it_does_not_cross_its_edge() {
+        let form_ops = vec![
+            op("l", vec![int(90), int(90)]),
+            op("S", vec![]),
+            op("m", vec![int(80), int(80)]),
+            op("l", vec![int(70), int(70)]),
+        ];
+        let ops = [
+            op("m", vec![int(10), int(10)]),
+            op("l", vec![int(20), int(20)]),
+            op("Do", vec![name("Fm")]),
+            op("f", vec![]),
+        ];
+        let options = InterpretOptions { enter_forms: true };
+        let mut res = form_resources(form_ops, Matrix::identity(), None);
+        let rec = run(&ops, &mut res, options);
+        let boxes: Vec<_> = rec
+            .paths
+            .iter()
+            .map(|(index, b)| (*index, b.map(|b| [b.llx, b.lly, b.urx, b.ury])))
+            .collect();
+        assert_eq!(boxes, [(1, None), (3, Some([10.0, 10.0, 20.0, 20.0]))]);
     }
 
     // ---- optional content ---------------------------------------------------

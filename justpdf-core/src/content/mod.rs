@@ -1,6 +1,7 @@
 mod inline_image;
 pub(crate) mod interpret;
 mod operator;
+pub(crate) mod path;
 
 pub use operator::{ContentOp, Operand};
 pub(crate) use operator::{content_op, write_content};

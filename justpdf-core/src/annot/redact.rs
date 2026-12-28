@@ -1,12 +1,14 @@
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
 
 use crate::content::interpret::{
     ContentResources, ContentVisitor, DocResources, Glyph, GraphicsState, InterpretOptions, Matrix,
-    Show, TextState, interpret,
+    PaintedPath, Show, TextState, interpret,
 };
+use crate::content::path::{Clip, PathEnd, Point, is_construction};
 use crate::content::{ContentOp, Operand, content_op, parse_content_stream, write_content};
 use crate::error::{JustPdfError, Result};
 use crate::object::{Number, PdfDict, PdfObject};
@@ -21,14 +23,21 @@ use super::types::AnnotColor;
 /// Apply all redaction annotations on a given page.
 ///
 /// This:
-/// 1. Finds all Redact annotations on the page
-/// 2. Removes each glyph whose box overlaps a redaction rect, keeping the
+/// 1. Finds all Redact annotations on the page. The areas of one are the
+///    quadrilaterals of its `/QuadPoints`, or its `/Rect` where it has none.
+///    Where `/QuadPoints` is malformed, the quadrilaterals that can be read
+///    and the `/Rect` are both areas
+/// 2. Removes each glyph whose box overlaps an area, keeping the
 ///    positions of the others, and `/ActualText`, `/Alt` and `/E` from the
 ///    marked content around a removed glyph; removes images and forms that
-///    fall within redaction rects
-/// 3. Draws overlay rectangles (black by default, or IC color)
-/// 4. Removes the Redact annotations
-/// 5. Removes the objects of the page's old `/Contents`, and those of its
+///    overlap an area
+/// 3. Removes each painted path whose box, stroke included, overlaps an area,
+///    and each shading (`sh`) whose clip does. A path that also clips keeps
+///    the clip. A single filled rectangle that covers a whole area in one
+///    colour stays
+/// 4. Paints the areas over the page (black by default, or IC color)
+/// 5. Removes the Redact annotations
+/// 6. Removes the objects of the page's old `/Contents`, and those of its
 ///    `/Resources` it replaced, from `modifier`, except those still reachable from the catalog or the document info
 ///    dictionary, such as a stream another page shares. What is kept is
 ///    checked again when `modifier` is written or packed, and removed if it
@@ -40,8 +49,8 @@ use super::types::AnnotColor;
 /// [`DocumentModifier::pack_object_streams`] or
 /// [`pack_object_streams`](crate::writer::pack_object_streams). Returns
 /// [`JustPdfError::ObjectNotFound`] when the page's `/Annots`, an annotation
-/// in it, a `/Rect` or the page content is an object the xref lists but the
-/// file does not hold.
+/// in it, a `/Rect`, a `/QuadPoints` or the page content is an object the xref
+/// lists but the file does not hold.
 ///
 /// The page is the one at `page_index` in the list of
 /// [`collect_pages`](crate::page::collect_pages). An index past that list is
@@ -75,7 +84,6 @@ pub fn apply_redactions(
         None => return Ok(()),
     };
 
-    // Collect redaction rects and their properties
     let annots_arr = match page_dict.get(b"Annots") {
         Some(PdfObject::Array(arr)) => arr.clone(),
         Some(PdfObject::Reference(r)) => {
@@ -88,7 +96,7 @@ pub fn apply_redactions(
         _ => return Ok(()),
     };
 
-    let mut redact_rects: Vec<RedactInfo> = Vec::new();
+    let mut redactions: Vec<RedactInfo> = Vec::new();
     let mut remaining_annots: Vec<PdfObject> = Vec::new();
 
     for (index, item) in annots_arr.iter().enumerate() {
@@ -139,14 +147,14 @@ pub fn apply_redactions(
             .and_then(|o| o.as_str())
             .map(|b| String::from_utf8_lossy(b).into_owned());
 
-        redact_rects.push(RedactInfo {
-            rect,
+        redactions.push(RedactInfo {
+            areas: redaction_areas(doc, &annot_dict, &rect)?,
             color,
             overlay_text,
         });
     }
 
-    if redact_rects.is_empty() {
+    if redactions.is_empty() {
         return Ok(());
     }
 
@@ -156,7 +164,7 @@ pub fn apply_redactions(
         detail: format!("failed to parse content stream: {e}"),
     })?;
     let mut resources = DocResources::page(doc, page.resources_ref.as_deref());
-    let filtered = filter_content_ops(&ops, &redact_rects, &mut resources);
+    let filtered = filter_content_ops(&ops, &redactions, &page.media_box, &mut resources);
     let new_resources = resources_without_replacement_text(
         modifier,
         page.resources_ref.as_deref(),
@@ -164,12 +172,10 @@ pub fn apply_redactions(
     );
     modifier.mark_redactions_applied();
 
-    let mut new_content = write_content(&filtered.ops);
+    let mut new_content = write_content(&isolated(filtered.ops));
 
-    // Add overlay rectangles
     let mut overlay = String::from("q\n");
-    for info in &redact_rects {
-        // Fill color
+    for info in &redactions {
         match &info.color {
             AnnotColor::Gray(g) => {
                 let _ = writeln!(overlay, "{} g", Number(*g));
@@ -188,14 +194,13 @@ pub fn apply_redactions(
                 );
             }
         }
-        let _ = writeln!(
-            overlay,
-            "{} {} {} {} re\nf",
-            Number(info.rect.llx),
-            Number(info.rect.lly),
-            Number(info.rect.width()),
-            Number(info.rect.height())
-        );
+        for area in &info.areas {
+            for (index, &(x, y)) in area.corners.iter().enumerate() {
+                let operator = if index == 0 { "m" } else { "l" };
+                let _ = writeln!(overlay, "{} {} {operator}", Number(x), Number(y));
+            }
+            overlay.push_str("f\n");
+        }
     }
     overlay.push_str("Q\n");
     new_content.extend_from_slice(overlay.as_bytes());
@@ -230,7 +235,7 @@ pub fn apply_redactions(
 }
 
 struct RedactInfo {
-    rect: Rect,
+    areas: Vec<Area>,
     color: AnnotColor,
     #[allow(dead_code)] // Used for future overlay text rendering
     overlay_text: Option<String>,
@@ -241,14 +246,14 @@ struct FilteredContent {
     property_list_names: BTreeSet<Vec<u8>>,
 }
 
-/// Filter content stream ops, removing glyphs, `Do` and inline images that
-/// fall within redaction rects.
 fn filter_content_ops(
     ops: &[ContentOp],
-    redact_rects: &[RedactInfo],
+    redactions: &[RedactInfo],
+    page_box: &Rect,
     resources: &mut dyn ContentResources,
 ) -> FilteredContent {
-    let erasure = TextErasure::of(ops, redact_rects, resources);
+    let areas: Vec<&Area> = redactions.iter().flat_map(|info| &info.areas).collect();
+    let erasure = Erasure::of(ops, &areas, page_box, resources);
     let mut result: Vec<ContentOp> = Vec::new();
     let mut property_list_names = BTreeSet::new();
     let mut emptied_bt: Option<usize> = None;
@@ -259,6 +264,13 @@ fn filter_content_ops(
     let mut ctm_d: f64 = 1.0;
 
     for (index, op) in ops.iter().enumerate() {
+        if erasure.dropped.contains(&index) {
+            continue;
+        }
+        if erasure.unpainted.contains(&index) {
+            result.push(content_op("n", Vec::new()));
+            continue;
+        }
         match op.operator.as_slice() {
             b"BT" => {
                 let emptied = erasure.emptied_text_objects.contains(&index);
@@ -295,17 +307,14 @@ fn filter_content_ops(
             }
             // Check image Do operations and inline images
             b"Do" | b"BI" => {
-                let img_rect = Rect {
+                let image = Rect {
                     llx: ctm_e,
                     lly: ctm_f,
                     urx: ctm_e + ctm_a,
                     ury: ctm_f + ctm_d,
                 }
                 .normalized();
-                let in_redact = redact_rects
-                    .iter()
-                    .any(|info| rects_overlap(&img_rect, &info.rect));
-                if in_redact {
+                if areas.iter().any(|area| area.overlaps(&corners(&image))) {
                     continue; // Skip this image
                 }
             }
@@ -332,20 +341,26 @@ struct ErasedShow {
     state: TextState,
 }
 
-struct TextErasure {
+struct Erasure {
+    dropped: HashSet<usize>,
+    unpainted: HashSet<usize>,
     shows: HashMap<usize, ErasedShow>,
     sections: HashSet<usize>,
     emptied_text_objects: HashSet<usize>,
 }
 
-impl TextErasure {
+impl Erasure {
     fn of(
         ops: &[ContentOp],
-        redact_rects: &[RedactInfo],
+        areas: &[&Area],
+        page_box: &Rect,
         resources: &mut dyn ContentResources,
     ) -> Self {
-        let mut finder = ErasedGlyphFinder {
-            redact_rects,
+        let mut finder = ErasureFinder {
+            areas,
+            page_box,
+            dropped: HashSet::new(),
+            unpainted: HashSet::new(),
             shows: HashMap::new(),
             sections: HashSet::new(),
             open_sections: Vec::new(),
@@ -362,6 +377,8 @@ impl TextErasure {
             &mut finder,
         );
         Self {
+            dropped: finder.dropped,
+            unpainted: finder.unpainted,
             shows: finder.shows,
             sections: finder.sections,
             emptied_text_objects: &finder.text_objects_with_erased_glyphs
@@ -370,8 +387,11 @@ impl TextErasure {
     }
 }
 
-struct ErasedGlyphFinder<'a> {
-    redact_rects: &'a [RedactInfo],
+struct ErasureFinder<'a> {
+    areas: &'a [&'a Area],
+    page_box: &'a Rect,
+    dropped: HashSet<usize>,
+    unpainted: HashSet<usize>,
     shows: HashMap<usize, ErasedShow>,
     sections: HashSet<usize>,
     open_sections: Vec<usize>,
@@ -381,8 +401,8 @@ struct ErasedGlyphFinder<'a> {
     previous_erased: bool,
 }
 
-impl ContentVisitor for ErasedGlyphFinder<'_> {
-    fn op(&mut self, index: usize, op: &ContentOp, _state: &GraphicsState) {
+impl ContentVisitor for ErasureFinder<'_> {
+    fn op(&mut self, index: usize, op: &ContentOp, state: &GraphicsState) {
         match op.operator.as_slice() {
             b"BT" => self.text_object = Some(index),
             b"ET" => self.text_object = None,
@@ -390,7 +410,45 @@ impl ContentVisitor for ErasedGlyphFinder<'_> {
             b"EMC" => {
                 self.open_sections.pop();
             }
+            b"sh"
+                if self
+                    .areas
+                    .iter()
+                    .any(|area| area.shows_through(&state.clip, self.page_box)) =>
+            {
+                self.dropped.insert(index);
+            }
             _ => {}
+        }
+    }
+
+    fn path(&mut self, op_index: usize, painted: &PaintedPath<'_>, state: &GraphicsState) {
+        if !painted.is_filled && !painted.is_stroked {
+            return;
+        }
+        let path_box = if painted.is_stroked {
+            painted.path.stroke_box(&state.stroke)
+        } else {
+            painted.path.fill_box()
+        };
+        let is_one_colour = !painted.is_stroked && !state.has_pattern_fill && !state.has_soft_mask;
+        let rectangle = painted.path.rectangle().filter(|_| is_one_colour);
+        let is_erased = self.areas.iter().any(|area| {
+            path_box.is_none_or(|path_box| area.meets(&corners(&path_box)))
+                && !rectangle.is_some_and(|rectangle| {
+                    area.is_inside(&rectangle)
+                        && (state.clip.is_rectangle()
+                            || !area.shows_through(&state.clip, self.page_box))
+                })
+        });
+        if !is_erased {
+            return;
+        }
+        if painted.is_clip {
+            self.unpainted.insert(op_index);
+        } else {
+            self.dropped.extend(painted.path.construction());
+            self.dropped.insert(op_index);
         }
     }
 
@@ -400,10 +458,7 @@ impl ContentVisitor for ErasedGlyphFinder<'_> {
                 .font
                 .is_some_and(|font| font.info.widths.leaves_out(glyph.cid));
         let erased = (is_written_as_0 && self.previous_erased)
-            || self
-                .redact_rects
-                .iter()
-                .any(|info| quad_meets_rect(&glyph.quad, &info.rect));
+            || self.areas.iter().any(|area| area.meets(&glyph.quad));
         self.previous_erased = erased;
         if !erased {
             self.text_objects_with_kept_glyphs.extend(self.text_object);
@@ -638,55 +693,214 @@ fn operand_f64(op: &Operand) -> f64 {
     }
 }
 
-type Point = (f64, f64);
+fn isolated(ops: Vec<ContentOp>) -> Vec<ContentOp> {
+    let mut depth = 0_usize;
+    let mut open_sections = 0_usize;
+    let mut has_open_text = false;
+    let mut has_open_path = false;
+    let mut has_pending_clip = false;
+    let mut leaves_state = false;
+    let mut unmatched_restores = HashSet::new();
+    for (index, op) in ops.iter().enumerate() {
+        match op.operator.as_slice() {
+            b"q" => depth += 1,
+            b"Q" if depth == 0 => {
+                unmatched_restores.insert(index);
+            }
+            b"Q" => depth -= 1,
+            b"cm" | b"gs" | b"Tr" => leaves_state |= depth == 0,
+            b"W" | b"W*" => has_pending_clip = true,
+            b"BMC" | b"BDC" => open_sections += 1,
+            b"EMC" => open_sections = open_sections.saturating_sub(1),
+            b"BT" => has_open_text = true,
+            b"ET" => has_open_text = false,
+            operator if is_construction(operator) => has_open_path = true,
+            operator if PathEnd::of(operator).is_some() => {
+                has_open_path = false;
+                leaves_state |= std::mem::take(&mut has_pending_clip) && depth == 0;
+            }
+            _ => {}
+        }
+    }
+    leaves_state |= has_pending_clip && depth == 0;
 
-fn is_flat(quad: &[Point; 4]) -> bool {
-    let [origin, right, _, left] = *quad;
-    let (across, up) = (edge(origin, right), edge(origin, left));
-    let area = (across.0 * up.1 - across.1 * up.0).abs();
-    area <= 1e-9 * across.0.hypot(across.1) * up.0.hypot(up.1)
+    let operator = |name: &str| content_op(name, Vec::new());
+    let mut result = ops;
+    if leaves_state {
+        let matched = result
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !unmatched_restores.contains(index))
+            .map(|(_, op)| op);
+        result = std::iter::once(operator("q")).chain(matched).collect();
+    }
+    result.extend((has_open_path || has_pending_clip).then(|| operator("n")));
+    result.extend(has_open_text.then(|| operator("ET")));
+    result.extend((0..open_sections).map(|_| operator("EMC")));
+    result.extend((0..depth + usize::from(leaves_state)).map(|_| operator("Q")));
+    result
 }
 
-fn quad_meets_rect(quad: &[Point; 4], rect: &Rect) -> bool {
-    let [origin, right, _, left] = *quad;
-    let corners = [
+struct Area {
+    corners: Vec<Point>,
+}
+
+impl Area {
+    fn of_rect(rect: &Rect) -> Self {
+        Self {
+            corners: corners(rect).to_vec(),
+        }
+    }
+
+    fn of_quadrilateral(points: [Point; 4]) -> Self {
+        Self {
+            corners: convex_hull(points.to_vec()),
+        }
+    }
+
+    fn has_no_extent(&self) -> bool {
+        let origin = self.corners[0];
+        let across = self.corners.iter().map(|&corner| edge(origin, corner));
+        let longest = across.map(|(x, y)| x.hypot(y)).fold(0.0, f64::max);
+        let sides = self.corners.windows(2);
+        let area: f64 = sides.map(|side| turn(origin, side[0], side[1])).sum();
+        area <= 1e-9 * longest * longest
+    }
+
+    fn meets(&self, shape: &[Point; 4]) -> bool {
+        !self.is_apart_from(shape, is_flat(shape))
+    }
+
+    fn overlaps(&self, shape: &[Point; 4]) -> bool {
+        !self.is_apart_from(shape, false)
+    }
+
+    fn is_apart_from(&self, shape: &[Point; 4], contact_counts: bool) -> bool {
+        let [origin, right, _, left] = *shape;
+        let next = self.corners.iter().cycle().skip(1);
+        let sides = self.corners.iter().zip(next).map(|(&a, &b)| edge(a, b));
+        let mut directions = [
+            (1.0, 0.0),
+            (0.0, 1.0),
+            edge(origin, right),
+            edge(origin, left),
+        ]
+        .into_iter()
+        .chain(sides)
+        .filter(|&direction| direction != (0.0, 0.0));
+        directions.any(|(x, y)| {
+            let normal = (-y, x);
+            let (Some(a), Some(b)) = (span(shape, normal), span(&self.corners, normal)) else {
+                return false;
+            };
+            a.1 < b.0 || b.1 < a.0 || ((a.1 == b.0 || b.1 == a.0) && !contact_counts)
+        })
+    }
+
+    fn is_inside(&self, quad: &[Point; 4]) -> bool {
+        let is_beside_every_edge = |side: f64| {
+            self.corners.iter().all(|&corner| {
+                (0..4).all(|i| side * turn(quad[i], quad[(i + 1) % 4], corner) >= 0.0)
+            })
+        };
+        !is_flat(quad) && (is_beside_every_edge(1.0) || is_beside_every_edge(-1.0))
+    }
+
+    fn shows_through(&self, clip: &Clip, page_box: &Rect) -> bool {
+        clip.region(page_box)
+            .is_some_and(|region| self.meets(&corners(&region)))
+    }
+}
+
+fn redaction_areas(doc: &PdfDocument, annot: &PdfDict, rect: &Rect) -> Result<Vec<Area>> {
+    let entry = resolve_entry(doc, annot.get(b"QuadPoints"))?;
+    let numbers = match &entry {
+        PdfObject::Null => return Ok(vec![Area::of_rect(rect)]),
+        PdfObject::Array(items) => items
+            .iter()
+            .map(|item| Ok(resolve_entry(doc, Some(item))?.as_f64()))
+            .collect::<Result<Vec<Option<f64>>>>()?,
+        _ => Vec::new(),
+    };
+    let (quadrilaterals, rest) = numbers.as_chunks::<8>();
+    let mut areas = Vec::new();
+    let mut is_malformed = quadrilaterals.is_empty() || !rest.is_empty();
+    for numbers in quadrilaterals {
+        let [x1, y1, x2, y2, x3, y3, x4, y4] = numbers.map(|number| number.unwrap_or(f64::NAN));
+        let points = [(x1, y1), (x2, y2), (x3, y3), (x4, y4)];
+        if !points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            is_malformed = true;
+            continue;
+        }
+        let area = Area::of_quadrilateral(points);
+        is_malformed |= area.has_no_extent();
+        areas.push(area);
+    }
+    if is_malformed {
+        areas.push(Area::of_rect(rect));
+    }
+    Ok(areas)
+}
+
+fn convex_hull(mut points: Vec<Point>) -> Vec<Point> {
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    let chain = |points: &mut dyn Iterator<Item = &Point>| {
+        let mut chain: Vec<Point> = Vec::new();
+        for &point in points {
+            while let [.., a, b] = chain[..]
+                && turn(a, b, point) <= 0.0
+            {
+                chain.pop();
+            }
+            chain.push(point);
+        }
+        chain.pop();
+        chain
+    };
+    let mut hull = chain(&mut points.iter());
+    hull.extend(chain(&mut points.iter().rev()));
+    hull
+}
+
+fn turn(from: Point, to: Point, then: Point) -> f64 {
+    let (along, onward) = (edge(from, to), edge(from, then));
+    along.0 * onward.1 - along.1 * onward.0
+}
+
+fn corners(rect: &Rect) -> [Point; 4] {
+    [
         (rect.llx, rect.lly),
         (rect.urx, rect.lly),
         (rect.urx, rect.ury),
         (rect.llx, rect.ury),
-    ];
-    let edges = [
-        (1.0, 0.0),
-        (0.0, 1.0),
-        edge(origin, right),
-        edge(origin, left),
-    ];
-    let is_apart = |(x, y): Point| {
-        let normal = (-y, x);
-        let (Some(a), Some(b)) = (span(quad, normal), span(&corners, normal)) else {
-            return false;
-        };
-        a.1 < b.0 || b.1 < a.0 || ((a.1 == b.0 || b.1 == a.0) && !is_flat(quad))
-    };
-    !edges.into_iter().any(is_apart)
+    ]
+}
+
+fn is_flat(quad: &[Point; 4]) -> bool {
+    let [origin, right, _, left] = *quad;
+    let (across, up) = (edge(origin, right), edge(origin, left));
+    let area = turn(origin, right, left).abs();
+    area <= 1e-9 * across.0.hypot(across.1) * up.0.hypot(up.1)
 }
 
 fn edge(from: Point, to: Point) -> Point {
     (to.0 - from.0, to.1 - from.1)
 }
 
-fn span(points: &[Point; 4], axis: Point) -> Option<(f64, f64)> {
-    let along = points.map(|(x, y)| x * axis.0 + y * axis.1);
-    along.iter().all(|v| v.is_finite()).then(|| {
-        let min = along.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        (min, max)
-    })
-}
-
-/// Whether the normalised rectangles `a` and `b` overlap with some area.
-fn rects_overlap(a: &Rect, b: &Rect) -> bool {
-    a.llx < b.urx && a.urx > b.llx && a.lly < b.ury && a.ury > b.lly
+fn span(points: &[Point], axis: Point) -> Option<(f64, f64)> {
+    let mut span = (f64::INFINITY, f64::NEG_INFINITY);
+    for (x, y) in points {
+        let along = x * axis.0 + y * axis.1;
+        if !along.is_finite() {
+            return None;
+        }
+        span = (span.0.min(along), span.1.max(along));
+    }
+    Some(span)
 }
 
 fn resolve_entry(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfObject> {
@@ -715,14 +929,20 @@ mod tests {
     fn redact_at(corners: [i64; 4]) -> Vec<RedactInfo> {
         let rect = Rect::from_pdf_array(&corners.map(PdfObject::Integer)).unwrap();
         vec![RedactInfo {
-            rect,
+            areas: vec![Area::of_rect(&rect)],
             color: AnnotColor::Rgb(0.0, 0.0, 0.0),
             overlay_text: None,
         }]
     }
 
-    fn filtered(ops: &[ContentOp], redact_rects: &[RedactInfo]) -> Vec<ContentOp> {
-        filter_content_ops(ops, redact_rects, &mut MapResources::default()).ops
+    fn filtered(ops: &[ContentOp], redactions: &[RedactInfo]) -> Vec<ContentOp> {
+        let page_box = Rect {
+            llx: 0.0,
+            lly: 0.0,
+            urx: 612.0,
+            ury: 792.0,
+        };
+        filter_content_ops(ops, redactions, &page_box, &mut MapResources::default()).ops
     }
 
     #[test]
@@ -770,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rects_overlap() {
+    fn an_area_overlaps_a_rect_that_crosses_it_and_not_one_beside_it() {
         let a = Rect {
             llx: 0.0,
             lly: 0.0,
@@ -783,7 +1003,7 @@ mod tests {
             urx: 150.0,
             ury: 150.0,
         };
-        assert!(rects_overlap(&a, &b));
+        assert!(Area::of_rect(&a).overlaps(&corners(&b)));
 
         let c = Rect {
             llx: 200.0,
@@ -791,7 +1011,7 @@ mod tests {
             urx: 300.0,
             ury: 300.0,
         };
-        assert!(!rects_overlap(&a, &c));
+        assert!(!Area::of_rect(&a).overlaps(&corners(&c)));
     }
 
     #[test]
@@ -815,16 +1035,7 @@ mod tests {
             },
         ];
 
-        let redact = vec![RedactInfo {
-            rect: Rect {
-                llx: 100.0,
-                lly: 700.0,
-                urx: 300.0,
-                ury: 720.0,
-            },
-            color: AnnotColor::Rgb(0.0, 0.0, 0.0),
-            overlay_text: None,
-        }];
+        let redact = redact_at([100, 700, 300, 720]);
 
         let filtered = filtered(&ops, &redact);
         // BT/Td/Tj/ET should all be removed
@@ -859,16 +1070,7 @@ mod tests {
             },
         ];
 
-        let redact = vec![RedactInfo {
-            rect: Rect {
-                llx: 100.0,
-                lly: 700.0,
-                urx: 300.0,
-                ury: 720.0,
-            },
-            color: AnnotColor::Rgb(0.0, 0.0, 0.0),
-            overlay_text: None,
-        }];
+        let redact = redact_at([100, 700, 300, 720]);
 
         let filtered = filtered(&ops, &redact);
         assert_eq!(filtered.len(), 4); // All ops kept
@@ -902,16 +1104,7 @@ mod tests {
             ]
         };
         let ops = [image(150.0), image(1000.0)].concat();
-        let redact = vec![RedactInfo {
-            rect: Rect {
-                llx: 100.0,
-                lly: 700.0,
-                urx: 400.0,
-                ury: 820.0,
-            },
-            color: AnnotColor::Rgb(0.0, 0.0, 0.0),
-            overlay_text: None,
-        }];
+        let redact = redact_at([100, 700, 400, 820]);
 
         let filtered = filtered(&ops, &redact);
         let kept: Vec<_> = filtered.iter().filter(|op| op.operator == b"BI").collect();
@@ -947,16 +1140,7 @@ mod tests {
             },
         ];
 
-        let redact = vec![RedactInfo {
-            rect: Rect {
-                llx: 100.0,
-                lly: 700.0,
-                urx: 400.0,
-                ury: 820.0,
-            },
-            color: AnnotColor::Rgb(0.0, 0.0, 0.0),
-            overlay_text: None,
-        }];
+        let redact = redact_at([100, 700, 400, 820]);
 
         let filtered = filtered(&ops, &redact);
         // Do should be removed

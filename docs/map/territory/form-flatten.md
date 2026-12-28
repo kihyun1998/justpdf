@@ -38,6 +38,7 @@ Draws each widget's normal appearance into its page's content, removes every wid
 ## Cross-cutting invariants
 - [Page content assembly](../invariant/page-content-assembly.md) — `add_drawn_content` writes `/Contents` around the page's streams, whichever form it has.
 - [Source generation](../invariant/source-generation.md) — `object_at` reads a reference with the wrong generation as the source document does.
+- [Appended page content](../invariant/appended-page-content.md) — `add_drawn_content`; it does not hold for two inputs (Known holes).
 - [Hidden content state](../invariant/hidden-content-state.md) — `flatten_form` paints a widget whose own `/OC` is off, which the renderer skips.
 
 ## Blast radius
@@ -48,5 +49,6 @@ Draws each widget's normal appearance into its page's content, removes every wid
 - [Document modifier](document-modifier.md) — reads go to the modifier first; the page, its `/Resources` and `/Contents` are rewritten through `set_object` and `add_object`.
 
 ## Known holes / open
+- **Content that ends the wrapping `q` early, or leaves a hidden section open, loses the appearances**: with a red 40 × 20 widget, after `Q 2 0 0 2 0 0 cm` and after `/OC /Off BDC` (group OFF) no pixel of it is painted, and after `q 2 0 0 2 0 0 cm` or an open `0 0 5 5 re W n` all 800 are (*measured* 2026-12-28 with the raster renderer, #210). [Appended page content](../invariant/appended-page-content.md). Not tracked by an issue.
 - The widget's `/OC`, the Print flag, NoZoom and NoRotate are not looked at (inferred). A widget in hidden optional content is flattened as visible.
 - Open question (maintainer): should a widget whose `/OC` is hidden under the default configuration be removed without being drawn, as Hidden and NoView widgets are, so that flattening agrees with the renderer?

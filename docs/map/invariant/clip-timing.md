@@ -4,11 +4,12 @@
 `W` and `W*` do not clip anything when they run. They mark the current path to be intersected with the clipping path, and the intersection takes effect **after** the path-painting operator that ends the path (`S`, `f`, `B`, `n`, …), so that painting operator itself is not clipped by its own path. ISO 32000-1 §8.5.4 (read raw, 2026-12-22): "it shall not alter the clipping path at the point where it appears. […] After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path." The ISO 32000-2 clause was not read. Check: `0 0 100 100 re W S` must stroke the whole outline, including the half of the stroke width that lies outside the rectangle.
 
 ## Why it is cross-cutting
-Two content executors clip, and neither calls the other or a shared clip primitive: `RenderInterpreter` builds a tiny-skia mask and `SvgRenderer` writes a `<clipPath>`. Each decides on its own when `W` takes effect. Core's content interpreter does not clip at all, and the bbox device ignores `W`. A fix to the timing in one renderer leaves the other drawing a different picture of the same page.
+Three content executors clip, and none calls another or a shared clip primitive: `RenderInterpreter` builds a tiny-skia mask, `SvgRenderer` writes a `<clipPath>`, and core's content interpreter keeps the box of the clip for redaction (#210). Each decides on its own when `W` takes effect. The bbox device ignores `W`. A fix to the timing in one renderer leaves the other drawing a different picture of the same page.
 
 ## Territories it holds in
 - [Render clipping](../territory/render-clipping.md) — `W`/`W*` set `RenderInterpreter::pending_clip`; `paint_path`, which every painting operator runs, paints the path and then intersects it into `state.clip` (`justpdf-render/src/interpreter.rs`).
 - [SVG renderer](../territory/svg-renderer.md) — the same two names in `SvgRenderer`; `paint_path` calls `apply_clip` after the element is written (`justpdf-render/src/svg_device.rs`).
+- [Content interpreter](../territory/content-interpreter.md) — `Interpreter::is_path_clip`; `end_path` reports the path with the clip before it and then narrows it (`justpdf-core/src/content/interpret.rs`).
 
 What happens to a pending clip inside a hidden optional-content section is in [Hidden content keeps its state](hidden-content-state.md), and at the edge of a nested stream in [Content stream recursion](content-stream-recursion.md).
 
