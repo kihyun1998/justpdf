@@ -1,8 +1,12 @@
 //! Text search: exact string, case-insensitive, and regex with quad coordinates.
 
-use super::{PageText, TextChar};
+use std::collections::HashSet;
+use std::ops::Range;
 
-/// A rectangle in user space (quad coordinates for a search hit).
+use super::PageText;
+use super::search_text::{Letter, Match, SearchText};
+
+/// A rectangle in user space: the box of a character or of a search hit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextQuad {
     pub x0: f64,
@@ -11,15 +15,32 @@ pub struct TextQuad {
     pub y1: f64,
 }
 
+impl TextQuad {
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+}
+
 /// A search result: matched text with page location.
 #[derive(Debug, Clone)]
 pub struct SearchResult {
     /// 0-based page index.
     pub page_index: usize,
-    /// The matched text.
+    /// The text of the characters the match covers, whole: a match of `off`
+    /// that ends inside an `ffi` ligature gives `offi`. It has a space where
+    /// the match has one that the page does not draw, and leaves out a hyphen
+    /// at a line end that the match passed over.
     pub matched_text: String,
-    /// Bounding quad for the match.
+    /// The box around the whole match.
     pub quad: TextQuad,
+    /// The box of the match on each line, or in each vertical column, that it
+    /// covers, in the order of the text.
+    pub quads: Vec<TextQuad>,
     /// Start index into the page's char array.
     pub char_start: usize,
     /// End index (exclusive) into the page's char array.
@@ -38,6 +59,19 @@ pub struct SearchOptions {
 }
 
 /// Search for a text pattern in a single page's extracted text.
+///
+/// The page is searched in the order it draws its characters, with a space
+/// wherever text extraction starts a new word and at a line end:
+///
+/// - After a Chinese or Japanese character or a hyphen a line end is no space.
+///   After a Hangul character, or a hyphen that stands alone, it is found with
+///   and without one.
+/// - A word split by a hyphen at a line end is found joined, as
+///   [`TextBlock::text`](super::TextBlock) spells it, and with the hyphen.
+///
+/// Without the space, a query does not match where the page has one:
+/// `theTransformer` does not find `the Transformer`. A match covers whole
+/// characters, and the same range is reported once.
 pub fn search_page(
     page_text: &PageText,
     pattern: &str,
@@ -54,228 +88,85 @@ pub fn search_page(
     }
 }
 
-/// Search for exact string matches.
 fn search_page_exact(
     page_text: &PageText,
     pattern: &str,
     options: &SearchOptions,
 ) -> Vec<SearchResult> {
-    let mut results = Vec::new();
-
-    // The searched text, lowercased per character when case-insensitive,
-    // with its own byte → char index mapping.
-    let (search_text, char_indices) =
-        build_flat_text_with(&page_text.chars, options.case_insensitive);
-    let search_pattern = if options.case_insensitive {
-        // Per character, as the text is.
+    let text = SearchText::of(page_text, options.case_insensitive);
+    let pattern: Vec<char> = if options.case_insensitive {
         pattern.chars().flat_map(char::to_lowercase).collect()
     } else {
-        pattern.to_string()
+        pattern.chars().collect()
     };
-
-    let mut search_start = 0;
-    while let Some(byte_pos) = search_text[search_start..].find(&search_pattern) {
-        let abs_byte_pos = search_start + byte_pos;
-        let match_end_byte = abs_byte_pos + search_pattern.len();
-
-        // Map byte positions to char indices
-        let char_start = byte_pos_to_char_index(&char_indices, abs_byte_pos);
-        // Case-insensitive matches report whole glyphs, so an end inside a
-        // glyph of several characters takes in the rest of it.
-        let char_end = if options.case_insensitive {
-            byte_pos_to_char_index_ceil(&char_indices, match_end_byte)
-        } else {
-            byte_pos_to_char_index(&char_indices, match_end_byte)
-        };
-
-        if char_start < page_text.chars.len()
-            && char_end <= page_text.chars.len()
-            && char_start < char_end
-        {
-            let matched = if options.case_insensitive {
-                page_text.chars[char_start..char_end]
-                    .iter()
-                    .map(|c| c.unicode.as_str())
-                    .collect()
-            } else {
-                search_text[abs_byte_pos..match_end_byte].to_string()
-            };
-            let quad = compute_quad(&page_text.chars[char_start..char_end]);
-
-            results.push(SearchResult {
-                page_index: page_text.page_index,
-                matched_text: matched,
-                quad,
-                char_start,
-                char_end,
-            });
-
-            if options.max_results > 0 && results.len() >= options.max_results {
-                break;
-            }
-        }
-
-        // The next search starts one character after this match's start.
-        search_start = abs_byte_pos
-            + search_text[abs_byte_pos..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-        if search_start >= search_text.len() {
-            break;
-        }
-    }
-
-    results
+    results(&text, options.max_results, |start| {
+        (start..text.letters.len()).find_map(|start| match_exact(&text.letters, &pattern, start))
+    })
 }
 
-/// Search using regex.
+fn match_exact(letters: &[Letter], pattern: &[char], start: usize) -> Option<Match> {
+    if letters[start].value != *pattern.first()? {
+        return None;
+    }
+    let mut end = start;
+    let mut skipped = Vec::new();
+    for &c in pattern {
+        while letters.get(end)?.value != c {
+            let next = letters[end].skip_to?;
+            skipped.push(end..next);
+            end = next;
+        }
+        end += 1;
+    }
+    Some(Match {
+        letters: start..end,
+        skipped,
+    })
+}
+
 fn search_page_regex(
     page_text: &PageText,
     pattern: &str,
     options: &SearchOptions,
 ) -> Vec<SearchResult> {
-    // Build regex pattern with optional case-insensitive flag
-    let regex_pattern = if options.case_insensitive {
-        format!("(?i){}", pattern)
+    let pattern = if options.case_insensitive {
+        format!("(?i){pattern}")
     } else {
         pattern.to_string()
     };
-
-    // Simple regex implementation using basic pattern matching
-    // For a full implementation, we'd use the `regex` crate.
-    // Here we implement a subset: literal, ., *, +, ?, \d, \w, \s, character classes [...], and alternation |
-
-    match_regex(&regex_pattern, page_text, options.max_results)
-}
-
-/// Build a flat text string from chars, tracking byte→char_index mapping.
-fn build_flat_text(chars: &[TextChar]) -> (String, Vec<(usize, usize)>) {
-    build_flat_text_with(chars, false)
-}
-
-/// `build_flat_text`, each char lowercased first when `lowercase` is set, so
-/// the mapping holds for the lowercased text.
-fn build_flat_text_with(chars: &[TextChar], lowercase: bool) -> (String, Vec<(usize, usize)>) {
-    let mut text = String::new();
-    // (byte_start, char_index) pairs
-    let mut indices: Vec<(usize, usize)> = Vec::new();
-
-    for (i, ch) in chars.iter().enumerate() {
-        let byte_start = text.len();
-        indices.push((byte_start, i));
-        if lowercase {
-            text.push_str(&ch.unicode.to_lowercase());
-        } else {
-            text.push_str(&ch.unicode);
-        }
-    }
-
-    // Add sentinel for end
-    indices.push((text.len(), chars.len()));
-
-    (text, indices)
-}
-
-fn byte_pos_to_char_index(indices: &[(usize, usize)], byte_pos: usize) -> usize {
-    // Binary search for the char index at or before this byte position
-    match indices.binary_search_by_key(&byte_pos, |&(bp, _)| bp) {
-        Ok(i) => indices[i].1,
-        Err(i) => {
-            if i > 0 {
-                indices[i - 1].1
-            } else {
-                0
-            }
-        }
-    }
-}
-
-/// The index of the first char starting at or after `byte_pos`.
-fn byte_pos_to_char_index_ceil(indices: &[(usize, usize)], byte_pos: usize) -> usize {
-    match indices.binary_search_by_key(&byte_pos, |&(bp, _)| bp) {
-        Ok(i) => indices[i].1,
-        Err(i) => indices
-            .get(i)
-            .map_or_else(|| indices.last().map_or(0, |e| e.1), |e| e.1),
-    }
-}
-
-/// Compute bounding quad for a slice of chars.
-fn compute_quad(chars: &[TextChar]) -> TextQuad {
-    if chars.is_empty() {
-        return TextQuad {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 0.0,
-            y1: 0.0,
-        };
-    }
-
-    let x0 = chars.iter().map(|c| c.x).fold(f64::MAX, f64::min);
-    let y0 = chars.iter().map(|c| c.y).fold(f64::MAX, f64::min);
-    let x1 = chars.iter().map(|c| c.x + c.width).fold(f64::MIN, f64::max);
-    let y1 = chars
-        .iter()
-        .map(|c| c.y + c.font_size)
-        .fold(f64::MIN, f64::max);
-
-    TextQuad { x0, y0, x1, y1 }
-}
-
-/// Simple regex matching without the regex crate.
-/// Supports basic patterns using Rust's built-in str::contains and manual matching.
-fn match_regex(pattern: &str, page_text: &PageText, max_results: usize) -> Vec<SearchResult> {
-    // We'll implement a basic NFA-style regex matcher for common patterns
-    // For now, convert common regex patterns to string searches where possible
-
-    let (flat_text, char_indices) = build_flat_text(&page_text.chars);
-
-    // Try to compile as a simple pattern
-    let compiled = match SimpleRegex::compile(pattern) {
-        Some(r) => r,
-        None => return Vec::new(), // Unsupported pattern
+    let Some(regex) = SimpleRegex::compile(&pattern) else {
+        return Vec::new();
     };
+    let text = SearchText::of(page_text, false);
+    results(&text, options.max_results, |start| {
+        regex.find_at(&text.letters, start)
+    })
+}
 
-    let mut results = Vec::new();
-    let mut search_start = 0;
-
-    while search_start < flat_text.len() {
-        if let Some((match_start, match_end)) = compiled.find_at(&flat_text, search_start) {
-            if match_start >= match_end {
-                search_start = match_start + 1;
-                continue;
+fn results(
+    text: &SearchText,
+    max_results: usize,
+    find_from: impl Fn(usize) -> Option<Match>,
+) -> Vec<SearchResult> {
+    let mut results: Vec<SearchResult> = Vec::new();
+    let mut start = 0;
+    while let Some(found) = find_from(start) {
+        start = found.letters.start + 1;
+        let Some(result) = text.result(&found) else {
+            continue;
+        };
+        let is_known = results
+            .iter()
+            .rev()
+            .take_while(|r| r.char_start == result.char_start)
+            .any(|r| r.char_end == result.char_end);
+        if !is_known {
+            results.push(result);
+            if results.len() == max_results {
+                break;
             }
-
-            let char_start = byte_pos_to_char_index(&char_indices, match_start);
-            let char_end = byte_pos_to_char_index(&char_indices, match_end);
-
-            if char_start < page_text.chars.len()
-                && char_end <= page_text.chars.len()
-                && char_start < char_end
-            {
-                let matched = &flat_text[match_start..match_end];
-                let quad = compute_quad(&page_text.chars[char_start..char_end]);
-
-                results.push(SearchResult {
-                    page_index: page_text.page_index,
-                    matched_text: matched.to_string(),
-                    quad,
-                    char_start,
-                    char_end,
-                });
-
-                if max_results > 0 && results.len() >= max_results {
-                    break;
-                }
-            }
-
-            search_start = match_start + 1;
-        } else {
-            break;
         }
     }
-
     results
 }
 
@@ -304,6 +195,19 @@ enum Quantifier {
     Range(usize, Option<usize>), // {n,m}
 }
 
+impl Quantifier {
+    fn bounds(&self) -> (usize, usize) {
+        match *self {
+            Self::One => (1, 1),
+            Self::ZeroOrMore => (0, usize::MAX),
+            Self::OneOrMore => (1, usize::MAX),
+            Self::ZeroOrOne => (0, 1),
+            Self::Exact(n) => (n, n),
+            Self::Range(min, max) => (min, max.unwrap_or(usize::MAX).max(min)),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct RegexPart {
     node: RegexNode,
@@ -327,6 +231,34 @@ struct SimpleRegex {
     /// Alternatives separated by |
     alternatives: Vec<Vec<RegexPart>>,
     case_insensitive: bool,
+}
+
+#[derive(Default)]
+struct Attempt {
+    skipped: Vec<Range<usize>>,
+    seen: HashSet<(usize, usize, usize)>,
+}
+
+enum Step {
+    Take,
+    Skip,
+    Rest,
+    Back,
+}
+
+impl Attempt {
+    fn arrive(&mut self, parts: &[RegexPart], count: usize, text: &[Letter], pos: usize) -> Step {
+        let is_after_skippable = pos > 0 && text[pos - 1].skip_to.is_some();
+        let count = match parts[0].quantifier.bounds() {
+            (min, usize::MAX) => count.min(min),
+            _ => count,
+        };
+        if is_after_skippable && !self.seen.insert((parts.len(), count, pos)) {
+            Step::Back
+        } else {
+            Step::Take
+        }
+    }
 }
 
 impl SimpleRegex {
@@ -355,136 +287,87 @@ impl SimpleRegex {
         })
     }
 
-    /// Find the first match at or after `start` in `text`.
-    fn find_at(&self, text: &str, start: usize) -> Option<(usize, usize)> {
-        let text_chars: Vec<char> = text.chars().collect();
-        let byte_offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-
-        // Map byte start to char index
-        let char_start = match byte_offsets.binary_search(&start) {
-            Ok(i) => i,
-            Err(i) => i,
-        };
-
-        for ci in char_start..text_chars.len() {
-            for alt in &self.alternatives {
-                if let Some(match_len) = self.try_match(alt, &text_chars, ci) {
-                    let byte_start = byte_offsets[ci];
-                    let byte_end = if ci + match_len < byte_offsets.len() {
-                        byte_offsets[ci + match_len]
-                    } else {
-                        text.len()
-                    };
-                    return Some((byte_start, byte_end));
-                }
-            }
-        }
-
-        None
+    fn find_at(&self, text: &[Letter], start: usize) -> Option<Match> {
+        (start..text.len()).find_map(|start| {
+            self.alternatives
+                .iter()
+                .find_map(|parts| self.try_match(parts, text, start))
+        })
     }
 
-    fn try_match(&self, parts: &[RegexPart], text: &[char], start: usize) -> Option<usize> {
-        let end_pos = self.try_match_parts(parts, 0, text, start)?;
-        Some(end_pos - start)
+    fn try_match(&self, parts: &[RegexPart], text: &[Letter], start: usize) -> Option<Match> {
+        let mut attempt = Attempt::default();
+        let end = self.try_match_parts(parts, text, start, &mut attempt)?;
+        let skipped = attempt.skipped;
+        let starts_at_skipped = skipped.first().is_some_and(|s| s.start == start);
+        (!starts_at_skipped).then_some(Match {
+            letters: start..end,
+            skipped,
+        })
     }
 
-    /// Returns Some(end_position) if the remaining parts match starting at `pos`.
     fn try_match_parts(
         &self,
         parts: &[RegexPart],
-        part_idx: usize,
-        text: &[char],
-        pos: usize,
+        text: &[Letter],
+        start: usize,
+        attempt: &mut Attempt,
     ) -> Option<usize> {
-        if part_idx >= parts.len() {
-            return Some(pos);
-        }
-
-        let part = &parts[part_idx];
-
-        match &part.quantifier {
-            Quantifier::One => {
-                if self.matches_node(&part.node, text, pos) {
-                    self.try_match_parts(parts, part_idx + 1, text, pos + 1)
-                } else {
-                    None
-                }
-            }
-            Quantifier::ZeroOrMore => {
-                let mut count = 0;
-                while pos + count < text.len() && self.matches_node(&part.node, text, pos + count) {
+        let Some((part, rest)) = parts.split_first() else {
+            return Some(start);
+        };
+        let (min, max) = part.quantifier.bounds();
+        let before = attempt.skipped.len();
+        let (mut count, mut end) = (0, start);
+        let mut step = attempt.arrive(parts, count, text, end);
+        loop {
+            let last_skip = attempt.skipped[before..].last();
+            let skipped_from = last_skip.filter(|s| s.end == end).map(|s| s.start);
+            step = match step {
+                Step::Take if count < max && self.matches_node(&part.node, text, end) => {
                     count += 1;
+                    end += 1;
+                    attempt.arrive(parts, count, text, end)
                 }
-                for c in (0..=count).rev() {
-                    if let Some(end) = self.try_match_parts(parts, part_idx + 1, text, pos + c) {
+                Step::Take => Step::Skip,
+                Step::Skip => match text.get(end).and_then(|l| l.skip_to) {
+                    Some(to) => {
+                        attempt.skipped.push(end..to);
+                        end = to;
+                        attempt.arrive(parts, count, text, end)
+                    }
+                    _ => Step::Rest,
+                },
+                Step::Rest => {
+                    if count >= min
+                        && skipped_from.is_none()
+                        && let Some(end) = self.try_match_parts(rest, text, end, attempt)
+                    {
                         return Some(end);
                     }
+                    Step::Back
                 }
-                None
-            }
-            Quantifier::OneOrMore => {
-                if !self.matches_node(&part.node, text, pos) {
-                    return None;
-                }
-                let mut count = 1;
-                while pos + count < text.len() && self.matches_node(&part.node, text, pos + count) {
-                    count += 1;
-                }
-                for c in (1..=count).rev() {
-                    if let Some(end) = self.try_match_parts(parts, part_idx + 1, text, pos + c) {
-                        return Some(end);
-                    }
-                }
-                None
-            }
-            Quantifier::ZeroOrOne => {
-                if self.matches_node(&part.node, text, pos)
-                    && let Some(end) = self.try_match_parts(parts, part_idx + 1, text, pos + 1)
-                {
-                    return Some(end);
-                }
-                self.try_match_parts(parts, part_idx + 1, text, pos)
-            }
-            Quantifier::Exact(n) => {
-                let n = *n;
-                for i in 0..n {
-                    if !self.matches_node(&part.node, text, pos + i) {
+                Step::Back => {
+                    if let Some(from) = skipped_from {
+                        attempt.skipped.pop();
+                        end = from;
+                        Step::Rest
+                    } else if count > 0 {
+                        count -= 1;
+                        end -= 1;
+                        Step::Skip
+                    } else {
                         return None;
                     }
                 }
-                self.try_match_parts(parts, part_idx + 1, text, pos + n)
-            }
-            Quantifier::Range(min, max) => {
-                let min = *min;
-                let max = *max;
-                for i in 0..min {
-                    if !self.matches_node(&part.node, text, pos + i) {
-                        return None;
-                    }
-                }
-                let actual_max = max.unwrap_or(text.len() - pos);
-                let mut count = min;
-                while count < actual_max
-                    && pos + count < text.len()
-                    && self.matches_node(&part.node, text, pos + count)
-                {
-                    count += 1;
-                }
-                for c in (min..=count).rev() {
-                    if let Some(end) = self.try_match_parts(parts, part_idx + 1, text, pos + c) {
-                        return Some(end);
-                    }
-                }
-                None
-            }
+            };
         }
     }
 
-    fn matches_node(&self, node: &RegexNode, text: &[char], pos: usize) -> bool {
-        if pos >= text.len() {
+    fn matches_node(&self, node: &RegexNode, text: &[Letter], pos: usize) -> bool {
+        let Some(c) = text.get(pos).map(|l| l.value) else {
             return false;
-        }
-        let c = text[pos];
+        };
         let c_lower = if self.case_insensitive {
             c.to_lowercase().next().unwrap_or(c)
         } else {
@@ -797,22 +680,14 @@ pub fn search_regex(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::{TextChar, WritingMode};
+    use crate::text::{TextChar, upright_char};
 
     fn make_page_text(text: &str, page_index: usize) -> PageText {
         let mut x = 72.0;
         let chars: Vec<TextChar> = text
             .chars()
             .map(|c| {
-                let ch = TextChar {
-                    unicode: c.to_string(),
-                    x,
-                    y: 720.0,
-                    font_size: 12.0,
-                    font_name: "F1".into(),
-                    width: 7.0,
-                    writing_mode: WritingMode::Horizontal,
-                };
+                let ch = upright_char(&c.to_string(), x, 7.0);
                 x += 7.0;
                 ch
             })
@@ -901,6 +776,43 @@ mod tests {
         // No panic, whatever these match.
         hits("Stra\u{df}e STRASSE", "\u{df}", true);
         hits("\u{130}x\u{130}", "i\u{307}", true);
+    }
+
+    #[test]
+    fn a_range_is_reported_once_and_counted_once() {
+        let mut page = make_page_text("o_ce f", 0);
+        page.chars[1].unicode = "ffi".into();
+        for (case_insensitive, regex) in [(false, false), (true, false), (false, true)] {
+            let ranges = |max_results| -> Vec<_> {
+                let options = SearchOptions {
+                    case_insensitive,
+                    regex,
+                    max_results,
+                };
+                search_page(&page, "f", &options)
+                    .iter()
+                    .map(|r| (r.char_start, r.char_end))
+                    .collect()
+            };
+            assert_eq!(ranges(0), [(1, 2), (5, 6)]);
+            assert_eq!(ranges(2), [(1, 2), (5, 6)]);
+            assert_eq!(ranges(1), [(1, 2)]);
+        }
+    }
+
+    #[test]
+    fn two_ranges_that_start_at_one_character_are_both_reported() {
+        let mut page = make_page_text("o_ce", 0);
+        page.chars[1].unicode = "ffi".into();
+        let options = SearchOptions {
+            regex: true,
+            ..Default::default()
+        };
+        let ranges: Vec<_> = search_page(&page, "f{2}|fic", &options)
+            .iter()
+            .map(|r| (r.char_start, r.char_end))
+            .collect();
+        assert_eq!(ranges, [(1, 2), (1, 3)]);
     }
 
     #[test]

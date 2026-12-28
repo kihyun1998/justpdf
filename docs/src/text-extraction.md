@@ -50,4 +50,6 @@ for (page_index, hits) in doc.search("keyword")? {
 let hits = doc.page(0)?.search_case_insensitive("Keyword")?;
 ```
 
-Each hit also carries a `quad` with the match's bounding box.
+Search sees a space where the extracted text has one, also where the page draws none and at a line end: `the Transformer` is found, `theTransformer` is not. After a Chinese or Japanese character a line end is no space, and after a Hangul character both spellings are found. A word split by a hyphen at a line end is found joined and with the hyphen: `represen-`, `tations` by `representations` and `represen-tations`.
+
+Each hit carries `quads`, one box for each line the match covers, and `quad`, the box around all of them. A match covers whole characters: where `ffi` is one glyph, `off` is reported as `offi`.

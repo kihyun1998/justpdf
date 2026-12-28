@@ -5,6 +5,10 @@ use super::{TextLine, is_mark};
 const SOFT_HYPHEN: char = '\u{AD}';
 const HYPHENS: [char; 2] = ['-', '\u{2010}'];
 
+pub(super) fn ends_in_hyphen(line: &str) -> bool {
+    line.ends_with(SOFT_HYPHEN) || line.ends_with(HYPHENS)
+}
+
 pub(super) fn joined_end(line: &str, next_word: &str, spellings: &Spellings) -> Option<usize> {
     if line.ends_with(SOFT_HYPHEN) {
         let start = line.trim_end_matches(SOFT_HYPHEN);
@@ -26,10 +30,14 @@ pub(super) struct Spellings(HashSet<String>);
 
 impl Spellings {
     pub(super) fn of(lines: &[TextLine]) -> Self {
+        Self::in_texts(lines.iter().map(|line| line.text.as_str()))
+    }
+
+    pub(super) fn in_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
         Self(
-            lines
-                .iter()
-                .flat_map(|line| line.text.split(|c| !is_part_of_word(c)))
+            texts
+                .into_iter()
+                .flat_map(|text| text.split(|c| !is_part_of_word(c)))
                 .map(|word| spelling(word.trim_matches(HYPHENS)))
                 .collect(),
         )

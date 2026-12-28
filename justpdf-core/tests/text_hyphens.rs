@@ -8,26 +8,13 @@ mod timeout;
 mod to_unicode;
 #[path = "common/type0.rs"]
 mod type0;
+#[path = "common/typeset.rs"]
+mod typeset;
 
-use justpdf_core::text::PageText;
 use lines::line_texts;
 use timeout::within_10s;
-use to_unicode::{IDENTITY, to_unicode_page};
 use type0::round;
-
-fn lines_at(x: f64, top: f64, lines: &[&str]) -> String {
-    (0..)
-        .zip(lines)
-        .map(|(i, text)| {
-            let codes: String = text.encode_utf16().map(|c| format!("{c:04X}")).collect();
-            format!("1 0 0 1 {x} {} Tm <{codes}> Tj ", top - 12.0 * f64::from(i))
-        })
-        .collect()
-}
-
-fn page_of(content: &str) -> PageText {
-    to_unicode_page("Identity-H", "/DW 600", IDENTITY, content)
-}
+use typeset::{lines_at, page_of};
 
 fn text_of(lines: &[&str]) -> String {
     page_of(&lines_at(60.0, 700.0, lines)).plain_text()

@@ -255,31 +255,12 @@ fn format_markdown(page: &PageText) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::{TextBlock, TextChar, TextLine, TextWord};
+    use crate::text::{TextBlock, TextLine, TextWord, upright_char};
 
     fn make_test_page() -> PageText {
         PageText {
             page_index: 0,
-            chars: vec![
-                TextChar {
-                    unicode: "H".into(),
-                    x: 72.0,
-                    y: 720.0,
-                    font_size: 12.0,
-                    font_name: "F1".into(),
-                    width: 7.0,
-                    writing_mode: WritingMode::Horizontal,
-                },
-                TextChar {
-                    unicode: "i".into(),
-                    x: 79.0,
-                    y: 720.0,
-                    font_size: 12.0,
-                    font_name: "F1".into(),
-                    width: 3.0,
-                    writing_mode: WritingMode::Horizontal,
-                },
-            ],
+            chars: vec![upright_char("H", 72.0, 7.0), upright_char("i", 79.0, 3.0)],
             lines: vec![TextLine {
                 text: "Hi there".into(),
                 words: vec![

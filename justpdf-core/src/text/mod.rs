@@ -3,6 +3,7 @@ mod gutter;
 mod hyphens;
 pub mod layout;
 pub mod search;
+mod search_text;
 pub mod text_layout;
 
 use std::cmp::Ordering;
@@ -24,8 +25,9 @@ use crate::font::decode_text;
 #[cfg(test)]
 use crate::font::{Encoding, FontInfo};
 use crate::object::PdfObject;
-use crate::page::{PageInfo, collect_pages};
+use crate::page::{PageInfo, Rect, collect_pages};
 use crate::parser::PdfDocument;
+use search::TextQuad;
 
 // ---------------------------------------------------------------------------
 // Extracted text output types
@@ -77,6 +79,30 @@ pub struct TextChar {
     pub width: f64,
     /// The writing mode of the character's font.
     pub writing_mode: WritingMode,
+    /// The box around the character where it is drawn, in user space: as wide
+    /// as the glyph and one font size high from its baseline, without the part
+    /// below the baseline. Turned, slanted or mirrored text turns, slants or
+    /// mirrors that rectangle, and the box is the upright one around it.
+    pub quad: TextQuad,
+}
+
+#[cfg(test)]
+fn upright_char(unicode: &str, x: f64, width: f64) -> TextChar {
+    TextChar {
+        unicode: unicode.into(),
+        x,
+        y: 720.0,
+        font_size: 12.0,
+        font_name: "F1".into(),
+        width,
+        writing_mode: WritingMode::Horizontal,
+        quad: TextQuad {
+            x0: x,
+            y0: 720.0,
+            x1: x + width,
+            y1: 732.0,
+        },
+    }
 }
 
 /// A word: a sequence of characters of one writing mode not separated by
@@ -209,6 +235,13 @@ impl ContentVisitor for CharCollector {
         } else {
             (WritingMode::Horizontal, trm.a.hypot(trm.b))
         };
+        let drawn = Rect {
+            llx: 0.0,
+            lly: 0.0,
+            urx: glyph.width / 1000.0,
+            ury: 1.0,
+        }
+        .transformed_bounds([trm.a, trm.b, trm.c, trm.d, trm.e, trm.f]);
         self.chars.push(TextChar {
             unicode,
             x,
@@ -217,6 +250,12 @@ impl ContentVisitor for CharCollector {
             font_name: String::from_utf8_lossy(&state.text.font_name).into_owned(),
             width: glyph.advance.abs() / 1000.0 * scale,
             writing_mode,
+            quad: TextQuad {
+                x0: drawn.llx,
+                y0: drawn.lly,
+                x1: drawn.urx,
+                y1: drawn.ury,
+            },
         });
     }
 }
@@ -232,19 +271,10 @@ fn group_into_words(chars: &[TextChar]) -> Vec<TextWord> {
 
     let mut words: Vec<TextWord> = Vec::new();
     let mut word = empty_word_at(first);
-    let mut prev = first;
-    let mut prev_end = end_of(first);
 
-    for (i, ch) in chars.iter().enumerate() {
-        if i > 0 && is_apart(prev, prev_end, ch) {
+    for (ch, boundary) in chars.iter().zip(boundaries(chars)) {
+        if boundary.is_some() {
             words.push(std::mem::replace(&mut word, empty_word_at(ch)));
-        }
-
-        if is_nonspacing_mark(ch) && !word.text.is_empty() {
-            prev_end = prev_end.max(end_of(ch));
-        } else {
-            prev = ch;
-            prev_end = end_of(ch);
         }
 
         if ch.unicode == " " {
@@ -292,16 +322,45 @@ fn end_of(ch: &TextChar) -> f64 {
     ch.writing_mode.along(ch.x, ch.y) + ch.width
 }
 
-fn is_apart(prev: &TextChar, prev_end: f64, ch: &TextChar) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Boundary {
+    Word,
+    Line,
+}
+
+fn boundaries(chars: &[TextChar]) -> Vec<Option<Boundary>> {
+    let mut before: Option<(&TextChar, f64)> = None;
+    let mut in_word = false;
+    chars
+        .iter()
+        .map(|ch| {
+            let boundary = before.and_then(|(prev, prev_end)| boundary(prev, prev_end, ch));
+            in_word &= boundary.is_none();
+            before = Some(match before {
+                Some((prev, prev_end)) if in_word && is_nonspacing_mark(ch) => {
+                    (prev, prev_end.max(end_of(ch)))
+                }
+                _ => (ch, end_of(ch)),
+            });
+            in_word = ch.unicode != " " && (in_word || !ch.unicode.is_empty());
+            boundary
+        })
+        .collect()
+}
+
+fn boundary(prev: &TextChar, prev_end: f64, ch: &TextChar) -> Option<Boundary> {
     let mode = prev.writing_mode;
     let gap = mode.along(ch.x, ch.y) - prev_end;
     let offset = (mode.across(ch.x, ch.y) - mode.across(prev.x, prev.y)).abs();
 
-    ch.writing_mode != mode
-        || is_word_gap(prev, ch, gap / prev.font_size)
-        || offset > prev.font_size * 0.5
+    if ch.writing_mode != mode || offset > prev.font_size * LINE_OFFSET_EM {
+        Some(Boundary::Line)
+    } else {
+        is_word_gap(prev, ch, gap / prev.font_size).then_some(Boundary::Word)
+    }
 }
 
+const LINE_OFFSET_EM: f64 = 0.5;
 const SPACE_GAP_EM: f64 = 0.15;
 const WIDE_GAP_EM: f64 = 0.3;
 const JUMP_BACK_EM: f64 = -0.8;
@@ -741,42 +800,10 @@ mod tests {
     #[test]
     fn test_word_grouping() {
         let chars = vec![
-            TextChar {
-                unicode: "H".into(),
-                x: 72.0,
-                y: 720.0,
-                font_size: 12.0,
-                font_name: "F1".into(),
-                width: 7.0,
-                writing_mode: WritingMode::Horizontal,
-            },
-            TextChar {
-                unicode: "i".into(),
-                x: 79.0,
-                y: 720.0,
-                font_size: 12.0,
-                font_name: "F1".into(),
-                width: 3.0,
-                writing_mode: WritingMode::Horizontal,
-            },
-            TextChar {
-                unicode: " ".into(),
-                x: 82.0,
-                y: 720.0,
-                font_size: 12.0,
-                font_name: "F1".into(),
-                width: 3.0,
-                writing_mode: WritingMode::Horizontal,
-            },
-            TextChar {
-                unicode: "A".into(),
-                x: 90.0,
-                y: 720.0,
-                font_size: 12.0,
-                font_name: "F1".into(),
-                width: 7.0,
-                writing_mode: WritingMode::Horizontal,
-            },
+            upright_char("H", 72.0, 7.0),
+            upright_char("i", 79.0, 3.0),
+            upright_char(" ", 82.0, 3.0),
+            upright_char("A", 90.0, 7.0),
         ];
 
         let words = group_into_words(&chars);

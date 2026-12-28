@@ -243,6 +243,7 @@ fn a_word_ending_in_a_nonspacing_mark_is_split_from_the_next_by_the_gap_after_it
         ),
         ("[<0061> -350 <0301> 100 <0065>] TJ", &["a", "\u{301}e"]),
         ("[<0061> -350 <0301> -200 <0065>] TJ", &["a", "\u{301}e"]),
+        ("[<006100200301> 500 <0065>] TJ", &["a", "\u{301}e"]),
     ] {
         assert_eq!(
             words(&marked_page(MARKS_WITHOUT_ADVANCE, content)),
