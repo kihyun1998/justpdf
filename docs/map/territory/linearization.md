@@ -14,7 +14,7 @@ Rules read from the code (*inferred* unless marked).
 - **Write, first-page section:** it holds the dependencies of the first page, the catalog and `/Info`, collected by `collect_object_deps`, which follows every reference. Catalog → `/Pages` → `/Kids` reaches every page, and so does the first page alone through `/Parent` → `/Pages` → `/Kids`. *Measured* 2026-09-30: in a 3-page document with page objects 4, 6 and 8, the first page's dependencies alone are `[1, 3, 4, 5, 6, 7, 8]`. So the first section holds every page, and only objects referenced from nowhere are left for the rest. *Measured* 2026-09-29: in `linearize_keeps_source_generations`, a mutation changing the second page object's header to generation 0 was not caught by the remaining-section loop, and was caught only once an unreferenced object was added. Pages 2..N get an object count of 0 in the hint table, because the per-page split skips first-section objects (inferred).
 - **Write, generations:** source objects are copied from `object_refs()` and written at their xref generation in the header and main xref entry; the new linearization dictionary and hint stream are generation 0; trailer `/Root` and `/Info` are copied as they are (#106, `linearize_keeps_source_generations`). An object whose `resolve_held` fails is silently left out, one the file does not hold among them (#109).
 - **Signed input** (#463): `linearize(doc, allow_invalidating_signatures)` starts with `SignedRewrite::of(doc, allow).check()` and returns `SignedDocument` before it reads the pages; with `true` the output keeps `/SigFlags` and the signature field's `/V` (*measured*, `linearize_refuses_append_only_unless_opted_in`).
-- **Input bound:** `parse_hint_tables` allocates `Vec::with_capacity(n_pages)` from the file's `/N` before reading any data, so a huge or negative `/N` sizes an allocation. It is reached only from tests today. The writer holds every object of the document in memory at once (`all_objects`, `obj_map`).
+- **Input bound:** `parse_hint_tables` allocates for the file's `/N` pages before it reads their data. A negative `/N`, or one whose entries would pass the decoded-size limit of a stream as long as the hint data (`DecodeLimit::of_stream`, at least 100 MiB, about 4.4 million pages), is `None` (#516; `a_page_count_past_what_a_hint_table_may_hold_is_refused`; before, it panicked with a capacity overflow, *measured* 2026-12-28). The data alone cannot bound `/N`: with both bit widths 0 a page takes no bits. It is reached only from tests today. The writer holds every object of the document in memory at once (`all_objects`, `obj_map`).
 
 ## Code
 - `justpdf-core/src/linearized.rs` — `LinearizationParams`, `detect_linearization`, `is_linearized`, `read_linearization`, `parse_hint_tables`, `PageOffsetHint`, `BitReader`, `skip_header`, `skip_comments`
@@ -31,6 +31,7 @@ Rules read from the code (*inferred* unless marked).
 - [Source generation](../invariant/source-generation.md) — source objects keep their xref generation in the header and main xref entry.
 - [Append-only signatures](../invariant/append-only-signatures.md) — one of the full-rewrite sites.
 - [Unreadable source objects](../invariant/unreadable-source-objects.md) — `linearize` does not follow it.
+- [Decoder allocation](../invariant/decoder-allocation.md) — `/N` in `parse_hint_tables`.
 
 ## Blast radius
 - [File serialization](file-serialization.md) — the write side writes its own xref table and trailer instead of calling the serializer; a change to the entry format or trailer keys there must be repeated here.
@@ -41,6 +42,6 @@ Rules read from the code (*inferred* unless marked).
 ## Known holes / open
 - The write side (`linearize_pdf`) is public but not called from product code, and the CLI has no linearize command (`rg -i lineari justpdf-cli` finds nothing, 2026-10-30).
 - Hint table header layout and missing sections, on both sides. Decided in #56: fix both to the 13-item layout with all sections, a minimal shared object table and `/S`, verified against an independent producer or reader. Tracked: #56
+- `parse_hint_tables` adds numbers of the hint data unchecked (`min_objects + delta`, `min_page_length + delta`, the running offset), so a crafted hint stream with a valid `/N` panics a debug build and wraps without overflow checks (*measured* 2026-12-28, before and after #516; not tracked).
 - The first-page section holds every page (above). Tracked: #56
 - Whether the first-page xref may be omitted is an open spec question (#56 out of scope).
-- `parse_hint_tables` sizes allocations from the file's `/N` (above). No issue tracks it.

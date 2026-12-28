@@ -11,6 +11,8 @@ use crate::error::Result;
 ///
 /// Computes the digest over the byte ranges, parses the CMS/PKCS#7 data,
 /// verifies the cryptographic signature, and checks the certificate chain.
+/// A byte range that is negative or ends past the file is a
+/// [`SignatureError`](crate::error::JustPdfError::SignatureError).
 pub fn verify_signature(pdf_data: &[u8], sig_info: &SignatureInfo) -> Result<VerificationResult> {
     // Check byte range validity
     if sig_info.byte_range.len() != 4 {
@@ -26,7 +28,7 @@ pub fn verify_signature(pdf_data: &[u8], sig_info: &SignatureInfo) -> Result<Ver
 
     // Check for modification after signing
     let modified_after_signing =
-        byterange::detect_modification_after_signing(pdf_data, &sig_info.byte_range);
+        byterange::detect_modification_after_signing(pdf_data, &sig_info.byte_range)?;
 
     // Parse the CMS SignedData
     let content_info = match cert::decode_contents(&sig_info.contents_raw) {

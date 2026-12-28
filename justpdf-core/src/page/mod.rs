@@ -151,7 +151,7 @@ pub fn collect_pages(doc: &PdfDocument) -> Result<Vec<PageInfo>> {
 }
 
 /// Get the number of pages: the root `/Count` of the page tree, or, where that
-/// is not a non-negative integer, the number of pages a walk of the tree counts.
+/// is not a non-negative number, the number of pages a walk of the tree counts.
 ///
 /// A usable root `/Count` is returned as it is, without checking it against the
 /// tree, so [`collect_pages`] can find another number of pages, or fail.
@@ -237,7 +237,7 @@ fn count_pages(
     Ok(count)
 }
 
-/// A `/Pages` node's `/Count`, when it is a non-negative integer.
+/// A `/Pages` node's `/Count`, when it is a non-negative number.
 fn subtree_count(dict: &PdfDict) -> Option<usize> {
     dict.get_i64(b"Count").and_then(|n| usize::try_from(n).ok())
 }

@@ -458,11 +458,11 @@ mod tests {
         d
     }
 
-    fn with_std_cf(mut d: PdfDict, cfm: &[u8], length: Option<i64>) -> PdfDict {
+    fn with_std_cf(mut d: PdfDict, cfm: &[u8], length: Option<PdfObject>) -> PdfDict {
         let mut filter = PdfDict::new();
         filter.insert(b"CFM".to_vec(), PdfObject::Name(cfm.to_vec()));
         if let Some(length) = length {
-            filter.insert(b"Length".to_vec(), PdfObject::Integer(length));
+            filter.insert(b"Length".to_vec(), length);
         }
         let mut cf = PdfDict::new();
         cf.insert(b"StdCF".to_vec(), PdfObject::Dict(filter));
@@ -533,13 +533,50 @@ mod tests {
 
     #[test]
     fn a_v4_rc4_filter_takes_its_own_length_in_bytes() {
-        let d = with_std_cf(standard_dict(4, 4, Some(40)), b"V2", Some(16));
+        let d = with_std_cf(
+            standard_dict(4, 4, Some(40)),
+            b"V2",
+            Some(PdfObject::Integer(16)),
+        );
         let ed = EncryptionDict::from_dict(&d).unwrap();
         assert_eq!((ed.length, ed.key_length_bytes()), (128, 16));
         let d = with_std_cf(standard_dict(4, 4, Some(96)), b"V2", None);
         assert_eq!(EncryptionDict::from_dict(&d).unwrap().length, 96);
-        let d = with_std_cf(standard_dict(4, 4, None), b"V2", Some(44));
+        let d = with_std_cf(
+            standard_dict(4, 4, None),
+            b"V2",
+            Some(PdfObject::Integer(44)),
+        );
         assert!(EncryptionDict::from_dict(&d).is_err());
+    }
+
+    #[test]
+    fn the_numbers_of_an_encryption_dictionary_are_read_when_written_as_reals() {
+        let mut d = standard_dict(2, 3, Some(128));
+        for (key, value) in [("V", 2.0), ("R", 3.0), ("Length", 128.0), ("P", -44.0)] {
+            d.insert(key.into(), PdfObject::Real(value));
+        }
+        let ed = EncryptionDict::from_dict(&d).unwrap();
+        assert_eq!((ed.v, ed.r, ed.p), (2, 3, -44));
+        assert_eq!((ed.length, ed.key_length_bytes()), (128, 16));
+
+        let length = Some(PdfObject::Real(128.0));
+        let d = with_std_cf(standard_dict(4, 4, Some(40)), b"V2", length);
+        let ed = EncryptionDict::from_dict(&d).unwrap();
+        assert_eq!((ed.length, ed.key_length_bytes()), (128, 16));
+    }
+
+    #[test]
+    fn a_real_key_length_that_rounds_to_an_invalid_one_is_an_encryption_error() {
+        for length in [44.0, 127.4, 255.6] {
+            let mut d = standard_dict(2, 3, None);
+            d.insert(b"Length".to_vec(), PdfObject::Real(length));
+            let read = EncryptionDict::from_dict(&d);
+            assert!(
+                matches!(read, Err(JustPdfError::EncryptionError { .. })),
+                "/Length {length}: {read:?}"
+            );
+        }
     }
 
     #[test]

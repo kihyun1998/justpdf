@@ -548,24 +548,27 @@ fn a_comb_needs_a_max_len_and_no_multiline() {
     assert_eq!(shown(&content(&mut m, &f)), ["12345"]);
 }
 
-#[test]
-fn max_len_is_inherited_from_a_parent_field() {
+/// The `max_len` read for the field `p.kid` with `own` as its `/MaxLen`, under
+/// a parent field with `parents`.
+fn max_len_read(own: Option<PdfObject>, parents: PdfObject) -> u32 {
     let mut m = modifier(vec![("Helv", helvetica())], Vec::new());
     let parent = m.add_object(PdfObject::Null);
-    let kid = m.add_object(PdfObject::Dict(dict(vec![
+    let mut entries = vec![
         ("T", text("kid")),
         ("Parent", PdfObject::Reference(parent.clone())),
         (
             "Rect",
             PdfObject::Array([0, 0, 100, 20].map(PdfObject::Integer).to_vec()),
         ),
-    ])));
+    ];
+    entries.extend(own.map(|value| ("MaxLen", value)));
+    let kid = m.add_object(PdfObject::Dict(dict(entries)));
     m.set_object(
         parent.obj_num,
         PdfObject::Dict(dict(vec![
             ("FT", name("Tx")),
             ("T", text("p")),
-            ("MaxLen", PdfObject::Integer(7)),
+            ("MaxLen", parents),
             ("Kids", PdfObject::Array(vec![PdfObject::Reference(kid)])),
         ])),
     );
@@ -585,5 +588,18 @@ fn max_len_is_inherited_from_a_parent_field() {
     let doc = PdfDocument::from_bytes(m.build().unwrap()).unwrap();
     let form = parse_acroform(&doc).unwrap().unwrap();
     assert_eq!(form.fields[0].name, "p.kid");
-    assert_eq!(form.fields[0].max_len, 7);
+    form.fields[0].max_len
+}
+
+#[test]
+fn max_len_is_inherited_from_a_parent_field() {
+    assert_eq!(max_len_read(None, PdfObject::Integer(7)), 7);
+}
+
+#[test]
+fn a_max_len_written_as_a_real_is_read_and_a_non_number_is_zero() {
+    let parents = || PdfObject::Integer(7);
+    assert_eq!(max_len_read(None, PdfObject::Real(7.0)), 7);
+    assert_eq!(max_len_read(Some(PdfObject::Real(10.0)), parents()), 10);
+    assert_eq!(max_len_read(Some(name("bad")), parents()), 0);
 }

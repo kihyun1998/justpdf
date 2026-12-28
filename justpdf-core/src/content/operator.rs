@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::object::{ByteSink, write_name, write_real, write_string};
+use crate::object::{ByteSink, rounded, write_name, write_real, write_string};
 
 /// A single operand value in a content stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,9 +21,12 @@ pub enum Operand {
 }
 
 impl Operand {
+    /// The operand as an integer, a real rounded as
+    /// [`PdfObject::as_i64`](crate::object::PdfObject::as_i64) rounds it.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Integer(v) => Some(*v),
+            Self::Real(v) => rounded(*v),
             _ => None,
         }
     }
@@ -163,5 +166,25 @@ impl std::fmt::Display for ContentOp {
         let mut buf = Vec::new();
         self.write_to(&mut buf);
         f.write_str(&String::from_utf8_lossy(&buf))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_integer_is_read_from_an_integer_or_a_real_rounded_half_up() {
+        for (operand, expected) in [
+            (Operand::Integer(3), Some(3)),
+            (Operand::Real(3.0), Some(3)),
+            (Operand::Real(2.5), Some(3)),
+            (Operand::Real(2.4), Some(2)),
+            (Operand::Real(f64::NAN), None),
+            (Operand::Real(f64::INFINITY), None),
+            (Operand::Name(b"3".to_vec()), None),
+        ] {
+            assert_eq!(operand.as_i64(), expected, "{operand:?}");
+        }
     }
 }

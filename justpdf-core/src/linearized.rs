@@ -6,6 +6,7 @@
 
 use crate::object::{PdfObject, parse_indirect_object};
 use crate::parser::PdfDocument;
+use crate::stream::DecodeLimit;
 use crate::tokenizer::Tokenizer;
 
 /// Linearization parameters from the linearization dictionary.
@@ -237,12 +238,20 @@ fn read_u32_be(data: &[u8], offset: usize) -> Option<u32> {
 /// the hint stream with a series of 32-bit big-endian fields describing
 /// minimums and bit widths, followed by per-page variable-bit entries.
 ///
-/// Returns `None` if the hint stream is too short or malformed.
+/// Returns `None` if the hint stream is too short or malformed, or if
+/// `page_count` is negative or its entries would take more memory than decoding
+/// a stream of `data`'s length may.
 pub fn parse_hint_tables(data: &[u8], params: &LinearizationParams) -> Option<Vec<PageOffsetHint>> {
-    let n_pages = params.page_count as usize;
+    let n_pages = usize::try_from(params.page_count).ok()?;
     if n_pages == 0 {
         return Some(Vec::new());
     }
+    DecodeLimit::of_stream(data.len())
+        .check(
+            "page offset hints",
+            n_pages.saturating_mul(size_of::<PageOffsetHint>()),
+        )
+        .ok()?;
 
     // The page offset hint table header consists of several 32-bit fields.
     // Per the spec (Table F.1), we need at least 9 x 4 = 36 bytes for the
@@ -540,6 +549,25 @@ mod tests {
         };
         // Only 20 bytes, need at least 36
         assert!(parse_hint_tables(&[0u8; 20], &params).is_none());
+    }
+
+    #[test]
+    fn a_page_count_past_what_a_hint_table_may_hold_is_refused() {
+        for (page_count, pages) in [
+            ("3", Some(3)),
+            ("-1", None),
+            ("9223372036854775807", None),
+            ("9223372036854775808", None),
+            ("10000000000", None),
+        ] {
+            let file = format!(
+                "%PDF-1.7\n1 0 obj\n<< /Linearized 1.0 /L 5000 /H [100 36] /O 3 /E 800 \
+                 /N {page_count} /T 4500 >>\nendobj\n"
+            );
+            let params = detect_linearization(file.as_bytes()).unwrap();
+            let hints = parse_hint_tables(&[0u8; 36], &params);
+            assert_eq!(hints.map(|h| h.len()), pages, "/N {page_count}");
+        }
     }
 
     #[test]

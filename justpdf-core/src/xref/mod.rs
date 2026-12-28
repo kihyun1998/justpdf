@@ -89,7 +89,10 @@ fn load_xref_at(data: &[u8], offset: usize) -> Result<Xref> {
             merged.entries.entry(obj_num).or_insert(entry);
         }
         // First trailer wins for main keys, /Prev is used for chaining
-        current_offset = trailer.get_i64(b"Prev").map(|v| v as usize);
+        current_offset = trailer
+            .get_i64(b"Prev")
+            .filter(|&prev| prev > 0)
+            .map(|prev| usize::try_from(prev).unwrap_or(usize::MAX));
         if merged.trailer.is_empty() {
             merged.trailer = trailer;
         }
@@ -262,6 +265,56 @@ mod tests {
     fn test_find_startxref_missing() {
         let data = b"this is not a pdf";
         assert!(find_startxref(data).is_err());
+    }
+
+    /// The object numbers in the xref of a file with two sections: object 7 in
+    /// the first, at offset 9, and object 1 in the last, with `prev` in its
+    /// trailer.
+    fn numbers_read(prev: &str) -> Result<Vec<u32>> {
+        let first = "%PDF-1.7\nxref\n7 1\n0000000009 00000 n \ntrailer\n<< /Size 8 >>\n";
+        let file = format!(
+            "{first}xref\n1 1\n0000000009 00000 n \ntrailer\n<< /Size 8 {prev} >>\n\
+             startxref\n{}\n%%EOF\n",
+            first.len()
+        );
+        let mut numbers: Vec<u32> = load_xref(file.as_bytes())?.entries.into_keys().collect();
+        numbers.sort_unstable();
+        Ok(numbers)
+    }
+
+    #[test]
+    fn a_prev_written_as_an_integer_or_a_real_is_followed() {
+        for prev in ["/Prev 9", "/Prev 9.0", "/Prev 8.6"] {
+            assert_eq!(numbers_read(prev).unwrap(), [1, 7], "{prev}");
+        }
+    }
+
+    #[test]
+    fn a_prev_of_zero_or_less_ends_the_chain() {
+        for prev in [
+            "",
+            "/Prev 0",
+            "/Prev 0.0",
+            "/Prev 0.4",
+            "/Prev -1",
+            "/Prev -9.0",
+            "/Prev -9223372036854775808",
+            "/Prev -99999999999999999999",
+        ] {
+            assert_eq!(numbers_read(prev).unwrap(), [1], "{prev}");
+        }
+    }
+
+    #[test]
+    fn a_real_prev_at_no_section_is_refused_as_the_integer_is() {
+        for (real, integer) in [
+            ("5.0", "5"),
+            ("100000.0", "100000"),
+            ("99999999999999999999", "9223372036854775807"),
+        ] {
+            let refusal = |value| numbers_read(&format!("/Prev {value}")).unwrap_err();
+            assert_eq!(refusal(real).to_string(), refusal(integer).to_string());
+        }
     }
 
     #[test]

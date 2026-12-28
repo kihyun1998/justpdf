@@ -124,7 +124,11 @@ fn collect_sig_fields(
 
     let byte_range = sig_dict
         .get_array(b"ByteRange")
-        .map(|arr| arr.iter().filter_map(|o| o.as_i64()).collect::<Vec<_>>())
+        .and_then(|arr| {
+            arr.iter()
+                .map(PdfObject::as_i64)
+                .collect::<Option<Vec<_>>>()
+        })
         .unwrap_or_default();
 
     let contents_raw = sig_dict.get_string(b"Contents").unwrap_or(&[]).to_vec();
@@ -186,8 +190,13 @@ mod tests {
     use crate::writer::PdfWriter;
     use crate::writer::serialize::serialize_pdf;
 
-    /// Create a PDF with a signature field (unsigned — no /V).
-    fn create_pdf_with_sig_field(signed: bool) -> Vec<u8> {
+    fn integers(values: [i64; 4]) -> Vec<PdfObject> {
+        values.map(PdfObject::Integer).to_vec()
+    }
+
+    /// Create a PDF with a signature field, signed with `byte_range` as its
+    /// /ByteRange, or unsigned (no /V) without one.
+    fn create_pdf_with_sig_field(byte_range: Option<Vec<PdfObject>>) -> Vec<u8> {
         let mut w = PdfWriter::new();
         let pages_num = w.alloc_object_num();
         let pages_ref = IndirectRef {
@@ -211,7 +220,7 @@ mod tests {
             ]),
         );
 
-        if signed {
+        if let Some(byte_range) = byte_range {
             // Add a fake /V signature dict
             let mut sig_val = PdfDict::new();
             sig_val.insert(
@@ -222,15 +231,7 @@ mod tests {
                 b"SubFilter".to_vec(),
                 PdfObject::Name(b"adbe.pkcs7.detached".to_vec()),
             );
-            sig_val.insert(
-                b"ByteRange".to_vec(),
-                PdfObject::Array(vec![
-                    PdfObject::Integer(0),
-                    PdfObject::Integer(100),
-                    PdfObject::Integer(200),
-                    PdfObject::Integer(300),
-                ]),
-            );
+            sig_val.insert(b"ByteRange".to_vec(), PdfObject::Array(byte_range));
             sig_val.insert(b"Contents".to_vec(), PdfObject::String(vec![0u8; 32]));
             sig_val.insert(b"Name".to_vec(), PdfObject::String(b"Test Signer".to_vec()));
             sig_val.insert(b"Reason".to_vec(), PdfObject::String(b"Testing".to_vec()));
@@ -288,7 +289,7 @@ mod tests {
 
     #[test]
     fn test_detect_unsigned_sig_field() {
-        let bytes = create_pdf_with_sig_field(false);
+        let bytes = create_pdf_with_sig_field(None);
         let doc = PdfDocument::from_bytes(bytes).unwrap();
         let sigs = detect_signatures(&doc).unwrap();
         // Unsigned field has no /V, so it should not be detected as a signature
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn test_detect_signed_sig_field() {
-        let bytes = create_pdf_with_sig_field(true);
+        let bytes = create_pdf_with_sig_field(Some(integers([0, 100, 200, 300])));
         let doc = PdfDocument::from_bytes(bytes).unwrap();
         let sigs = detect_signatures(&doc).unwrap();
         assert_eq!(sigs.len(), 1);
@@ -307,6 +308,24 @@ mod tests {
         assert_eq!(sigs[0].filter, b"Adobe.PPKLite");
         assert_eq!(sigs[0].sub_filter, b"adbe.pkcs7.detached");
         assert_eq!(sigs[0].byte_range, vec![0, 100, 200, 300]);
+    }
+
+    #[test]
+    fn a_byte_range_is_read_whole_or_not_at_all() {
+        let mut one_string = integers([0, 100, 200, 300]);
+        one_string.insert(2, PdfObject::String(b"x".to_vec()));
+        for (written, read) in [
+            (
+                [0.0, 100.0, 200.0, 300.0].map(PdfObject::Real).to_vec(),
+                vec![0, 100, 200, 300],
+            ),
+            (one_string, vec![]),
+        ] {
+            let bytes = create_pdf_with_sig_field(Some(written.clone()));
+            let doc = PdfDocument::from_bytes(bytes).unwrap();
+            let sigs = detect_signatures(&doc).unwrap();
+            assert_eq!(sigs[0].byte_range, read, "/ByteRange {written:?}");
+        }
     }
 
     #[test]

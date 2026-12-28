@@ -16,12 +16,12 @@ From reading the source (`sign/verify.rs`, `sign/cert.rs`, `sign/byterange.rs`) 
 - **Coverage**: `detect_modification_after_signing` reports any bytes after the second range; the overall result then becomes `Unknown("modified after signing")`, so every signature but the last in a multiply-signed or later-updated file gets no verdict (inferred). Whether the ranges start at 0 and leave exactly the `/Contents` value uncovered is not checked.
 - **Result order**: `Valid` only if all checks pass and coverage is complete; otherwise the first failing of integrity, signature, trust. `CertificateExpired` and `NoSignatures` are never produced (`git grep` finds no construction outside `types.rs`).
 - Unsigned attributes (timestamps) are not read.
-- **Bounds on input**: `/ByteRange` values come from the file. Each is cast from `i64` to `usize` and added unchecked (`compute_byterange_digest`, `detect_modification_after_signing`), so a negative value panics: `[10 -1 0 0]` panics with "attempt to add with overflow" in a debug build and "slice index starts at 10 but ends at 9" in release (measured 2026-10-30, probe, with a parseable CMS). `verify_all_signatures` copies the whole file (`raw_data().to_vec()`).
+- **Bounds on input**: `/ByteRange` values come from the file. `signed_ranges` turns them into two ranges for both `compute_byterange_digest` and `detect_modification_after_signing`, and a negative value or a sum that overflows is `SignatureError` (maintainer decision, 2026-12-28, #516; `a_range_that_is_negative_or_overflows_is_an_error`), as a range past the end of the file is. `verify_signature` returns that error, so one such signature makes `verify_all_signatures` fail for the whole file. Before #516 a negative value panicked (measured 2026-10-30). `verify_all_signatures` copies the whole file (`raw_data().to_vec()`).
 
 ## Code
 - `justpdf-core/src/sign/verify.rs` — `verify_signature`, `oid_to_digest_algorithm`, `find_message_digest`, `verify_cms_signature`, `find_signer_certificate`, `verify_rsa_signature`
 - `justpdf-core/src/sign/cert.rs` — `validate_chain`
-- `justpdf-core/src/sign/byterange.rs` — `compute_byterange_digest`, `detect_modification_after_signing`
+- `justpdf-core/src/sign/byterange.rs` — `signed_ranges`, `compute_byterange_digest`, `detect_modification_after_signing`
 - `justpdf-core/src/sign/mod.rs` — `verify_all_signatures`
 - `justpdf-core/src/sign/types.rs` — `SignatureValidity`, `VerificationResult`
 
@@ -39,7 +39,6 @@ From reading the source (`sign/verify.rs`, `sign/cert.rs`, `sign/byterange.rs`) 
 - [Published docs](published-docs.md) — `README.md` lists "signature detection and verification (RSA)" among the features, which a padded signature now passes for its digest and signature value; the trust check compares names only (above).
 
 ## Known holes / open
-- A negative `/ByteRange` value panics (measured, above). Not tracked by an issue.
 - Unsupported algorithms are reported as invalid, and the trust check compares names only. Tracked: #38.
 - Coverage turns the verdict into `Unknown` instead of standing beside it, as the glossary's **coverage** asks (inferred). Tracked: #38.
 - Nothing in the repo calls `verify_*` outside tests.

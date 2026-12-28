@@ -66,20 +66,9 @@ impl PdfDict {
         self.0.values_mut()
     }
 
-    /// Get a value as i64, returning None if not an integer.
+    /// Get a value as i64, as [`PdfObject::as_i64`] reads it.
     pub fn get_i64(&self, key: &[u8]) -> Option<i64> {
-        match self.get(key) {
-            Some(PdfObject::Integer(v)) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn get_i64_rounded(&self, key: &[u8]) -> Option<i64> {
-        match self.get(key) {
-            Some(PdfObject::Integer(v)) => Some(*v),
-            Some(PdfObject::Real(v)) if v.is_finite() => Some((v + 0.5).floor() as i64),
-            _ => None,
-        }
+        self.get(key)?.as_i64()
     }
 
     /// Get a value as a name (byte slice), returning None if not a name.
@@ -226,9 +215,13 @@ impl PdfObject {
         }
     }
 
+    /// The value as an integer. A finite real is rounded to the nearest
+    /// integer, a half up, and one outside `i64` gives the nearest `i64`.
+    /// `None` for NaN, an infinity or anything that is not a number.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Integer(v) => Some(*v),
+            Self::Real(v) => rounded(*v),
             _ => None,
         }
     }
@@ -333,6 +326,10 @@ impl fmt::Display for PdfObject {
             Self::Reference(r) => write!(f, "{r}"),
         }
     }
+}
+
+pub(crate) fn rounded(real: f64) -> Option<i64> {
+    real.is_finite().then(|| (real + 0.5).floor() as i64)
 }
 
 /// Write a real number as PDF syntax: always with a decimal point; NaN as 0,
@@ -512,24 +509,28 @@ mod tests {
     }
 
     #[test]
-    fn get_i64_rounded_takes_an_integer_or_a_real_rounded_half_up() {
-        let read = |value| {
+    fn an_integer_is_read_from_an_integer_or_a_real_rounded_half_up() {
+        for (value, expected) in [
+            (PdfObject::Integer(4), Some(4)),
+            (PdfObject::Integer(i64::MAX), Some(i64::MAX)),
+            (PdfObject::Real(4.0), Some(4)),
+            (PdfObject::Real(3.5), Some(4)),
+            (PdfObject::Real(3.4), Some(3)),
+            (PdfObject::Real(-0.5), Some(0)),
+            (PdfObject::Real(-0.6), Some(-1)),
+            (PdfObject::Real(1e20), Some(i64::MAX)),
+            (PdfObject::Real(-1e20), Some(i64::MIN)),
+            (PdfObject::Real(f64::NAN), None),
+            (PdfObject::Real(f64::INFINITY), None),
+            (PdfObject::Real(f64::NEG_INFINITY), None),
+            (PdfObject::Name(b"4".to_vec()), None),
+        ] {
             let mut d = PdfDict::new();
-            d.insert(b"N".to_vec(), value);
-            d.get_i64_rounded(b"N")
-        };
-        assert_eq!(read(PdfObject::Integer(4)), Some(4));
-        assert_eq!(read(PdfObject::Integer(i64::MAX)), Some(i64::MAX));
-        assert_eq!(read(PdfObject::Real(4.0)), Some(4));
-        assert_eq!(read(PdfObject::Real(3.5)), Some(4));
-        assert_eq!(read(PdfObject::Real(3.4)), Some(3));
-        assert_eq!(read(PdfObject::Real(-0.5)), Some(0));
-        assert_eq!(read(PdfObject::Real(-0.6)), Some(-1));
-        for not_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(read(PdfObject::Real(not_finite)), None, "{not_finite}");
+            d.insert(b"N".to_vec(), value.clone());
+            assert_eq!(value.as_i64(), expected, "{value:?}");
+            assert_eq!(d.get_i64(b"N"), expected, "/N {value:?}");
         }
-        assert_eq!(read(PdfObject::Name(b"4".to_vec())), None);
-        assert_eq!(PdfDict::new().get_i64_rounded(b"N"), None);
+        assert_eq!(PdfDict::new().get_i64(b"N"), None);
     }
 
     #[test]

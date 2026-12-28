@@ -95,6 +95,8 @@ fn both_w2_forms_place_the_glyphs_they_list() {
             &["[19968 8 0 R]", "[-500 9 0 R 772]", "250"][..],
         ),
         ("/W2 [19968 19968 -500 7 0 R 772]", &["250"][..]),
+        ("/W2 [19967.6 [-500 250 772]]", &[][..]),
+        ("/W2 [19967.6 19967.6 -500 250 772]", &[][..]),
     ] {
         let font = Font {
             objects,
@@ -127,6 +129,17 @@ fn a_w2_entry_covers_consecutive_cids() {
             (297.5, 682.28),
             (295.0, 676.2)
         ]
+    );
+}
+
+#[test]
+fn a_w2_range_ending_outside_the_cids_covers_those_inside() {
+    assert_eq!(
+        origins(
+            identity_v("/W2 [-1 4294967296 -500 250 772]"),
+            "<4E004E8C> Tj"
+        ),
+        [(297.5, 692.28), (297.5, 687.28)]
     );
 }
 

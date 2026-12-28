@@ -98,7 +98,7 @@ pub struct FormField {
     /// ancestors', else the AcroForm's, else 0.
     pub quadding: u8,
     /// `/MaxLen`: the field's own, else its ancestors', else 0 (also when
-    /// negative or not an integer).
+    /// negative or not a number).
     pub max_len: u32,
     /// Reference to the field object, which holds `/V`.
     pub field_ref: IndirectRef,

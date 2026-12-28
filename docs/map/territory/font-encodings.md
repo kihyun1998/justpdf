@@ -65,6 +65,7 @@ Status: from reading the source and the tests, plus maintainer decisions on #221
 - [Content text encoding](../invariant/content-text-encoding.md) — `encode_winansi` and the built-in tables are the writing side of these encodings.
 - [Text string encoding](../invariant/text-string-encoding.md) — `decode_text` is the decoder the other readers skip.
 - [Font resolution](../invariant/font-resolution.md) — text decodes with these tables; render and subsetting pick glyphs with `truetype_glyph_candidates` and `cff_simple_glyph`.
+- [Integers written as reals](../invariant/integers-written-as-reals.md) — the codes in `/Differences`.
 
 ## Blast radius
 - [Text extraction](text-extraction.md) — `CharCollector` decodes one-byte codes with `decode_simple_code` and two-byte codes with `decode_text`; a change to a table changes extracted text.

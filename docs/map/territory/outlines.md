@@ -29,6 +29,7 @@ From reading the source; no record governs it.
 ## Cross-cutting invariants
 - [Text string encoding](../invariant/text-string-encoding.md)
 - [Tree traversal cycles](../invariant/tree-traversal-cycles.md)
+- [Integers written as reals](../invariant/integers-written-as-reals.md) — a destination's page number.
 
 ## Blast radius
 - [Actions](actions.md) — re-exports `Destination` and writes it with `to_pdf_array`; a change to the destination model changes every action built. Outlines also read `/A /D` without the action parser, so a fix to action meaning lands in two places.

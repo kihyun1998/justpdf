@@ -143,7 +143,7 @@ fn decode_chain(data: &[u8], dict: &PdfDict, limit: ChainLimit) -> Result<Vec<u8
 fn predicts(filter: &[u8], params: Option<&PdfDict>) -> bool {
     matches!(filter, b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW")
         && params
-            .and_then(|p| p.get_i64_rounded(b"Predictor"))
+            .and_then(|p| p.get_i64(b"Predictor"))
             .is_some_and(|v| v > 1)
 }
 

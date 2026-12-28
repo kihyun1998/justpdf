@@ -127,7 +127,12 @@ fn signatures_exist_without_append_only_is_written() {
 
 #[test]
 fn append_only_with_other_bits_is_refused() {
-    for sig_flags in ["/SigFlags 2", "/SigFlags 6", "/SigFlags -1"] {
+    for sig_flags in [
+        "/SigFlags 2",
+        "/SigFlags 6",
+        "/SigFlags -1",
+        "/SigFlags 3.0",
+    ] {
         let (_, modifier) = modifier(&signed(sig_flags));
         assert!(is_refused(modifier.build()), "{sig_flags:?}");
     }
@@ -146,9 +151,12 @@ fn an_indirect_sig_flags_is_read() {
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 7 0 R >> >>".into(),
     )];
     objects.extend(common_objects());
-    objects.push((7, "3".into()));
-    let (_, modifier) = modifier(&pdf(&objects));
-    assert!(is_refused(modifier.build()));
+    for sig_flags in ["3", "3.0"] {
+        let mut objects = objects.clone();
+        objects.push((7, sig_flags.into()));
+        let (_, modifier) = modifier(&pdf(&objects));
+        assert!(is_refused(modifier.build()), "{sig_flags}");
+    }
 }
 
 #[test]

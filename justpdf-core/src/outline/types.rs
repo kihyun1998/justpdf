@@ -65,15 +65,12 @@ impl Destination {
         }
         let page_ref = match &arr[0] {
             PdfObject::Reference(r) => r.clone(),
-            PdfObject::Integer(n) => {
-                // Page index (integer) - store as a ref with obj_num = page index.
-                // The caller should resolve this to an actual page ref.
-                IndirectRef {
-                    obj_num: *n as u32,
-                    gen_num: 0,
-                }
-            }
-            _ => return None,
+            // Page index (integer) - store as a ref with obj_num = page index.
+            // The caller should resolve this to an actual page ref.
+            page_index => IndirectRef {
+                obj_num: page_index.as_i64()? as u32,
+                gen_num: 0,
+            },
         };
 
         let fit_type = arr.get(1).and_then(|o| o.as_name()).unwrap_or(b"Fit");
@@ -409,12 +406,18 @@ mod tests {
 
     #[test]
     fn test_destination_page_index_integer() {
-        let arr = vec![PdfObject::Integer(0), PdfObject::Name(b"Fit".to_vec())];
-        let dest = Destination::from_array(&arr).unwrap();
-        match dest {
-            Destination::Fit { page_ref: pr } => assert_eq!(pr.obj_num, 0),
-            _ => panic!("expected Fit destination"),
+        for (page, index) in [
+            (PdfObject::Integer(0), 0),
+            (PdfObject::Integer(2), 2),
+            (PdfObject::Real(2.0), 2),
+        ] {
+            let arr = vec![page.clone(), PdfObject::Name(b"Fit".to_vec())];
+            match Destination::from_array(&arr) {
+                Some(Destination::Fit { page_ref: pr }) => assert_eq!(pr.obj_num, index),
+                other => panic!("[{page:?} /Fit]: {other:?}"),
+            }
         }
+        assert!(Destination::from_array(&[PdfObject::Bool(true)]).is_none());
     }
 
     #[test]

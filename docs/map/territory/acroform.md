@@ -21,7 +21,7 @@ From reading the source, and from the maintainer decisions cited.
   - This follows pdf.js `ChoiceWidgetAnnotation` (raw source, read 2026-10-23, #346), where `/I` comes first ("Acrobat itself is using it whatever the V entry is").
   - Until #346, `options` held display texts only, so an export value that differed from its display text matched nothing, and an array `/V` read as nothing (measured, #346 triage).
   - `/Opt` is read from the field only. pdf.js also inherits it from a parent field (its issue 8094); that is not done here (#359).
-- **`FormField::max_len`** is the field's `/MaxLen` when it is a non-negative integer (another value counts as 0), else its nearest ancestor's, else 0 (#332).
+- **`FormField::max_len`** is the field's `/MaxLen` when it is a non-negative number, a real rounded (another value counts as 0), else its nearest ancestor's, else 0 (#332).
 - **`FormField::quadding`** is the field's `/Q` when it is 0, 1 or 2, else its nearest ancestor's, else the AcroForm's, else 0 (#325).
 - **`FormField::default_appearance`** is the field's `/DA` string, else its nearest ancestor's, else the AcroForm's. A widget's own `/DA` is not read here; [Form fill](form-fill.md) reads it per widget (#347).
 - `page_obj_num` is always `None` (`walk_field_tree`).
@@ -38,6 +38,7 @@ From reading the source, and from the maintainer decisions cited.
 ## Cross-cutting invariants
 - [Text string encoding](../invariant/text-string-encoding.md)
 - [Tree traversal cycles](../invariant/tree-traversal-cycles.md)
+- [Integers written as reals](../invariant/integers-written-as-reals.md) — `/MaxLen`.
 
 ## Blast radius
 - [Form fill](form-fill.md) — writes `/V` on `field_ref` and `/AS` and `/AP` on each of `widgets`; a change to what counts as a field or a widget changes where fill writes.

@@ -195,17 +195,11 @@ pub fn parse_differences(differences: &[PdfObject]) -> Vec<(u8, Vec<u8>)> {
     let mut result = Vec::new();
     let mut current_code: Option<u8> = None;
     for obj in differences {
-        match obj {
-            PdfObject::Integer(n) => {
-                current_code = u8::try_from(*n).ok();
-            }
-            PdfObject::Name(name) => {
-                if let Some(code) = current_code {
-                    result.push((code, name.clone()));
-                    current_code = code.checked_add(1);
-                }
-            }
-            _ => {}
+        if let Some(n) = obj.as_i64() {
+            current_code = u8::try_from(n).ok();
+        } else if let (PdfObject::Name(name), Some(code)) = (obj, current_code) {
+            result.push((code, name.clone()));
+            current_code = code.checked_add(1);
         }
     }
     result
@@ -404,6 +398,22 @@ mod tests {
                 let expected = if name.is_empty() { vec![] } else { vec![code] };
                 assert_eq!(codes, expected, "{encoding:?} {code:#04X} {name} {text:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_differences_code_is_read_from_an_integer_or_a_real() {
+        for code in [PdfObject::Integer(65), PdfObject::Real(65.0)] {
+            let differences = [
+                code.clone(),
+                PdfObject::Name(b"one".to_vec()),
+                PdfObject::Name(b"two".to_vec()),
+            ];
+            assert_eq!(
+                parse_differences(&differences),
+                [(65, b"one".to_vec()), (66, b"two".to_vec())],
+                "{code:?}"
+            );
         }
     }
 

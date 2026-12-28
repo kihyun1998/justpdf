@@ -156,10 +156,7 @@ fn walk_field_tree(
     let q = quadding(&dict).or(inherited.q);
     let max_len = dict
         .get(b"MaxLen")
-        .map(|o| match o {
-            PdfObject::Integer(n) => u32::try_from(*n).unwrap_or(0),
-            _ => 0,
-        })
+        .map(|o| o.as_i64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0))
         .or(inherited.max_len);
 
     // Get default appearance — either from this dict or inherited

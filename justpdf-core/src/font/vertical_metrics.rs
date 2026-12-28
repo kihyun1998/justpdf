@@ -114,5 +114,5 @@ fn number(array: &[PdfObject], index: usize) -> f64 {
 }
 
 fn cid(object: &PdfObject) -> u32 {
-    object.as_f64().unwrap_or(0.0) as u32
+    object.as_i64().unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32
 }

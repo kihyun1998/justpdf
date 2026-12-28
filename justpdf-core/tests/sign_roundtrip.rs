@@ -8,6 +8,7 @@
 #[path = "common/signer.rs"]
 mod signer;
 
+use justpdf_core::error::JustPdfError;
 use justpdf_core::object::IndirectRef;
 use justpdf_core::sign::{SignatureInfo, SigningOptions, sign_pdf, verify_signature};
 use signer::{CERT, KEY};
@@ -109,4 +110,25 @@ fn a_zero_padded_contents_verifies_like_the_bare_der() {
     let padded = verify_signature(&pdf, &info(range, contents.clone())).unwrap();
     assert!(padded.digest_valid, "{:?}", padded.validity);
     assert!(padded.signature_valid, "{:?}", padded.validity);
+}
+
+#[test]
+fn a_byte_range_that_is_negative_or_past_the_file_is_a_signature_error() {
+    let pdf = signed();
+    let range = byte_range(&pdf);
+    let contents = hex_string(&pdf, range[1] as usize, range[2] as usize);
+    for bad in [
+        [0, 10, -1, 2],
+        [10, -1, 0, 0],
+        [0, 10, 20, -1],
+        [-1, 2, 20, 10],
+        [0, 10, i64::MAX, i64::MAX],
+        [i64::MAX, i64::MAX, 0, 10],
+    ] {
+        let result = verify_signature(&pdf, &info(bad, contents.clone()));
+        assert!(
+            matches!(result, Err(JustPdfError::SignatureError { .. })),
+            "{bad:?}: {result:?}"
+        );
+    }
 }

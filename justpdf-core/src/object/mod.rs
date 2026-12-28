@@ -1,7 +1,8 @@
 mod types;
 
 pub(crate) use types::{
-    ByteSink, Number, name_syntax, real_syntax, string_syntax, write_name, write_real, write_string,
+    ByteSink, Number, name_syntax, real_syntax, rounded, string_syntax, write_name, write_real,
+    write_string,
 };
 pub use types::{IndirectRef, PdfDict, PdfObject};
 
@@ -255,12 +256,10 @@ fn read_stream_data(
     }
 
     // The end a direct, non-negative /Length gives, when it is inside `data`.
-    let declared_end = match dict.get(b"Length") {
-        Some(PdfObject::Integer(n)) => usize::try_from(*n).ok(),
-        _ => None,
-    }
-    .and_then(|length| pos.checked_add(length))
-    .filter(|&end| end <= data.len());
+    let declared_end = dict
+        .get_i64(b"Length")
+        .and_then(|length| pos.checked_add(usize::try_from(length).ok()?))
+        .filter(|&end| end <= data.len());
 
     if let Some(end) = declared_end.filter(|&end| endstream_follows(data, end)) {
         tokenizer.seek(end);
@@ -465,7 +464,13 @@ mod tests {
         let body = b"ab endstream cd";
         let mut text = body.to_vec();
         text.extend_from_slice(b"\nendstream\n");
-        assert_eq!(stream_data(&body.len().to_string(), &text).unwrap(), body);
+        for length in [body.len().to_string(), format!("{}.0", body.len())] {
+            assert_eq!(
+                stream_data(&length, &text).unwrap(),
+                body,
+                "/Length {length}"
+            );
+        }
         assert_eq!(stream_data("5", b"BT ET\r\nendstream\n").unwrap(), b"BT ET");
         assert_eq!(stream_data("5", b"BT ETendstream\n").unwrap(), b"BT ET");
     }
