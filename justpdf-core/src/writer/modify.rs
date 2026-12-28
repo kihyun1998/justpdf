@@ -934,7 +934,7 @@ fn graft_page(
 
 #[derive(Default)]
 struct Grafted {
-    numbers: HashMap<u32, u32>,
+    numbers: HashMap<IndirectRef, u32>,
     pending: Vec<(IndirectRef, u32)>,
 }
 
@@ -942,7 +942,7 @@ impl Grafted {
     fn renumbered(&mut self, writer: &mut PdfWriter, obj: &PdfObject) -> PdfObject {
         match obj {
             PdfObject::Reference(r) => {
-                let obj_num = *self.numbers.entry(r.obj_num).or_insert_with(|| {
+                let obj_num = *self.numbers.entry(r.clone()).or_insert_with(|| {
                     let new_num = writer.alloc_object_num();
                     self.pending.push((r.clone(), new_num));
                     new_num
@@ -1165,6 +1165,25 @@ mod tests {
             read(&named[2]),
             PdfObject::Stream { data, .. } if data == b"x"
         ));
+    }
+
+    #[test]
+    fn merging_keeps_a_reference_with_the_wrong_generation_null() {
+        let text = "BT /F1 9 Tf (Ghost) Tj ET";
+        let objects = [
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+        ];
+        let shown = ["5 5 R 5 0 R", "5 0 R 5 5 R", "5 5 R"].map(|contents| {
+            let doc = page_with_objects(
+                &format!("/Resources << /Font << /F1 4 0 R >> >> /Contents [{contents}]"),
+                &objects,
+            );
+            let merged = PdfDocument::from_bytes(merge_documents(&[&doc]).unwrap()).unwrap();
+            [&doc, &merged].map(|doc| first_page_text(doc).trim().to_string())
+        });
+
+        assert_eq!(shown, [["Ghost"; 2], ["Ghost"; 2], [""; 2]]);
     }
 
     /// Text of the first page of `doc`.

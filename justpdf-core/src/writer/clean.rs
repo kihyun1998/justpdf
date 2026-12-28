@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use crate::object::{PdfDict, PdfObject};
+use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::writer::generation_of;
 
 /// Statistics from the cleanup process.
@@ -18,23 +18,32 @@ pub struct CleanStats {
 ///
 /// Performs the following operations:
 /// 1. Removes duplicate objects (equal values, streams without `/Length`), rewriting references
-///    to the kept object at generation 0
+///    to the kept object
 /// 2. Removes null/empty objects
 /// 3. Compacts object numbers sequentially to eliminate gaps, rewriting every reference to
-///    an object in `objects` at generation 0
+///    an object in `objects` at generation 0, and every other reference to null
+///
+/// `generations` gives the generation number of each object in `objects`, by object number; a
+/// number absent from it is generation 0. A reference with another generation than its object's
+/// is null, so an empty map for a list that holds an object at another generation turns the
+/// references to that object into null, and what they show is lost. For the objects of a
+/// [`PdfDocument`](crate::PdfDocument), its `object_refs` gives the generations.
 ///
 /// Returns statistics about what was cleaned.
-pub fn clean_objects(objects: &mut Vec<(u32, PdfObject)>) -> CleanStats {
+pub fn clean_objects(
+    objects: &mut Vec<(u32, PdfObject)>,
+    generations: &HashMap<u32, u16>,
+) -> CleanStats {
     let total_before = objects.len();
 
     // Step 1: Remove objects whose value equals an earlier object's
-    let dups_removed = dedup_objects(objects);
+    let dups_removed = dedup_objects(objects, generations);
 
     // Step 2: Remove null objects
     let nulls_removed = remove_null_objects(objects);
 
     // Step 3: Compact object numbers
-    compact_object_numbers(objects);
+    compact_object_numbers(objects, generations);
 
     CleanStats {
         duplicate_objects_removed: dups_removed,
@@ -114,13 +123,13 @@ fn find_duplicates(
 }
 
 /// Merge duplicates ([`find_duplicates`]) among the objects `select` accepts:
-/// remove each duplicate and point its references at the object it
-/// duplicates ([`rewrite_references`]), repeating until none remain, since a
+/// remove each duplicate and point the references at its generation at the
+/// object it duplicates ([`rewrite_references`]), repeating until none remain, since a
 /// merge can make objects that referenced the merged ones equal. Returns the
 /// number removed.
 pub(crate) fn merge_duplicates(
     objects: &mut Vec<(u32, PdfObject)>,
-    generations: Option<&HashMap<u32, u16>>,
+    generations: &HashMap<u32, u16>,
     select: impl Fn(&PdfObject) -> bool,
 ) -> usize {
     let mut removed = 0;
@@ -132,46 +141,47 @@ pub(crate) fn merge_duplicates(
         removed += remap.len();
         objects.retain(|(obj_num, _)| !remap.contains_key(obj_num));
         for (_, obj) in objects.iter_mut() {
-            rewrite_references(obj, &remap, generations);
+            rewrite_references(obj, &|r| {
+                let &obj_num = remap.get(&r.obj_num)?;
+                (r.gen_num == generation_of(generations, r.obj_num)).then(|| {
+                    PdfObject::Reference(IndirectRef {
+                        obj_num,
+                        gen_num: generation_of(generations, obj_num),
+                    })
+                })
+            });
         }
     }
 }
 
 /// Remove duplicate objects ([`merge_duplicates`]), keeping the first of each
 /// and rewriting references to it. Returns the number of duplicates removed.
-fn dedup_objects(objects: &mut Vec<(u32, PdfObject)>) -> usize {
-    merge_duplicates(objects, None, |_| true)
+fn dedup_objects(objects: &mut Vec<(u32, PdfObject)>, generations: &HashMap<u32, u16>) -> usize {
+    merge_duplicates(objects, generations, |_| true)
 }
 
-/// Recursively rewrite indirect references according to the remap table.
-/// With `generations` (0 when absent there), only a reference at its object's
-/// generation is rewritten, to the new number's generation; without, every
-/// reference is, to generation 0.
+/// Replace each reference in `obj` with what `replacement` gives for it,
+/// leaving it as it is on `None`.
 fn rewrite_references(
     obj: &mut PdfObject,
-    remap: &HashMap<u32, u32>,
-    generations: Option<&HashMap<u32, u16>>,
+    replacement: &impl Fn(&IndirectRef) -> Option<PdfObject>,
 ) {
     match obj {
         PdfObject::Reference(r) => {
-            let generation = |obj_num| generations.map_or(0, |held| generation_of(held, obj_num));
-            if let Some(&new_num) = remap.get(&r.obj_num)
-                && (generations.is_none() || r.gen_num == generation(r.obj_num))
-            {
-                r.obj_num = new_num;
-                r.gen_num = generation(new_num);
+            if let Some(new) = replacement(r) {
+                *obj = new;
             }
         }
         PdfObject::Array(items) => {
             for item in items.iter_mut() {
-                rewrite_references(item, remap, generations);
+                rewrite_references(item, replacement);
             }
         }
         PdfObject::Dict(dict) => {
-            rewrite_references_in_dict(dict, remap, generations);
+            rewrite_references_in_dict(dict, replacement);
         }
         PdfObject::Stream { dict, .. } => {
-            rewrite_references_in_dict(dict, remap, generations);
+            rewrite_references_in_dict(dict, replacement);
         }
         _ => {}
     }
@@ -180,15 +190,14 @@ fn rewrite_references(
 /// Rewrite references within a dictionary.
 fn rewrite_references_in_dict(
     dict: &mut PdfDict,
-    remap: &HashMap<u32, u32>,
-    generations: Option<&HashMap<u32, u16>>,
+    replacement: &impl Fn(&IndirectRef) -> Option<PdfObject>,
 ) {
     // We need to collect keys first since we can't mutate while iterating
     let keys: Vec<Vec<u8>> = dict.keys().cloned().collect();
     for key in keys {
         if let Some(val) = dict.get(&key) {
             let mut val = val.clone();
-            rewrite_references(&mut val, remap, generations);
+            rewrite_references(&mut val, replacement);
             dict.insert(key, val);
         }
     }
@@ -236,8 +245,9 @@ fn collect_references(obj: &PdfObject, refs: &mut std::collections::HashSet<u32>
 }
 
 /// Compact object numbers sequentially starting from 1, rewriting every
-/// reference to a held object at generation 0.
-fn compact_object_numbers(objects: &mut [(u32, PdfObject)]) {
+/// reference to a held object, at that object's generation, at generation 0
+/// and every other one to null.
+fn compact_object_numbers(objects: &mut [(u32, PdfObject)], generations: &HashMap<u32, u16>) {
     // Build a mapping from every held obj_num -> new obj_num
     let remap: HashMap<u32, u32> = objects
         .iter()
@@ -250,9 +260,18 @@ fn compact_object_numbers(objects: &mut [(u32, PdfObject)]) {
         *obj_num = (i + 1) as u32;
     }
 
-    // Rewrite references to held objects at generation 0
     for (_, obj) in objects.iter_mut() {
-        rewrite_references(obj, &remap, None);
+        rewrite_references(obj, &|r| {
+            Some(match remap.get(&r.obj_num) {
+                Some(&obj_num) if r.gen_num == generation_of(generations, r.obj_num) => {
+                    PdfObject::Reference(IndirectRef {
+                        obj_num,
+                        gen_num: 0,
+                    })
+                }
+                _ => PdfObject::Null,
+            })
+        });
     }
 }
 
@@ -275,7 +294,7 @@ mod tests {
             ),
         ];
 
-        let stats = clean_objects(&mut objects);
+        let stats = clean_objects(&mut objects, &HashMap::new());
 
         assert_eq!(stats.duplicate_objects_removed, 1);
         assert_eq!(stats.total_objects_before, 3);
@@ -304,7 +323,7 @@ mod tests {
             (3, PdfObject::String(b"hello".to_vec())),
         ];
 
-        let stats = clean_objects(&mut objects);
+        let stats = clean_objects(&mut objects, &HashMap::new());
 
         assert_eq!(stats.empty_objects_removed, 1);
         assert_eq!(stats.total_objects_after, 2);
@@ -323,7 +342,7 @@ mod tests {
             (2, PdfObject::Null), // referenced null -> kept
         ];
 
-        let stats = clean_objects(&mut objects);
+        let stats = clean_objects(&mut objects, &HashMap::new());
 
         assert_eq!(stats.empty_objects_removed, 0);
         assert_eq!(stats.total_objects_after, 2);
@@ -343,7 +362,7 @@ mod tests {
             ),
         ];
 
-        compact_object_numbers(&mut objects);
+        compact_object_numbers(&mut objects, &HashMap::new());
 
         // Should be renumbered to 1, 2, 3
         assert_eq!(objects[0].0, 1);
@@ -366,7 +385,7 @@ mod tests {
             (3, PdfObject::Integer(30)),
         ];
 
-        compact_object_numbers(&mut objects);
+        compact_object_numbers(&mut objects, &HashMap::new());
 
         assert_eq!(objects[0].0, 1);
         assert_eq!(objects[1].0, 2);
@@ -383,7 +402,7 @@ mod tests {
             (5, PdfObject::Integer(99)),
         ];
 
-        let stats = clean_objects(&mut objects);
+        let stats = clean_objects(&mut objects, &HashMap::new());
 
         assert_eq!(stats.total_objects_before, 5);
         assert_eq!(stats.duplicate_objects_removed, 1);
@@ -400,16 +419,13 @@ mod tests {
 
         let mut objects = vec![(1, PdfObject::Dict(d1)), (2, PdfObject::Dict(d2))];
 
-        let removed = dedup_objects(&mut objects);
+        let removed = dedup_objects(&mut objects, &HashMap::new());
         assert_eq!(removed, 1);
         assert_eq!(objects.len(), 1);
     }
 
     #[test]
     fn test_rewrite_references_nested() {
-        let mut remap = HashMap::new();
-        remap.insert(5u32, 1u32);
-
         let mut obj = PdfObject::Array(vec![PdfObject::Dict({
             let mut d = PdfDict::new();
             d.insert(
@@ -422,7 +438,12 @@ mod tests {
             d
         })]);
 
-        rewrite_references(&mut obj, &remap, None);
+        rewrite_references(&mut obj, &|r| {
+            (r.obj_num == 5).then_some(PdfObject::Reference(IndirectRef {
+                obj_num: 1,
+                gen_num: 0,
+            }))
+        });
 
         if let PdfObject::Array(items) = &obj
             && let PdfObject::Dict(d) = &items[0]
@@ -438,7 +459,7 @@ mod tests {
     #[test]
     fn test_clean_empty_list() {
         let mut objects: Vec<(u32, PdfObject)> = vec![];
-        let stats = clean_objects(&mut objects);
+        let stats = clean_objects(&mut objects, &HashMap::new());
 
         assert_eq!(stats.total_objects_before, 0);
         assert_eq!(stats.total_objects_after, 0);
@@ -457,7 +478,10 @@ mod tests {
     fn test_no_dedup_of_streams_with_different_data() {
         let mut objects = vec![(1, stream(b"AAAA")), (2, stream(b"BBBB"))];
 
-        assert_eq!(clean_objects(&mut objects).duplicate_objects_removed, 0);
+        assert_eq!(
+            clean_objects(&mut objects, &HashMap::new()).duplicate_objects_removed,
+            0
+        );
         assert_eq!(objects, vec![(1, stream(b"AAAA")), (2, stream(b"BBBB"))]);
     }
 
@@ -465,7 +489,10 @@ mod tests {
     fn test_no_dedup_of_real_and_integer_with_the_same_text() {
         let mut objects = vec![(1, PdfObject::Real(1.0)), (2, PdfObject::Integer(1))];
 
-        assert_eq!(clean_objects(&mut objects).duplicate_objects_removed, 0);
+        assert_eq!(
+            clean_objects(&mut objects, &HashMap::new()).duplicate_objects_removed,
+            0
+        );
         assert_eq!(
             objects,
             vec![(1, PdfObject::Real(1.0)), (2, PdfObject::Integer(1))]
@@ -492,7 +519,7 @@ mod tests {
             ),
         ];
 
-        let stats = clean_objects(&mut objects);
+        let stats = clean_objects(&mut objects, &HashMap::from([(2, 1)]));
 
         assert_eq!(stats.duplicate_objects_removed, 1);
         assert_eq!(
@@ -529,7 +556,7 @@ mod tests {
 
         let mut objects = vec![(1, PdfObject::Dict(d1)), (2, PdfObject::Dict(d2))];
 
-        let removed = dedup_objects(&mut objects);
+        let removed = dedup_objects(&mut objects, &HashMap::new());
         assert_eq!(removed, 1, "Identical dicts with space-names should dedup");
     }
 
@@ -549,7 +576,7 @@ mod tests {
 
         let mut objects = vec![(1, PdfObject::Dict(d1)), (2, PdfObject::Dict(d2))];
 
-        let removed = dedup_objects(&mut objects);
+        let removed = dedup_objects(&mut objects, &HashMap::new());
         assert_eq!(removed, 0, "Different names must not dedup");
     }
 
@@ -561,12 +588,84 @@ mod tests {
             (3, PdfObject::String(b"hello(world))".to_vec())),
         ];
 
-        assert_eq!(dedup_objects(&mut objects), 1);
+        assert_eq!(dedup_objects(&mut objects, &HashMap::new()), 1);
         assert_eq!(
             objects,
             vec![
                 (1, PdfObject::String(b"hello(world)".to_vec())),
                 (3, PdfObject::String(b"hello(world))".to_vec())),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_clean_keeps_a_reference_to_an_object_not_held_null() {
+        let reference = |obj_num| {
+            PdfObject::Reference(IndirectRef {
+                obj_num,
+                gen_num: 0,
+            })
+        };
+        let mut dict = PdfDict::new();
+        dict.insert(b"Held".to_vec(), reference(7));
+        dict.insert(b"NotHeld".to_vec(), reference(3));
+        let mut objects = vec![
+            (1, PdfObject::Array(vec![reference(3), reference(7)])),
+            (2, PdfObject::Dict(dict)),
+            (7, PdfObject::Integer(70)),
+        ];
+
+        clean_objects(&mut objects, &HashMap::new());
+
+        let mut dict = PdfDict::new();
+        dict.insert(b"Held".to_vec(), reference(3));
+        dict.insert(b"NotHeld".to_vec(), PdfObject::Null);
+        assert_eq!(
+            objects,
+            vec![
+                (1, PdfObject::Array(vec![PdfObject::Null, reference(3)])),
+                (2, PdfObject::Dict(dict)),
+                (3, PdfObject::Integer(70)),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_clean_keeps_a_reference_with_the_wrong_generation_null() {
+        let reference = |obj_num, gen_num| PdfObject::Reference(IndirectRef { obj_num, gen_num });
+        let mut objects = vec![
+            (1, stream(b"AAAA")),
+            (2, stream(b"AAAA")),
+            (5, stream(b"BBBB")),
+            (
+                6,
+                PdfObject::Array(vec![
+                    reference(1, 5),
+                    reference(2, 0),
+                    reference(2, 5),
+                    reference(5, 0),
+                    reference(5, 1),
+                ]),
+            ),
+        ];
+
+        clean_objects(&mut objects, &HashMap::from([(2, 5), (5, 1)]));
+
+        assert_eq!(
+            objects,
+            vec![
+                (1, stream(b"AAAA")),
+                (2, stream(b"BBBB")),
+                (
+                    3,
+                    PdfObject::Array(vec![
+                        PdfObject::Null,
+                        PdfObject::Null,
+                        reference(1, 0),
+                        PdfObject::Null,
+                        reference(2, 0),
+                    ]),
+                ),
             ]
         );
     }
@@ -583,14 +682,14 @@ mod tests {
             (5, PdfObject::Integer(7)),
         ];
 
-        clean_objects(&mut objects);
+        clean_objects(&mut objects, &HashMap::from([(2, 1), (5, 1)]));
 
         assert_eq!(
             objects,
             vec![
                 (
                     1,
-                    PdfObject::Array(vec![reference(2, 0), reference(3, 0), reference(9, 1)])
+                    PdfObject::Array(vec![reference(2, 0), reference(3, 0), PdfObject::Null])
                 ),
                 (2, PdfObject::Integer(3)),
                 (3, PdfObject::Integer(7)),

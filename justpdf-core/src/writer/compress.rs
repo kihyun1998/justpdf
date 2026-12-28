@@ -1927,10 +1927,9 @@ fn remove_unused_names(subdict: &mut PdfDict, used: &HashSet<Vec<u8>>) -> usize 
 /// references to it.
 fn dedup_streams(modifier: &mut DocumentModifier, stats: &mut CompressStats) {
     let writer = modifier.writer();
-    stats.duplicates_removed =
-        merge_duplicates(&mut writer.objects, Some(&writer.generations), |obj| {
-            matches!(obj, PdfObject::Stream { .. })
-        });
+    stats.duplicates_removed = merge_duplicates(&mut writer.objects, &writer.generations, |obj| {
+        matches!(obj, PdfObject::Stream { .. })
+    });
 }
 
 /// Check if a stream dict has exactly one FlateDecode filter.
