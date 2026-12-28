@@ -25,7 +25,7 @@ The AppendOnly bit is the only signal: catalog → `/AcroForm` (direct or indire
 
 ## Out of scope
 
-- `merge_documents` drops `/AcroForm` from the merged catalog, so signature fields are removed rather than invalidated: a separate problem.
+- `merge_documents` writes a new document without `/AcroForm`: the signature fields are in no form, but their widgets stay on the merged pages with their `/V`, which is not valid for the new file. A separate problem.
 - `DocumentModifier::writer()` with `PdfWriter::write_to_*`, and the public `serialize_pdf*`: low-level APIs over raw objects, with no source document to read the bit from.
 - Files that hold signatures without AppendOnly set pass. How common they are was not checked.
 - Refusing `incremental_save` after redactions (#213) is a separate rule with its own field on `DocumentModifier`. When both apply, the opt-in is the only way to save.
