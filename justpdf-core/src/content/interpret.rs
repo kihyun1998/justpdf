@@ -1884,7 +1884,7 @@ mod tests {
             _ => unreachable!(),
         };
         let ops = parse_content_stream(&content).unwrap();
-        let mut res = DocResources::page(doc, page.resources_ref.as_ref());
+        let mut res = DocResources::page(doc, page.resources_ref.as_deref());
         let mut rec = Recorder::default();
         interpret(&ops, &mut res, Matrix::identity(), options, &mut rec);
         rec
@@ -2163,7 +2163,7 @@ mod tests {
             ],
         );
         let page = crate::page::get_page(&doc, 0).unwrap();
-        let mut res = DocResources::page(&doc, page.resources_ref.as_ref());
+        let mut res = DocResources::page(&doc, page.resources_ref.as_deref());
         let in_a = res.form(b"A").unwrap().resources.font(b"F1").unwrap();
         let in_b = res.form(b"B").unwrap().resources.font(b"F1").unwrap();
         assert!(Rc::ptr_eq(&in_a, &in_b));
@@ -2177,7 +2177,7 @@ mod tests {
             &["<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>\nSTREAM /Fm Do"],
         );
         let page = crate::page::get_page(&doc, 0).unwrap();
-        let mut res = DocResources::page(&doc, page.resources_ref.as_ref());
+        let mut res = DocResources::page(&doc, page.resources_ref.as_deref());
         let first = Rc::clone(&res.form(b"Fm").unwrap().ops);
         let mut again = res.form(b"Fm").unwrap();
         assert!(Rc::ptr_eq(&first, &again.ops));
@@ -2379,7 +2379,7 @@ mod tests {
 
     fn doc_hidden_flags(doc: &PdfDocument, ops: &[ContentOp]) -> Vec<bool> {
         let page = crate::page::get_page(doc, 0).unwrap();
-        let mut res = DocResources::page(doc, page.resources_ref.as_ref());
+        let mut res = DocResources::page(doc, page.resources_ref.as_deref());
         let mut rec = Recorder::default();
         let options = InterpretOptions { enter_forms: true };
         interpret(ops, &mut res, Matrix::identity(), options, &mut rec);

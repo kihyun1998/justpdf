@@ -44,5 +44,4 @@ Status: only from reading the source; no record decides the facade's shape beyon
 ## Known holes / open
 - No test exercises the `mmap`, `parallel` or `async` code: the crate's tests are the `#[cfg(test)]` module in `lib.rs`, none behind a feature. The CI all-features run only compiles the facade with all three (`justpdf/mmap` since #187).
 - `Page::rotation` returns the raw `/Rotate` (`PageInfo::rotate`, not normalised in `page/mod.rs`), while its doc comment says "(0, 90, 180, 270)" and the renderer normalises with `normalize_rotation` (inferred). The #263 decision normalises Python's `rotation` and adds normalised accessors to the bindings; whether the facade's `rotation` follows is not in that decision (open question for the maintainer).
-- Constructing a `Document` runs `collect_pages`, which copies an inherited direct `/Resources` into every `PageInfo`: quadratic in file size. Tracked: #351
 - `metadata_string` decodes non-UTF-16 strings as Latin-1, not PDFDocEncoding. Tracked: #33

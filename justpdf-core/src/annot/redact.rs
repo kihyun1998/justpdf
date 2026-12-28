@@ -153,11 +153,11 @@ pub fn apply_redactions(
     let ops = parse_content_stream(&content).map_err(|e| JustPdfError::AnnotationError {
         detail: format!("failed to parse content stream: {e}"),
     })?;
-    let mut resources = DocResources::page(doc, page.resources_ref.as_ref());
+    let mut resources = DocResources::page(doc, page.resources_ref.as_deref());
     let filtered = filter_content_ops(&ops, &redact_rects, &mut resources);
     let new_resources = resources_without_replacement_text(
         modifier,
-        page.resources_ref.as_ref(),
+        page.resources_ref.as_deref(),
         &filtered.property_list_names,
     );
     modifier.mark_redactions_applied();

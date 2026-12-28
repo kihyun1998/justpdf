@@ -41,7 +41,7 @@ fn main() {
     let mut seen = std::collections::HashSet::new();
 
     for page_info in &pages {
-        let resources = match &page_info.resources_ref {
+        let resources = match page_info.resources_ref.as_deref() {
             Some(PdfObject::Dict(d)) => d.clone(),
             Some(PdfObject::Reference(r)) => {
                 let r = r.clone();

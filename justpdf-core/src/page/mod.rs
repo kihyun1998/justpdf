@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::parser::PdfDocument;
@@ -98,8 +100,9 @@ pub struct PageInfo {
     pub rotate: i64,
     /// Reference to the Contents (stream or array of streams).
     pub contents_ref: Option<PdfObject>,
-    /// Reference to the Resources dict.
-    pub resources_ref: Option<PdfObject>,
+    /// The page's own or inherited `/Resources`: a dictionary or a reference
+    /// to one. Pages that inherit it from the same node share one value.
+    pub resources_ref: Option<Arc<PdfObject>>,
 }
 
 /// Walk the page tree and collect all pages in order.
@@ -429,9 +432,7 @@ fn walk_page_tree_find(
                 art_box: dict.get_array(b"ArtBox").and_then(Rect::from_pdf_array),
                 rotate: updated.rotate.unwrap_or(0),
                 contents_ref: dict.get(b"Contents").cloned(),
-                resources_ref: updated
-                    .resources
-                    .or_else(|| dict.get(b"Resources").cloned()),
+                resources_ref: updated.resources,
             }))
         }
         _ => Ok(None),
@@ -444,7 +445,7 @@ struct InheritedAttrs {
     media_box: Option<Rect>,
     crop_box: Option<Rect>,
     rotate: Option<i64>,
-    resources: Option<PdfObject>,
+    resources: Option<Arc<PdfObject>>,
 }
 
 impl InheritedAttrs {
@@ -461,8 +462,8 @@ impl InheritedAttrs {
         if let Some(r) = dict.get_i64(b"Rotate") {
             child.rotate = Some(r);
         }
-        if dict.get(b"Resources").is_some() {
-            child.resources = dict.get(b"Resources").cloned();
+        if let Some(resources) = dict.get(b"Resources") {
+            child.resources = Some(Arc::new(resources.clone()));
         }
 
         child
@@ -532,9 +533,7 @@ fn walk_page_tree(
                 art_box: dict.get_array(b"ArtBox").and_then(Rect::from_pdf_array),
                 rotate: updated.rotate.unwrap_or(0),
                 contents_ref: dict.get(b"Contents").cloned(),
-                resources_ref: updated
-                    .resources
-                    .or_else(|| dict.get(b"Resources").cloned()),
+                resources_ref: updated.resources,
             };
 
             pages.push(page_info);
@@ -550,6 +549,96 @@ fn walk_page_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pdf(objects: &[String]) -> PdfDocument {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (i, body) in objects.iter().enumerate() {
+            xref += &format!("{:010} 00000 n \n", out.len());
+            out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).into_bytes());
+        }
+        let xref_at = out.len();
+        out.extend(xref.into_bytes());
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .into_bytes(),
+        );
+        PdfDocument::from_bytes(out).unwrap()
+    }
+
+    fn resources(page: &PageInfo) -> &Arc<PdfObject> {
+        page.resources_ref.as_ref().unwrap()
+    }
+
+    fn only_key(page: &PageInfo) -> &[u8] {
+        let dict = resources(page).as_dict().unwrap();
+        assert_eq!(dict.len(), 1);
+        dict.iter().next().unwrap().0
+    }
+
+    #[test]
+    fn pages_inheriting_a_direct_resources_dictionary_share_it() {
+        const N: usize = 4000;
+        let fonts: String = (0..N).map(|i| format!("/F{i} 3 0 R ")).collect();
+        let kids: String = (0..N).map(|i| format!("{} 0 R ", i + 4)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!(
+                "<< /Type /Pages /Count {N} /Resources << /Font << {fonts}>> >> /Kids [{kids}] >>"
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        objects.resize(N + 3, "<< /Type /Page /Parent 2 0 R >>".to_string());
+
+        let pages = collect_pages(&pdf(&objects)).unwrap();
+
+        assert_eq!(pages.len(), N);
+        let shared = resources(&pages[0]);
+        assert_eq!(
+            shared.as_dict().unwrap().get_dict(b"Font").unwrap().len(),
+            N
+        );
+        assert!(pages.iter().all(|p| Arc::ptr_eq(resources(p), shared)));
+        assert_eq!(Arc::strong_count(shared), N);
+    }
+
+    #[test]
+    fn a_page_shares_resources_only_with_pages_inheriting_from_the_same_node() {
+        let doc = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 6 /Resources << /Root 1 >> /Kids [3 0 R 4 0 R 5 0 R 6 0 R 9 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /Own 1 >> >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /Own 1 >> >>",
+            "<< /Type /Pages /Parent 2 0 R /Count 2 /Resources << /Inner 1 >> /Kids [7 0 R 8 0 R] >>",
+            "<< /Type /Page /Parent 6 0 R >>",
+            "<< /Type /Page /Parent 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]
+        .map(String::from));
+
+        let pages = collect_pages(&doc).unwrap();
+
+        let keys: Vec<&[u8]> = pages.iter().map(only_key).collect();
+        let expected: [&[u8]; 6] = [b"Root", b"Own", b"Own", b"Inner", b"Inner", b"Root"];
+        assert_eq!(keys, expected);
+        let sharing = |i: usize| -> Vec<usize> {
+            (0..pages.len())
+                .filter(|&j| Arc::ptr_eq(resources(&pages[i]), resources(&pages[j])))
+                .collect()
+        };
+        assert_eq!(sharing(0), [0, 5]);
+        assert_eq!(sharing(1), [1]);
+        assert_eq!(sharing(2), [2]);
+        assert_eq!(sharing(3), [3, 4]);
+        for (i, page) in pages.iter().enumerate() {
+            let found = get_page(&doc, i).unwrap();
+            assert_eq!(found.resources_ref, page.resources_ref);
+        }
+    }
 
     #[test]
     fn test_rect_from_array() {

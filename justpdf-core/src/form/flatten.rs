@@ -132,7 +132,7 @@ fn effective_resources(
     page_info: &crate::page::PageInfo,
 ) -> PdfDict {
     page.get(b"Resources")
-        .or(page_info.resources_ref.as_ref())
+        .or(page_info.resources_ref.as_deref())
         .and_then(|r| direct(modifier, doc, r))
         .and_then(|r| r.as_dict().cloned())
         .unwrap_or_default()

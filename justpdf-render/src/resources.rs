@@ -92,7 +92,7 @@ impl ResourceScopes {
         let mut scopes = Self::default();
         if let Some(resources) = Resources::resolve(
             doc,
-            page.resources_ref.as_ref(),
+            page.resources_ref.as_deref(),
             Some(FontHolder::Object(page.page_ref.clone())),
         ) {
             scopes.enter(resources);

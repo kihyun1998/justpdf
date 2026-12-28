@@ -580,18 +580,21 @@ fn replacement_text_outside_the_property_list_operand_goes_too() {
     }
 }
 
-fn entry(doc: &PdfDocument, dict: &PdfDict, key: &[u8]) -> PdfDict {
-    match dict.get(key).unwrap() {
+fn resolved_dict(doc: &PdfDocument, obj: &PdfObject) -> PdfDict {
+    match obj {
         PdfObject::Reference(r) => doc.resolve(r).unwrap().as_dict().unwrap().clone(),
         other => other.as_dict().unwrap().clone(),
     }
 }
 
+fn entry(doc: &PdfDocument, dict: &PdfDict, key: &[u8]) -> PdfDict {
+    resolved_dict(doc, dict.get(key).unwrap())
+}
+
 fn property_lists(doc: &PdfDocument, page_index: usize) -> PdfDict {
     let page = collect_pages(doc).unwrap().remove(page_index);
-    let mut holder = PdfDict::new();
-    holder.insert(b"Resources".to_vec(), page.resources_ref.unwrap());
-    entry(doc, &entry(doc, &holder, b"Resources"), b"Properties")
+    let resources = resolved_dict(doc, &page.resources_ref.unwrap());
+    entry(doc, &resources, b"Properties")
 }
 
 const NAMED: &str = "/Span /P1 BDC BT /F1 10 Tf 20 100 Td (SECRET) Tj ET EMC \

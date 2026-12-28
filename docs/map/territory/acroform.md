@@ -47,7 +47,7 @@ From reading the source, and from the maintainer decisions cited.
 - [Facade](facade.md) — `Document::form_fields` returns `AcroForm` and `FormField`, so a field change is a public API change.
 
 ## Known holes / open
-- `walk_field_tree` builds each field's `full_name` by `format!`-ing the parent's name onto the partial name, so every field holds its own copy of the whole path and the copied text grows with depth, outside the visit budget (inferred, code read at `cf6fbcf` and again at 88b2a08). Tracked: #351
+- `walk_field_tree` gives every field its own copy of the whole path (`full_name`, built by `format!`) and of an inherited `/DA` (`default_appearance`), outside the visit budget. A long `/T` or `/DA` on one field is copied into each field below it, so the text copied is quadratic in file size: 4,000 fields under one with a 160 KB `/T`, a 458 KB file, hold 640 MB of names (327 ms), and the same with `/DA` (339 ms) (*measured* 2026-12-28, release). #351 left `full_name` out on the ground that a name costs at most the depth times its length, which holds for one field, not for their sum. No issue tracks it.
 - `/Opt` is not inherited from a parent field. Tracked: #361
 - An indirect `/Fields` array reads as no fields (inferred, not run).
 - Text strings are read as lossy UTF-8, so a UTF-16BE `/T` or `/V` becomes U+FFFD. Tracked: #33

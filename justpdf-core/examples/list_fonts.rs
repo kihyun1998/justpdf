@@ -32,7 +32,7 @@ fn main() {
 
     for page_info in &pages {
         // Get Resources dict
-        let resources = match &page_info.resources_ref {
+        let resources = match page_info.resources_ref.as_deref() {
             Some(PdfObject::Dict(d)) => d.clone(),
             Some(PdfObject::Reference(r)) => {
                 let r = r.clone();

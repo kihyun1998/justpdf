@@ -388,7 +388,7 @@ fn a_justpdf_type0_font_does_not_encode_what_it_drew_as_notdef() {
     builder.add_page(page);
     let doc = PdfDocument::from_bytes(builder.build().unwrap()).unwrap();
     let pages = collect_pages(&doc).unwrap();
-    let resources = match pages[0].resources_ref.as_ref().unwrap() {
+    let resources = match pages[0].resources_ref.as_deref().unwrap() {
         PdfObject::Reference(r) => doc.resolve(r).unwrap(),
         other => other.clone(),
     };

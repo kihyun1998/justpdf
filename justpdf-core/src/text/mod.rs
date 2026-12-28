@@ -513,7 +513,7 @@ pub fn extract_page_text_with_options(
     let ops = parse_content_stream(&content_data)?;
 
     // Run text interpreter
-    let resources = DocResources::page(doc, page.resources_ref.as_ref());
+    let resources = DocResources::page(doc, page.resources_ref.as_deref());
     let chars = TextInterpreter { resources }.run(&ops, options);
 
     // Group into structure
