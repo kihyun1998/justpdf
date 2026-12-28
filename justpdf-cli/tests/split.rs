@@ -110,3 +110,31 @@ fn split_names_a_page_that_only_the_count_has() {
     assert!(stderr.contains("Page 6 out of range (1-4)"), "{stderr}");
     assert!(split.written.is_none());
 }
+
+fn assert_refused(split: &Split, message: &str) {
+    assert_eq!(split.output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&split.output.stderr);
+    assert!(stderr.contains(message), "{stderr}");
+    assert!(split.written.is_none());
+}
+
+#[test]
+fn split_stops_where_a_missing_node_leaves_the_page_numbers_open() {
+    for (root_count, message) in [
+        ("/Count 4", "10 0 R cannot be read"),
+        ("", "page tree node is not a dict"),
+    ] {
+        let mut objects = nested(root_count);
+        objects.retain(|(num, _)| *num != 10);
+        assert_refused(&split(&objects, "3"), message);
+    }
+}
+
+#[test]
+fn split_of_a_page_that_is_missing_stops() {
+    let mut objects = nested("/Count 4");
+    objects.retain(|(num, _)| *num != 12);
+    for pages in ["2", "1-"] {
+        assert_refused(&split(&objects, pages), "page index 1 ");
+    }
+}

@@ -47,13 +47,17 @@ use super::types::AnnotColor;
 /// page has no `/Rect`, or one that is not an array of four numbers, and when
 /// objects of `modifier` were packed into object streams, by
 /// [`DocumentModifier::pack_object_streams`] or
-/// [`pack_object_streams`](crate::writer::pack_object_streams). Returns
+/// [`pack_object_streams`](crate::writer::pack_object_streams), or when
+/// [`DocumentModifier::reorder_pages`] or [`DocumentModifier::select_pages`]
+/// gave a page a second object, which would keep what is erased: apply
+/// redactions before either. Returns
 /// [`JustPdfError::ObjectNotFound`] when the page's `/Annots`, an annotation
 /// in it, a `/Rect`, a `/QuadPoints` or the page content is an object the xref
 /// lists but the file does not hold.
 ///
-/// The page is the one at `page_index` in the list of
-/// [`collect_pages`](crate::page::collect_pages). An index past that list is
+/// The page is the one at `page_index` in the list
+/// [`collect_pages`](crate::page::collect_pages) gives for `doc`, also after
+/// `modifier` moved or removed pages. An index past that list is
 /// [`JustPdfError::PageOutOfRange`]. Where the pages cannot be listed, the error
 /// of `collect_pages` is returned, also for a page that
 /// [`get_page`](crate::page::get_page) finds and that can be rendered.
@@ -73,6 +77,13 @@ pub fn apply_redactions(
     if modifier.has_packed_objects() {
         return Err(JustPdfError::AnnotationError {
             detail: "redactions must be applied before pack_object_streams".into(),
+        });
+    }
+    if modifier.page_was_copied() {
+        return Err(JustPdfError::AnnotationError {
+            detail:
+                "redactions must be applied before a page edit that gives a page a second object"
+                    .into(),
         });
     }
 
@@ -212,7 +223,10 @@ pub fn apply_redactions(
         data: stream_data,
     });
 
-    let mut updated_page = page_dict.clone();
+    let held_page = modifier.find_referenced(&page.page_ref);
+    let held_page = held_page.and_then(PdfObject::as_dict);
+    let is_held = held_page.is_some();
+    let mut updated_page = held_page.unwrap_or(&page_dict).clone();
     updated_page.insert(b"Contents".to_vec(), PdfObject::Reference(content_ref));
 
     let mut replaced: Vec<PdfObject> = page_dict.get(b"Contents").cloned().into_iter().collect();
@@ -228,7 +242,9 @@ pub fn apply_redactions(
         updated_page.insert(b"Annots".to_vec(), PdfObject::Array(remaining_annots));
     }
 
-    modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
+    if is_held {
+        modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
+    }
     modifier.remove_replaced_content(&replaced);
 
     Ok(())

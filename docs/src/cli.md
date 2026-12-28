@@ -92,7 +92,7 @@ justpdf compress signed.pdf -o smaller.pdf --allow-invalidating-signatures
 warning: object 10 0 could not be read and was left out: stream decode error (FlateDecode): object stream 9: deflate decode error: corrupt deflate stream
 ```
 
-`clean`, `compress` and `split` also remove objects that nothing refers to any more. A readable object that only an unreadable one refers to goes with it, and no line names it: when the page tree cannot be read, for example, `clean` and `compress` write a file without the pages. `split` stops with an error there. Where only a node inside the page tree is missing or cannot be read, `split` counts it as one page, so the pages after it do not have the numbers they had in the undamaged file.
+`clean`, `compress` and `split` also remove objects that nothing refers to any more. A readable object that only an unreadable one refers to goes with it, and no line names it: when the page tree cannot be read, for example, `clean` and `compress` write a file without the pages. `split` stops with an error there, writes nothing and exits with code 1. It does the same when a page you name cannot be read, and when part of the page tree cannot be read and the number of pages found is not the one the file gives, since the pages could then have other numbers than you expect. A file that lacks a single page still gives its other pages.
 
 The exit code is then 3 ([Exit codes](#exit-codes)).
 

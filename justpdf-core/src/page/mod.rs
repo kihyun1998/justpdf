@@ -147,12 +147,13 @@ pub(crate) fn collect_pages_with_inherited(
         .clone();
 
     let mut pages = Vec::new();
+    let nothing_inherited = InheritedAttrs::default();
     let mut above: Vec<InheritedAttrs> = Vec::new();
     walk_page_tree(
         &pages_ref,
         |r| doc.resolve(r),
         |node_ref, _, step| {
-            let inherited = above.last().cloned().unwrap_or_default();
+            let inherited = above.last().unwrap_or(&nothing_inherited);
             match step {
                 TreeStep::Enter(dict) => {
                     let mut own = inherited.with_overrides(dict);
@@ -162,7 +163,7 @@ pub(crate) fn collect_pages_with_inherited(
                 TreeStep::Leave => drop(above.pop()),
                 TreeStep::Page(dict) => {
                     let page = inherited.page_info(pages.len(), node_ref, dict);
-                    pages.push((page, inherited));
+                    pages.push((page, inherited.clone()));
                 }
                 TreeStep::NotADict => return Err(node_is_not_a_dict()),
             }
@@ -373,10 +374,7 @@ fn walk_page_tree_find(
 ) -> Result<Option<PageInfo>> {
     ancestors.check_depth(Some(node_ref))?;
     let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
-    let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
-        offset: 0,
-        detail: "page tree node is not a dict".into(),
-    })?;
+    let dict = node_obj.as_dict().ok_or_else(node_is_not_a_dict)?;
 
     let node_type = dict.get_name(b"Type").unwrap_or(b"");
 

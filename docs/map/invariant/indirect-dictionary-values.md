@@ -16,7 +16,7 @@ Outside the fact: what a reader needs before it can resolve anything, such as a 
 - [Content interpreter](../territory/content-interpreter.md) — a form's `/Matrix` and its elements, through `image::resolved_without_data`.
 - [Font loading](../territory/font-loading.md) — `resolve_font_entries`, which replaces a font dictionary's references before it is parsed.
 - [Redaction](../territory/redaction.md) — `resolve_entry`.
-- [Document modifier](../territory/document-modifier.md) — `Objects::resolved` in `writer/page_tree.rs`: the boxes, their corners and `/Rotate` that page edits push into a page (#80).
+- [Document modifier](../territory/document-modifier.md) — `Objects::resolved` in `writer/page_tree.rs`: the boxes, their corners and `/Rotate` that page edits push into a page, and the root `/Count` they check (#80).
 - [Render transparency](../territory/render-transparency.md) — `dict_entry`: `/SMask` and `/Group` (#129).
 
 ## Where it does not hold yet

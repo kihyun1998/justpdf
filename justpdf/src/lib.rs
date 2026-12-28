@@ -561,18 +561,19 @@ pub struct Modifier {
 }
 
 impl Modifier {
-    /// Delete a page by 0-based index. An index past the last page is an error.
+    /// Delete a page by 0-based index. An index past the last page is
+    /// [`Error::PageOutOfRange`], here and in the other page edits, and a
+    /// damaged page tree whose pages cannot be counted for certain an
+    /// [`Error::Core`].
     pub fn delete_page(&mut self, index: usize) -> Result<()> {
-        self.modifier.delete_page(index)?;
-        Ok(())
+        page_edit(self.modifier.delete_page(index))
     }
 
     /// Insert a page before the page at the 0-based `index`, or after the
     /// last page where `index` is the number of pages. An index past that is
     /// an error.
     pub fn insert_page(&mut self, index: usize, page: PageBuilder) -> Result<()> {
-        self.modifier.insert_page(index, page)?;
-        Ok(())
+        page_edit(self.modifier.insert_page(index, page))
     }
 
     /// Reorder pages. `order` names every page once by its 0-based index:
@@ -580,21 +581,19 @@ impl Modifier {
     /// that is missing and one that is there twice are errors. To keep some of
     /// the pages, use [`select_pages`](Self::select_pages).
     pub fn reorder_pages(&mut self, order: &[usize]) -> Result<()> {
-        self.modifier.reorder_pages(order)?;
-        Ok(())
+        page_edit(self.modifier.reorder_pages(order))
     }
 
     /// Keep the pages at the 0-based indices `pages`, in the order given, and
     /// remove the others. An index given twice gives two pages. An index past
-    /// the last page and an empty `pages` are errors.
+    /// the last page, a page that cannot be read and an empty `pages` are errors.
     ///
     /// What only a removed page used stays until
     /// [`garbage_collect`](Self::garbage_collect). Bookmarks and links to a
     /// removed page stay and lead nowhere. Form field values and the like stay
     /// too, so this is no means of hiding content.
     pub fn select_pages(&mut self, pages: &[usize]) -> Result<()> {
-        self.modifier.select_pages(pages)?;
-        Ok(())
+        page_edit(self.modifier.select_pages(pages))
     }
 
     /// Set the document title.
@@ -663,6 +662,15 @@ impl Modifier {
     pub fn inner_mut(&mut self) -> &mut DocumentModifier {
         &mut self.modifier
     }
+}
+
+fn page_edit(result: justpdf_core::Result<()>) -> Result<()> {
+    result.map_err(|error| match error {
+        justpdf_core::JustPdfError::PageOutOfRange { index, count } => {
+            Error::PageOutOfRange { index, count }
+        }
+        error => error.into(),
+    })
 }
 
 /// Merge multiple PDF files into one.
@@ -1053,6 +1061,28 @@ mod tests {
         let doc = Document::from_bytes(modifier.build().unwrap()).unwrap();
         let widths: Vec<f64> = doc.pages().map(|page| page.width()).collect();
         assert_eq!(widths, [300.0, 100.0]);
+    }
+
+    #[test]
+    fn a_page_edit_past_the_last_page_is_the_error_of_page() {
+        let doc = Document::from_bytes(build_test_pdf()).unwrap();
+        assert!(matches!(
+            doc.page(5),
+            Err(Error::PageOutOfRange { index: 5, count: 1 })
+        ));
+        let mut modifier = doc.modify().unwrap();
+        for result in [
+            modifier.delete_page(5),
+            modifier.insert_page(5, PageBuilder::new(9.0, 9.0)),
+            modifier.reorder_pages(&[5]),
+            modifier.select_pages(&[5]),
+        ] {
+            assert!(matches!(
+                result,
+                Err(Error::PageOutOfRange { index: 5, count: 1 })
+            ));
+        }
+        assert!(matches!(modifier.select_pages(&[]), Err(Error::Core(_))));
     }
 
     #[test]

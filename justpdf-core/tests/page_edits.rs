@@ -3,6 +3,7 @@
 #[path = "common/pdf.rs"]
 mod numbered;
 
+use justpdf_core::annot::redact::apply_redactions;
 use justpdf_core::page::{PageInfo, collect_pages};
 use justpdf_core::writer::{DocumentModifier, PageBuilder, incremental_save};
 use justpdf_core::{IndirectRef, JustPdfError, PdfDict, PdfDocument};
@@ -177,7 +178,7 @@ fn damaged() -> PdfDocument {
         (1, CATALOG),
         (
             2,
-            "<< /Type /Pages /Kids [3 0 R 9 0 R 4 7 R 6 0 R 5 0 R] /Count 4 \
+            "<< /Type /Pages /Kids [3 0 R 9 0 R 4 7 R 6 0 R 5 0 R] /Count 5 \
              /MediaBox [0 0 9 9] /Rotate 90 >>",
         ),
         (3, "<< /Type /Page /Parent 2 0 R >>"),
@@ -476,9 +477,12 @@ fn the_root_keeps_what_a_page_that_cannot_be_read_may_inherit() {
     assert!(root.get(b"MediaBox").is_none() && root.get(b"Rotate").is_none());
     assert!(dict(&readable, 4).is_some());
 
-    let unreadable = edited(&damaged(), |m| m.select_pages(&[4, 1]).unwrap());
-    assert_eq!(shape(&unreadable), "2:2[5 9(no dict)]");
+    let unreadable = edited(&damaged(), |m| m.reorder_pages(&[4, 1, 2, 3, 0]).unwrap());
     let root = dict(&unreadable, 2).unwrap();
+    assert_eq!(root.get_i64(b"Count"), Some(5));
+    let kids = root.get_array(b"Kids").unwrap().iter();
+    let kids: Vec<u32> = kids.map(|k| k.as_reference().unwrap().obj_num).collect();
+    assert_eq!(kids, [5, 9, 4, 6, 3]);
     assert!(root.get(b"MediaBox").is_some() && root.get(b"Rotate").is_some());
 }
 
@@ -505,4 +509,192 @@ fn an_incremental_save_after_select_pages_has_the_pages_selected() {
     let doc = PdfDocument::from_bytes(saved).unwrap();
     assert_eq!(shape(&doc), "2:2[22 11]");
     assert!(dict(&doc, 12).is_none());
+}
+
+type Edit = fn(&mut DocumentModifier) -> justpdf_core::Result<()>;
+
+const EDITS: [Edit; 4] = [
+    |m| m.delete_page(0),
+    |m| m.insert_page(0, blank()),
+    |m| m.reorder_pages(&[1, 0]),
+    |m| m.select_pages(&[0]),
+];
+
+#[test]
+fn a_tree_with_an_unreadable_kid_and_another_root_count_is_refused() {
+    for (count, refused) in [
+        ("/Count 2", false),
+        ("/Count 2.0", false),
+        ("/Count 7 0 R", false),
+        ("/Count 3", true),
+        ("/Count -2", true),
+        ("/Count /Two", true),
+        ("", true),
+    ] {
+        let root = format!("<< /Type /Pages /Kids [10 0 R 3 0 R] {count} >>");
+        let doc = open(&[
+            (1, CATALOG),
+            (2, &root),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+            (7, "2"),
+        ]);
+        for (number, edit) in EDITS.into_iter().enumerate() {
+            if refused {
+                assert_invalid(assert_refused(&doc, edit), "10 0 R cannot be read");
+            } else if number != 3 {
+                edited(&doc, |m| edit(m).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wrong_root_count_over_readable_kids_is_no_reason_to_refuse() {
+    for count in ["/Count 3", ""] {
+        let root = format!("<< /Type /Pages /Kids [3 0 R 4 0 R] /MediaBox [0 0 9 9] {count} >>");
+        let doc = open(&[
+            (1, CATALOG),
+            (2, &root),
+            (3, "<< /Type /Page /Parent 2 0 R >>"),
+            (4, "<< /Type /Page /Parent 2 0 R >>"),
+        ]);
+        for edit in EDITS {
+            edited(&doc, |m| edit(m).unwrap());
+        }
+    }
+}
+
+#[test]
+fn select_pages_refuses_a_page_that_cannot_be_read() {
+    for index in [1, 2, 3] {
+        let error = assert_refused(&damaged(), |m| m.select_pages(&[0, index]));
+        assert_invalid(error, &format!("page index {index} "));
+    }
+}
+
+#[test]
+fn a_dictionary_written_directly_in_kids_is_refused_where_the_tree_is_rebuilt() {
+    let doc = open(&[
+        (1, CATALOG),
+        (2, "<< /Type /Pages /Kids [10 0 R 5 0 R] /Count 3 >>"),
+        (3, "<< /Type /Page /Parent 10 0 R /MediaBox [0 0 9 9] >>"),
+        (5, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+        (
+            10,
+            "<< /Type /Pages /Parent 2 0 R /Count 2 \
+             /Kids [3 0 R null << /Type /Page /MediaBox [0 0 8 8] >>] >>",
+        ),
+    ]);
+    for edit in [EDITS[2], EDITS[3]] {
+        assert_invalid(assert_refused(&doc, edit), "/Kids of 10 0 R");
+    }
+    let deleted = edited(&doc, |m| m.delete_page(0).unwrap());
+    let kids = dict(&deleted, 10).unwrap();
+    assert_eq!(kids.get_array(b"Kids").unwrap().len(), 2);
+
+    let with_null = open(&[
+        (1, CATALOG),
+        (2, "<< /Type /Pages /Kids [null 3 0 R 5 0 R] /Count 2 >>"),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+        (5, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+    ]);
+    let doc = edited(&with_null, |m| m.reorder_pages(&[1, 0]).unwrap());
+    assert_eq!(shape(&doc), "2:2[5 3]");
+}
+
+#[test]
+fn page_edits_after_packing_are_refused() {
+    for edit in EDITS {
+        let mut modifier = DocumentModifier::from_document(&nested()).unwrap();
+        modifier.pack_object_streams(100).unwrap();
+        let before = modifier.writer().objects.clone();
+        assert_invalid(edit(&mut modifier).unwrap_err(), "pack_object_streams");
+        assert_eq!(modifier.writer().objects, before);
+    }
+}
+
+fn with_secret(root: &str) -> PdfDocument {
+    open(&[
+        (1, CATALOG),
+        (2, root),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R] >>",
+        ),
+        (4, "<< /Type /Page /Parent 2 0 R >>"),
+        (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        (
+            6,
+            "<< /Length 40 >>\nstream\nBT /F1 12 Tf 20 50 Td (Secret) Tj ET     \nendstream",
+        ),
+        (7, "<< /Type /Annot /Subtype /Redact /Rect [0 0 300 300] >>"),
+    ])
+}
+
+fn two_pages_with_secret() -> PdfDocument {
+    with_secret(
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] \
+         /Rotate 90 /Resources << /Font << /F1 5 0 R >> >> >>",
+    )
+}
+
+fn holds_secret(modifier: DocumentModifier) -> bool {
+    let bytes = modifier.build().unwrap();
+    bytes.windows(6).any(|window| window == b"Secret")
+}
+
+#[test]
+fn redaction_after_a_page_edit_keeps_what_the_page_inherited() {
+    let source = two_pages_with_secret();
+    let look = looks(&source)[0].clone();
+    for (edit, at) in [(EDITS[2], 1), (EDITS[3], 0)] {
+        let doc = edited(&source, |m| {
+            edit(m).unwrap();
+            apply_redactions(m, &source, 0).unwrap();
+        });
+        assert_eq!(looks(&doc)[at], look);
+        assert!(dict(&doc, 3).unwrap().get(b"Annots").is_none());
+        let mut modifier = DocumentModifier::from_document(&source).unwrap();
+        edit(&mut modifier).unwrap();
+        apply_redactions(&mut modifier, &source, 0).unwrap();
+        assert!(!holds_secret(modifier));
+    }
+}
+
+#[test]
+fn redaction_of_a_page_that_was_left_out_removes_its_content_and_does_not_restore_it() {
+    let source = two_pages_with_secret();
+    let mut modifier = DocumentModifier::from_document(&source).unwrap();
+    modifier.select_pages(&[1]).unwrap();
+    apply_redactions(&mut modifier, &source, 0).unwrap();
+    assert!(modifier.find_object_pub(3).is_none());
+    assert!(!holds_secret(modifier));
+}
+
+#[test]
+fn redaction_is_refused_after_an_edit_that_gave_a_page_a_second_object() {
+    let twice = with_secret("<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 /MediaBox [0 0 9 9] >>");
+    let select: Edit = |m| m.select_pages(&[0, 0]);
+    for (source, edit) in [
+        (&twice, EDITS[2]),
+        (&twice, select),
+        (&two_pages_with_secret(), select),
+    ] {
+        let mut modifier = DocumentModifier::from_document(source).unwrap();
+        edit(&mut modifier).unwrap();
+        modifier.select_pages(&[1]).unwrap();
+        let before = modifier.writer().objects.clone();
+        match apply_redactions(&mut modifier, source, 0) {
+            Err(JustPdfError::AnnotationError { detail }) => {
+                assert!(detail.contains("before"), "{detail}")
+            }
+            other => panic!("expected AnnotationError, got {other:?}"),
+        }
+        assert_eq!(modifier.writer().objects, before);
+
+        let mut modifier = DocumentModifier::from_document(source).unwrap();
+        apply_redactions(&mut modifier, source, 0).unwrap();
+        edit(&mut modifier).unwrap();
+        assert!(!holds_secret(modifier));
+    }
 }

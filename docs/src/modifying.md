@@ -17,11 +17,13 @@ m.save("output.pdf")?;
 
 Other operations: `insert_page`, `reorder_pages`, `select_pages`, `set_author`, `set_subject`, `set_keywords`, and `build()` to get the bytes instead of saving.
 
-Page indices are 0-based and count the pages in document order. An index that names no page is an error (`JustPdfError::PageOutOfRange`), and the document stays as it was. `insert_page` takes the number of pages as an index too, to add a page at the end.
+Page indices are 0-based and count the pages in document order. An index that names no page is an error (`Error::PageOutOfRange`), and the document stays as it was. So is an edit of a damaged file whose pages cannot be counted for certain: part of its page tree cannot be read, and the number of pages found is not the one the file gives. `insert_page` takes the number of pages as an index too, to add a page at the end.
 
 `reorder_pages` names every page once: `m.reorder_pages(&[2, 0, 1])` puts the third page first. To keep only some of the pages, use `select_pages` ([Splitting](#splitting)).
 
 Bookmarks, page labels and form fields are not adjusted when pages are added, moved or removed.
+
+With the core functions `apply_redactions` and `pack_object_streams`, keep this order: apply redactions, edit pages, pack. A page edit after packing is an error, and so is a redaction after an edit that made two pages of one.
 
 ## Unreadable Objects
 

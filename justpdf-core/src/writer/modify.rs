@@ -34,6 +34,7 @@ pub struct DocumentModifier {
     fonts: FontRegistry,
     signed_rewrite: SignedRewrite,
     redactions_applied: bool,
+    page_was_copied: bool,
     replaced_content: HashSet<u32>,
     source_object_streams: HashSet<u32>,
     unreadable_objects: Vec<UnreadableObject>,
@@ -136,6 +137,7 @@ impl DocumentModifier {
             fonts: FontRegistry::new(),
             signed_rewrite: SignedRewrite::of(doc, false),
             redactions_applied: false,
+            page_was_copied: false,
             replaced_content: HashSet::new(),
             source_object_streams,
             unreadable_objects,
@@ -216,6 +218,12 @@ impl DocumentModifier {
     /// `PageOutOfRange` past the last page; an error leaves the document
     /// unchanged. The page object stays until `garbage_collect`, and while a
     /// bookmark or a link refers to it.
+    ///
+    /// Like the other page edits, this returns `InvalidObject` after
+    /// [`pack_object_streams`](Self::pack_object_streams), and for a page tree
+    /// whose pages cannot be counted for certain: a node or page of it cannot be
+    /// read, and the `/Count` of its root is missing or is not the number of
+    /// pages found, the unreadable one counted as one page.
     pub fn delete_page(&mut self, page_index: usize) -> Result<()> {
         let tree = self.page_tree()?;
         tree.delete(&mut self.writer, page_index)
@@ -226,8 +234,9 @@ impl DocumentModifier {
     /// of pages. The page is shown as it was built, whatever `/Rotate` or
     /// `/CropBox` that node has.
     ///
-    /// `PageOutOfRange` past that, and `FontError` when the page draws with a
-    /// `Font` registered on a different document; an error leaves the document
+    /// `PageOutOfRange` past that, `FontError` when the page draws with a
+    /// `Font` registered on a different document, and `InvalidObject` as for
+    /// [`delete_page`](Self::delete_page); an error leaves the document
     /// unchanged.
     pub fn insert_page(&mut self, page_index: usize, page: PageBuilder) -> Result<()> {
         if !page
@@ -251,11 +260,14 @@ impl DocumentModifier {
     /// the `/Resources`, `/MediaBox`, `/CropBox` and `/Rotate` it inherited.
     ///
     /// `PageOutOfRange` for an index past the last page and `InvalidObject`
-    /// for one that is missing or there twice; an error leaves the document
-    /// unchanged.
+    /// for one that is missing or there twice, for a page dictionary written
+    /// directly in a `/Kids`, and as for [`delete_page`](Self::delete_page); an
+    /// error leaves the document unchanged.
     pub fn reorder_pages(&mut self, order: &[usize]) -> Result<()> {
         let tree = self.page_tree()?;
-        tree.reorder(&mut self.writer, order)
+        let rebuilt = tree.reorder(&mut self.writer, order)?;
+        self.page_was_copied |= rebuilt.copied_a_page;
+        Ok(())
     }
 
     /// Keep the pages at the 0-based indices `pages`, in the order given, and
@@ -270,10 +282,14 @@ impl DocumentModifier {
     /// stay in the document.
     ///
     /// `PageOutOfRange` for an index past the last page and `InvalidObject`
-    /// where `pages` is empty; an error leaves the document unchanged.
+    /// where `pages` is empty or names a page that cannot be read, for a page
+    /// dictionary written directly in a `/Kids`, and as for
+    /// [`delete_page`](Self::delete_page); an error leaves the document unchanged.
     pub fn select_pages(&mut self, pages: &[usize]) -> Result<()> {
         let tree = self.page_tree()?;
-        let left_out = tree.select(&mut self.writer, pages)?;
+        let rebuilt = tree.select(&mut self.writer, pages)?;
+        self.page_was_copied |= rebuilt.copied_a_page;
+        let left_out = rebuilt.left_out;
         let catalog_num = self.catalog_num;
         self.writer
             .objects
@@ -394,6 +410,10 @@ impl DocumentModifier {
             .any(|num| !self.source_object_streams.contains(&num))
     }
 
+    pub(crate) fn page_was_copied(&self) -> bool {
+        self.page_was_copied
+    }
+
     pub(crate) fn mark_redactions_applied(&mut self) {
         self.redactions_applied = true;
     }
@@ -472,9 +492,11 @@ impl DocumentModifier {
     /// at most `max_objects_per_stream` per stream, each container at a newly
     /// allocated object number. Returns the compressed-object entries for
     /// [`Self::build_with_xref_stream`], or an error, with the writer
-    /// unchanged, when `max_objects_per_stream` is 0. Apply redactions before
-    /// packing: [`apply_redactions`](crate::annot::redact::apply_redactions)
-    /// refuses a packed modifier.
+    /// unchanged, when `max_objects_per_stream` is 0. Apply redactions and edit
+    /// pages before packing:
+    /// [`apply_redactions`](crate::annot::redact::apply_redactions) and the page
+    /// edits, such as [`delete_page`](Self::delete_page), refuse a packed
+    /// modifier.
     pub fn pack_object_streams(
         &mut self,
         max_objects_per_stream: usize,
@@ -549,6 +571,12 @@ impl DocumentModifier {
     // --- helpers ---
 
     fn page_tree(&self) -> Result<PageTree> {
+        if self.has_packed_objects() {
+            return Err(crate::error::JustPdfError::InvalidObject {
+                offset: 0,
+                detail: "pages must be edited before pack_object_streams".into(),
+            });
+        }
         PageTree::read(&self.writer, &self.find_pages_ref()?)
     }
 

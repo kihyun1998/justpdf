@@ -9,6 +9,12 @@ pub(crate) struct PageTree {
     nodes: Vec<Node>,
     pages: Vec<Page>,
     positions: HashMap<u32, usize>,
+    direct_kid: Option<IndirectRef>,
+}
+
+pub(crate) struct Rebuilt {
+    pub(crate) left_out: HashSet<u32>,
+    pub(crate) copied_a_page: bool,
 }
 
 struct Node {
@@ -97,11 +103,11 @@ impl PageTree {
             writer,
             positions: &positions,
         };
-        let mut tree = Self {
-            nodes: Vec::new(),
-            pages: Vec::new(),
-            positions: HashMap::new(),
-        };
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut pages = Vec::new();
+        let mut unreadable = None;
+        let mut direct_kid = None;
+        let mut root_count = None;
         let mut open: Vec<usize> = Vec::new();
         walk_page_tree(
             root,
@@ -115,11 +121,24 @@ impl PageTree {
                                 "the /Kids of {node_ref} is a reference, which page edits do not follow"
                             )));
                         }
-                        let above = open.last().map(|&node| &tree.nodes[node].inherited);
-                        let above = above.cloned().unwrap_or_default();
-                        let inherited = above.with(node_ref.obj_num, dict, objects);
-                        open.push(tree.nodes.len());
-                        tree.nodes.push(Node {
+                        let kids = dict.get_array(b"Kids").unwrap_or_default();
+                        if kids.iter().any(|kid| kid.as_dict().is_some()) {
+                            direct_kid.get_or_insert_with(|| node_ref.clone());
+                        }
+                        let inherited = match open.last() {
+                            Some(&above) => {
+                                let above: &Node = &nodes[above];
+                                above.inherited.with(node_ref.obj_num, dict, objects)
+                            }
+                            None => {
+                                let count = dict.get(b"Count");
+                                let count = count.and_then(|value| objects.resolved(value));
+                                root_count = count.and_then(PdfObject::as_i64);
+                                Inherited::default().with(node_ref.obj_num, dict, objects)
+                            }
+                        };
+                        open.push(nodes.len());
+                        nodes.push(Node {
                             node_ref: node_ref.clone(),
                             listed,
                             page_count: 0,
@@ -129,10 +148,13 @@ impl PageTree {
                     TreeStep::Leave => drop(open.pop()),
                     TreeStep::Page(_) | TreeStep::NotADict => {
                         let Some(listed) = listed else { return Ok(()) };
-                        for &node in &open {
-                            tree.nodes[node].page_count += 1;
+                        if matches!(step, TreeStep::NotADict) {
+                            unreadable.get_or_insert_with(|| node_ref.clone());
                         }
-                        tree.pages.push(Page {
+                        for &node in &open {
+                            nodes[node].page_count += 1;
+                        }
+                        pages.push(Page {
                             page_ref: node_ref.clone(),
                             listed,
                         });
@@ -141,11 +163,32 @@ impl PageTree {
                 Ok(())
             },
         )?;
-        if tree.nodes.is_empty() {
+        if nodes.is_empty() {
             return Err(invalid("the root of the page tree is not a /Pages node"));
         }
-        tree.positions = positions;
-        Ok(tree)
+        if let Some(kid) = unreadable
+            && root_count != Some(pages.len() as i64)
+        {
+            return Err(invalid(format!(
+                "the pages cannot be counted: {kid} cannot be read, and the /Count of the root does not agree with the {} pages found",
+                pages.len()
+            )));
+        }
+        Ok(Self {
+            nodes,
+            pages,
+            positions,
+            direct_kid,
+        })
+    }
+
+    fn check_rebuildable(&self) -> Result<()> {
+        match &self.direct_kid {
+            Some(node) => Err(invalid(format!(
+                "the /Kids of {node} holds a dictionary instead of a reference to one"
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn page(&self, index: usize) -> Result<&Page> {
@@ -185,22 +228,25 @@ impl PageTree {
         let page_ref = page.build(writer, node_ref);
         let turned = inherited.values.contains_key(&b"Rotate"[..]);
         let cropped = inherited.values.contains_key(&b"CropBox"[..]);
-        self.track_last(writer);
-        let mut dict = self.dict(writer, &page_ref);
-        if turned {
-            dict.insert(b"Rotate".to_vec(), PdfObject::Integer(0));
+        self.track(writer, &page_ref);
+        if turned || cropped {
+            self.change_dict(writer, &page_ref, |dict| {
+                if turned {
+                    dict.insert(b"Rotate".to_vec(), PdfObject::Integer(0));
+                }
+                if cropped && let Some(media_box) = dict.get(b"MediaBox").cloned() {
+                    dict.insert(b"CropBox".to_vec(), media_box);
+                }
+            });
         }
-        if cropped && let Some(media_box) = dict.get(b"MediaBox").cloned() {
-            dict.insert(b"CropBox".to_vec(), media_box);
-        }
-        self.replace(writer, &page_ref, dict);
         self.edit_kids(writer, node, 1, |kids| {
             kids.insert(slot, PdfObject::Reference(page_ref));
         });
         Ok(())
     }
 
-    pub(crate) fn reorder(self, writer: &mut PdfWriter, order: &[usize]) -> Result<()> {
+    pub(crate) fn reorder(self, writer: &mut PdfWriter, order: &[usize]) -> Result<Rebuilt> {
+        self.check_rebuildable()?;
         let mut named = vec![false; self.pages.len()];
         for &index in order {
             self.page(index)?;
@@ -213,17 +259,26 @@ impl PageTree {
             let detail = format!("the page order does not have page index {index}");
             return Err(invalid(detail));
         }
-        self.flatten(writer, order);
-        Ok(())
+        Ok(Rebuilt {
+            left_out: HashSet::new(),
+            copied_a_page: self.flatten(writer, order),
+        })
     }
 
-    pub(crate) fn select(self, writer: &mut PdfWriter, indices: &[usize]) -> Result<HashSet<u32>> {
+    pub(crate) fn select(self, writer: &mut PdfWriter, indices: &[usize]) -> Result<Rebuilt> {
+        self.check_rebuildable()?;
         if indices.is_empty() {
             return Err(invalid("no page is selected"));
         }
         let mut kept = HashSet::new();
         for &index in indices {
-            kept.insert(self.page(index)?.page_ref.obj_num);
+            let page = self.page(index)?;
+            if self.page_dict(writer, page).is_none() {
+                return Err(invalid(format!(
+                    "the page at page index {index} cannot be read"
+                )));
+            }
+            kept.insert(page.page_ref.obj_num);
         }
         let left_out = self
             .pages
@@ -232,21 +287,24 @@ impl PageTree {
             .map(|page| page.page_ref.obj_num)
             .filter(|num| !kept.contains(num))
             .collect();
-        self.flatten(writer, indices);
-        Ok(left_out)
+        Ok(Rebuilt {
+            left_out,
+            copied_a_page: self.flatten(writer, indices),
+        })
     }
 
     fn page_dict<'w>(&'w self, writer: &'w PdfWriter, page: &Page) -> Option<&'w PdfDict> {
         self.objects(writer).named(&page.page_ref)?.as_dict()
     }
 
-    fn flatten(&self, writer: &mut PdfWriter, indices: &[usize]) {
+    fn flatten(&self, writer: &mut PdfWriter, indices: &[usize]) -> bool {
         let root_ref = &self.nodes[0].node_ref;
         let mut shared_resources: HashMap<u32, PdfObject> = HashMap::new();
         let mut listed = HashSet::new();
         let mut rewritten = Vec::new();
         let mut kids = Vec::with_capacity(indices.len());
         let mut all_read = true;
+        let mut copied_a_page = false;
         for &index in indices {
             let page = &self.pages[index];
             let Some(dict) = self.page_dict(writer, page) else {
@@ -274,36 +332,40 @@ impl PageTree {
                 rewritten.push((page.page_ref.clone(), dict));
                 page.page_ref.clone()
             } else {
+                copied_a_page = true;
                 writer.add_object(PdfObject::Dict(dict))
             };
             kids.push(PdfObject::Reference(page_ref));
         }
         for (page_ref, dict) in rewritten {
-            self.replace(writer, &page_ref, dict);
+            self.change_dict(writer, &page_ref, |page| *page = dict);
         }
 
-        let mut root = self.dict(writer, root_ref);
-        root.insert(b"Count".to_vec(), PdfObject::Integer(kids.len() as i64));
-        root.insert(b"Kids".to_vec(), PdfObject::Array(kids));
-        if all_read {
-            for key in [&b"MediaBox"[..], b"CropBox", b"Rotate", b"Resources"] {
-                root.remove(key);
+        self.change_dict(writer, root_ref, |root| {
+            root.insert(b"Count".to_vec(), PdfObject::Integer(kids.len() as i64));
+            root.insert(b"Kids".to_vec(), PdfObject::Array(kids));
+            if all_read {
+                for key in [&b"MediaBox"[..], b"CropBox", b"Rotate", b"Resources"] {
+                    root.remove(key);
+                }
             }
-        }
-        self.replace(writer, root_ref, root);
+        });
+        copied_a_page
     }
 
     fn share_resources(&self, writer: &mut PdfWriter, num: u32) -> PdfObject {
-        let node_ref = writer.reference_to(num);
-        match self.dict(writer, &node_ref).remove(b"Resources") {
-            Some(PdfObject::Reference(r)) => PdfObject::Reference(r),
-            direct => PdfObject::Reference(writer.add_object(direct.unwrap_or(PdfObject::Null))),
+        let node = self.objects(writer).named(&writer.reference_to(num));
+        let resources = node.and_then(|node| node.as_dict()?.get(b"Resources"));
+        match resources.cloned().unwrap_or(PdfObject::Null) {
+            PdfObject::Reference(r) => PdfObject::Reference(r),
+            direct => PdfObject::Reference(writer.add_object(direct)),
         }
     }
 
-    fn track_last(&mut self, writer: &PdfWriter) {
-        if let Some((num, _)) = writer.objects.last() {
-            self.positions.insert(*num, writer.objects.len() - 1);
+    fn track(&mut self, writer: &PdfWriter, added: &IndirectRef) {
+        let mut newest_first = writer.objects.iter().enumerate().rev();
+        if let Some((at, _)) = newest_first.find(|(_, (num, _))| *num == added.obj_num) {
+            self.positions.insert(added.obj_num, at);
         }
     }
 
@@ -318,13 +380,10 @@ impl PageTree {
             let mut copy = self.dict(writer, &shared);
             copy.insert(b"Parent".to_vec(), PdfObject::Reference(parent_ref.clone()));
             let copy_ref = writer.add_object(PdfObject::Dict(copy));
-            self.track_last(writer);
-
-            let mut dict = self.dict(writer, &parent_ref);
-            let mut kids = kids_of(&mut dict);
-            kids[slot] = PdfObject::Reference(copy_ref.clone());
-            dict.insert(b"Kids".to_vec(), PdfObject::Array(kids));
-            self.replace(writer, &parent_ref, dict);
+            self.track(writer, &copy_ref);
+            self.change_kids(writer, &parent_ref, |kids| {
+                kids[slot] = PdfObject::Reference(copy_ref.clone());
+            });
             self.nodes[node].node_ref = copy_ref;
         }
     }
@@ -336,11 +395,7 @@ impl PageTree {
         added: i64,
         change: impl FnOnce(&mut Vec<PdfObject>),
     ) {
-        let mut dict = self.dict(writer, &self.nodes[node].node_ref);
-        let mut kids = kids_of(&mut dict);
-        change(&mut kids);
-        dict.insert(b"Kids".to_vec(), PdfObject::Array(kids));
-        self.replace(writer, &self.nodes[node].node_ref, dict);
+        self.change_kids(writer, &self.nodes[node].node_ref, change);
 
         let mut above = Some(node);
         while let Some(node) = above {
@@ -350,10 +405,10 @@ impl PageTree {
                 page_count,
                 ..
             } = &self.nodes[node];
-            let mut dict = self.dict(writer, node_ref);
-            let count = *page_count as i64 + added;
-            dict.insert(b"Count".to_vec(), PdfObject::Integer(count));
-            self.replace(writer, node_ref, dict);
+            let count = PdfObject::Integer(*page_count as i64 + added);
+            self.change_dict(writer, node_ref, |dict| {
+                dict.insert(b"Count".to_vec(), count);
+            });
             above = listed.map(|(parent, _)| parent);
         }
     }
@@ -373,16 +428,32 @@ impl PageTree {
             .unwrap_or_default()
     }
 
-    fn replace(&self, writer: &mut PdfWriter, r: &IndirectRef, dict: PdfDict) {
-        if let Some(&at) = self.positions.get(&r.obj_num) {
-            writer.objects[at].1 = PdfObject::Dict(dict);
+    fn change_dict(
+        &self,
+        writer: &mut PdfWriter,
+        r: &IndirectRef,
+        change: impl FnOnce(&mut PdfDict),
+    ) {
+        if let Some(&at) = self.positions.get(&r.obj_num)
+            && let PdfObject::Dict(dict) = &mut writer.objects[at].1
+        {
+            change(dict);
         }
     }
-}
 
-fn kids_of(dict: &mut PdfDict) -> Vec<PdfObject> {
-    match dict.remove(b"Kids") {
-        Some(PdfObject::Array(kids)) => kids,
-        _ => Vec::new(),
+    fn change_kids(
+        &self,
+        writer: &mut PdfWriter,
+        node_ref: &IndirectRef,
+        change: impl FnOnce(&mut Vec<PdfObject>),
+    ) {
+        self.change_dict(writer, node_ref, |dict| {
+            let mut kids = match dict.remove(b"Kids") {
+                Some(PdfObject::Array(kids)) => kids,
+                _ => Vec::new(),
+            };
+            change(&mut kids);
+            dict.insert(b"Kids".to_vec(), PdfObject::Array(kids));
+        });
     }
 }
