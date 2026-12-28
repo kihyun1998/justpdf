@@ -205,6 +205,11 @@ impl DocumentModifier {
         self.find_object(obj_num)
     }
 
+    pub(crate) fn find_referenced(&self, r: &IndirectRef) -> Option<&PdfObject> {
+        self.find_object(r.obj_num)
+            .filter(|_| self.writer.generation(r.obj_num) == r.gen_num)
+    }
+
     /// Delete a page by index (0-based).
     /// Modifies the Pages tree to remove the page reference.
     pub fn delete_page(&mut self, page_index: usize) -> Result<()> {
@@ -2379,6 +2384,18 @@ mod tests {
         crate::writer::serialize::serialize_dict(&mut buf, &trailer).unwrap();
         write!(buf, "\nstartxref\n{xref_offset}\n%%EOF\n").unwrap();
         buf
+    }
+
+    #[test]
+    fn test_a_reference_finds_an_object_at_its_own_generation_only() {
+        let source = with_info_at_generation(create_plain_pdf(None), None, 1);
+        let doc = PdfDocument::from_bytes(source).unwrap();
+        let modifier = DocumentModifier::from_document(&doc).unwrap();
+        let obj_num = doc.trailer().get_ref(b"Info").unwrap().obj_num;
+        let found = [0, 1, 2]
+            .map(|gen_num| modifier.find_referenced(&IndirectRef { obj_num, gen_num }))
+            .map(|obj| obj.is_some());
+        assert_eq!(found, [false, true, false]);
     }
 
     /// Assert that `bytes` keep the `/Info` of `with_info_at_generation` at

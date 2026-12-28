@@ -34,4 +34,5 @@ MuPDF `pdf-write.c` — `removeduplicateobjs` compares a stream's dictionary and
 - [Compress pipeline](compress-pipeline.md) — `analyze_pdf` counts image streams, so each merged image lowers the count the web's sanity check compares.
 
 ## Known holes / open
+- **A reference with the wrong generation comes to life**: `rewrite_references` goes by number alone, so a reference `32 5 R` to a merged stream `32 0` becomes one to the kept stream. A page with `/Contents [30 0 R 32 5 R]`, where 31 and 32 are equal streams showing `Ghost`, shows nothing before `structural` and showed `Ghost` after it in 7 of 12 runs (*measured* 2026-12-28, #138); which of the two is kept varies, since `object_refs` has no fixed order (inferred). [Source generation](../invariant/source-generation.md). Not tracked by an issue.
 - Font programs embedded as separate objects with the same content are subsetted per copy before dedup runs, so the two subsets no longer merge. Tracked: #140 ([Font subsetting](font-subsetting.md)).

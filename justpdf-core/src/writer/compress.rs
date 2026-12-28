@@ -1273,6 +1273,7 @@ fn subset_embedded_fonts(modifier: &mut DocumentModifier, stats: &mut CompressSt
 
         // Replace the FontFile2 stream
         let mut new_dict = font_dict;
+        new_dict.remove(b"DecodeParms");
         new_dict.insert(
             b"Length".to_vec(),
             PdfObject::Integer(compressed.len() as i64),
@@ -1377,7 +1378,7 @@ fn simple_font_glyph_ids(
     let face = ttf_parser::Face::parse(font_program, 0).ok()?;
     let font_dict =
         crate::font::resolve_font_entries(&find_object_dict(font_obj_num, modifier)?, |r| {
-            modifier.find_object_pub(r.obj_num).cloned()
+            modifier.find_referenced(r).cloned()
         });
     let encoding = match font_dict.get(b"Encoding") {
         None => None,
@@ -1450,7 +1451,7 @@ fn cid_font_glyph_ids(
         None => Some(cids.iter().copied().collect()),
         Some(PdfObject::Name(name)) if name == b"Identity" => Some(cids.iter().copied().collect()),
         Some(PdfObject::Reference(r)) => {
-            let map = get_stream_decoded_data(r.obj_num, modifier)?;
+            let map = decoded_stream(modifier.find_referenced(r)?, modifier)?;
             Some(
                 cids.iter()
                     .map(|&cid| {
@@ -1690,7 +1691,10 @@ fn get_stream_raw_data(obj_num: u32, modifier: &DocumentModifier) -> Option<Vec<
 
 /// Get decoded stream data for an object (handles FlateDecode etc).
 fn get_stream_decoded_data(obj_num: u32, modifier: &DocumentModifier) -> Option<Vec<u8>> {
-    let obj = modifier.find_object_pub(obj_num)?;
+    decoded_stream(modifier.find_object_pub(obj_num)?, modifier)
+}
+
+fn decoded_stream(obj: &PdfObject, modifier: &DocumentModifier) -> Option<Vec<u8>> {
     match obj {
         PdfObject::Stream { dict, data } => decode_following_references(dict, data, modifier).ok(),
         _ => None,
@@ -1723,7 +1727,7 @@ fn decode_following_references(
 }
 
 fn load_object<'a>(r: &IndirectRef, modifier: &'a DocumentModifier) -> Result<Cow<'a, PdfObject>> {
-    if let Some(obj) = modifier.find_object_pub(r.obj_num) {
+    if let Some(obj) = modifier.find_referenced(r) {
         return Ok(Cow::Borrowed(obj));
     }
     let unreadable = modifier.unreadable_objects();
@@ -3011,6 +3015,42 @@ mod tests {
     }
 
     #[test]
+    fn test_subset_skips_font_whose_encoding_is_of_another_generation() {
+        let mut pdf = TrueTypePdf::new();
+        pdf.set_content(b"BT /F1 24 Tf 72 720 Td (H) Tj ET");
+        let mut encoding = pdf
+            .modifier
+            .add_object(object("<< /Type /Encoding /Differences [72 /o] >>"));
+        encoding.gen_num = 5;
+        let mut font = pdf.dict(pdf.font);
+        font.insert(b"Encoding".to_vec(), PdfObject::Reference(encoding));
+        pdf.set_dict(pdf.font, font);
+
+        let (stats, original, subset) = compress_and_fonts(&pdf.build());
+        assert_eq!(stats.fonts_subsetted, 0);
+        assert_eq!(subset, original);
+    }
+
+    #[test]
+    fn test_subset_font_program_with_a_predictor_decodes_after_subsetting() {
+        let mut pdf = TrueTypePdf::new();
+        pdf.set_content(b"BT /F1 24 Tf 72 720 Td (H) Tj ET");
+        let (program, _) = find_fontfile2(pdf.font, &pdf.modifier).unwrap();
+        pdf.modifier.set_object(
+            program,
+            encoded(
+                &format!("<< /Filter /FlateDecode /DecodeParms {PNG_ROWS} >>"),
+                encode_flate(&png_rows(NOTO_SANS_REGULAR)).unwrap(),
+            ),
+        );
+
+        let (stats, original, subset) = compress_and_fonts(&pdf.build());
+        assert_eq!(stats.fonts_subsetted, 1);
+        assert_eq!(original, NOTO_SANS_REGULAR);
+        assert_char_outline_kept(&original, &subset, 'H');
+    }
+
+    #[test]
     fn test_subset_skips_font_with_unresolvable_glyph_name() {
         let mut pdf = TrueTypePdf::new();
         let mut font = pdf.dict(pdf.font);
@@ -3639,6 +3679,24 @@ mod tests {
     }
 
     #[test]
+    fn test_subset_skips_cid_font_whose_gid_map_is_of_another_generation() {
+        let pdf = create_pdf_with_cid_font(
+            "Hello",
+            |gid| gid,
+            |cid_font, writer| {
+                let mut map = writer.add_object(encoded("<< >>", vec![0; 0x20000]));
+                map.gen_num = 5;
+                cid_font.insert(b"CIDToGIDMap".to_vec(), PdfObject::Reference(map));
+            },
+            b"Identity-H",
+        );
+
+        let (stats, original, subset) = compress_and_fonts(&pdf);
+        assert_eq!(stats.fonts_subsetted, 0);
+        assert_eq!(subset, original);
+    }
+
+    #[test]
     fn test_subset_skips_cid_font_with_non_identity_encoding() {
         let pdf = create_pdf_with_cid_font("Hello", |gid| gid, |_, _| {}, b"UniGB-UCS2-H");
 
@@ -4066,10 +4124,15 @@ mod tests {
 
     const CONTENTS: u32 = 90;
 
+    const PNG_ROWS: &str = "<< /Predictor 12 /Columns 1 >>";
+
+    fn png_rows(data: &[u8]) -> Vec<u8> {
+        data.iter().flat_map(|&b| [0, b]).collect()
+    }
+
     fn contents_read_through_references(
         content: &str,
     ) -> Vec<(&'static str, Vec<(u32, PdfObject)>)> {
-        let png_rows: Vec<u8> = content.bytes().flat_map(|b| [0, b]).collect();
         let hex_filter = (92, object("/ASCIIHexDecode"));
         vec![
             (
@@ -4100,10 +4163,23 @@ mod tests {
                         CONTENTS,
                         encoded(
                             "<< /Filter /FlateDecode /DecodeParms 93 0 R >>",
-                            encode_flate(&png_rows).unwrap(),
+                            encode_flate(&png_rows(content.as_bytes())).unwrap(),
                         ),
                     ),
-                    (93, object("<< /Predictor 12 /Columns 1 >>")),
+                    (93, object(PNG_ROWS)),
+                ],
+            ),
+            (
+                "/DecodeParms of another generation",
+                vec![
+                    (
+                        CONTENTS,
+                        encoded(
+                            "<< /Filter /FlateDecode /DecodeParms 93 5 R >>",
+                            encode_flate(content.as_bytes()).unwrap(),
+                        ),
+                    ),
+                    (93, object("<< /Predictor 2 /Columns 7 >>")),
                 ],
             ),
         ]
@@ -4132,6 +4208,8 @@ mod tests {
             encode_flate(b"").unwrap(),
         ));
         parameter.push((98, object("12")));
+        let mut other_generation = first_of_two(stream("<< >>", ""));
+        other_generation[0].1 = object("[91 0 R 94 5 R]");
         vec![
             (
                 "a stream that does not decode",
@@ -4139,6 +4217,7 @@ mod tests {
             ),
             ("an entry that is no stream", first_of_two(object("<< >>"))),
             ("an entry that is missing", no_second),
+            ("an entry of another generation", other_generation),
             ("a filter that cannot be read", unreadable_filter),
             (
                 "a filter two references away",

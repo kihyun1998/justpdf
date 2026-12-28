@@ -31,5 +31,6 @@ Two stages behind the `compress_streams` knob. `compress_raw_streams` Flate-enco
 - [Compress presets](compress-presets.md) — the `compress_streams` knob gates both stages, and every preset turns it on.
 
 ## Known holes / open
+- **A stream with `/DecodeParms` and no `/Filter` comes out broken**: `compress_raw_streams` adds `/Filter /FlateDecode` and keeps the parameters, which had no filter to apply to. With `/Predictor 12` a 520-byte stream that decoded before does not after, `unknown PNG filter type: 48` (*measured* 2026-12-28, #138). Not tracked by an issue.
 - `compress_raw_streams` reports nothing in `CompressStats`, so the surfaces cannot show how many streams it encoded (inferred).
 - A single Flate filter written as a one-element array is not recompressed (inferred, `is_single_flate`).

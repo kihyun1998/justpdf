@@ -87,7 +87,7 @@ pub fn flatten_form(modifier: &mut DocumentModifier, doc: &PdfDocument) -> Resul
             page_dict.insert(b"Annots".to_vec(), PdfObject::Array(remaining));
         }
         if !drawn.is_empty() {
-            add_drawn_content(modifier, &mut page_dict, &drawn);
+            add_drawn_content(modifier, doc, &mut page_dict, &drawn);
             page_dict.insert(
                 b"Resources".to_vec(),
                 PdfObject::Dict(with_xobjects(modifier, doc, resources, xobjects)),
@@ -109,7 +109,7 @@ pub fn flatten_form(modifier: &mut DocumentModifier, doc: &PdfDocument) -> Resul
 /// The object `r` names: `modifier`'s, else `doc`'s.
 fn object_at(modifier: &DocumentModifier, doc: &PdfDocument, r: &IndirectRef) -> Option<PdfObject> {
     modifier
-        .find_object_pub(r.obj_num)
+        .find_referenced(r)
         .cloned()
         .or_else(|| doc.resolve(r).ok())
 }
@@ -185,15 +185,22 @@ fn with_xobjects(
 }
 
 /// Wrap `page`'s existing content in `q … Q` and append `drawn` after it.
-fn add_drawn_content(modifier: &mut DocumentModifier, page: &mut PdfDict, drawn: &str) {
+fn add_drawn_content(
+    modifier: &mut DocumentModifier,
+    doc: &PdfDocument,
+    page: &mut PdfDict,
+    drawn: &str,
+) {
+    let existing = match page.remove(b"Contents") {
+        Some(contents) => match direct(modifier, doc, &contents) {
+            Some(PdfObject::Array(entries)) => entries,
+            _ => vec![contents],
+        },
+        None => Vec::new(),
+    };
     let mut stream = |data: &[u8]| {
         let (dict, data) = make_stream(data, true);
         PdfObject::Reference(modifier.add_object(PdfObject::Stream { dict, data }))
-    };
-    let existing = match page.remove(b"Contents") {
-        Some(PdfObject::Array(arr)) => arr,
-        Some(other) => vec![other],
-        None => Vec::new(),
     };
     let mut contents = vec![stream(b"q\n")];
     contents.extend(existing);
