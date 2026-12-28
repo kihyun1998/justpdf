@@ -135,9 +135,10 @@ impl Matrix {
         )
     }
 
-    /// Effective y-scale (for font size).
+    /// The length a unit along y becomes: the font size, for a matrix from a
+    /// 1 em glyph space.
     pub fn font_size_scale(&self) -> f64 {
-        (self.b * self.b + self.d * self.d).sqrt()
+        self.c.hypot(self.d)
     }
 }
 
@@ -353,6 +354,17 @@ impl Default for GraphicsState {
 }
 
 impl TextState {
+    pub(crate) fn to_text_space(&self) -> Matrix {
+        Matrix {
+            a: self.font_size * self.horiz_scaling,
+            b: 0.0,
+            c: 0.0,
+            d: self.font_size,
+            e: 0.0,
+            f: self.text_rise,
+        }
+    }
+
     /// Whether the text render mode paints nothing: mode 3, and mode 7 for a
     /// Type3 font, whose glyphs cannot add to the clip.
     pub(crate) fn is_invisible(&self, type3: bool) -> bool {

@@ -1142,7 +1142,7 @@ impl<'a> RenderInterpreter<'a> {
                 match &type3 {
                     Some(type3) => self.render_type3_glyph(type3, *code as u8),
                     None => self.render_glyph(
-                        w0 * font_size,
+                        w0 * font_size * horiz_scaling,
                         font_size,
                         text_rise,
                         source.as_ref().zip(font_program.as_ref().map(|p| p.hash)),
@@ -1212,18 +1212,8 @@ impl<'a> RenderInterpreter<'a> {
 
             if let Some(path) = cached_path {
                 {
-                    // Glyph space (y up, like PDF text space) to text space at this size.
-                    let [a, b, c, d, e, f] = source.font_matrix();
-                    let glyph_matrix = Matrix {
-                        a: a * font_size,
-                        b: b * font_size,
-                        c: c * font_size,
-                        d: d * font_size,
-                        e: e * font_size,
-                        f: f * font_size + text_rise,
-                    };
-
-                    let text_rendering_matrix = glyph_matrix
+                    let text_rendering_matrix = matrix_of(source.font_matrix())
+                        .concat(&self.state.text.to_text_space())
                         .concat(&self.state.text_matrix)
                         .concat(&self.state.ctm)
                         .concat(&self.page_transform);

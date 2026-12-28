@@ -66,18 +66,9 @@ impl Type3Glyphs {
     /// Turns `state`, the text's, into the one `glyph` starts in at the
     /// current text position.
     pub fn start(&self, glyph: &CharProc, state: &mut GraphicsState) {
-        let text = &state.text;
-        let to_text_space = Matrix {
-            a: text.font_size * text.horiz_scaling,
-            b: 0.0,
-            c: 0.0,
-            d: text.font_size,
-            e: 0.0,
-            f: text.text_rise,
-        };
         state.ctm = self
             .font_matrix
-            .concat(&to_text_space)
+            .concat(&state.text.to_text_space())
             .concat(&state.text_matrix)
             .concat(&state.ctm);
         if glyph.shape_only {

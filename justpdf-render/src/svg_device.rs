@@ -1019,37 +1019,26 @@ impl<'a> SvgRenderer<'a> {
                     None => None,
                 } {
                     // Emit a <text> element
-                    let trm = Matrix {
-                        a: font_size * horiz_scaling,
-                        b: 0.0,
-                        c: 0.0,
-                        d: font_size,
-                        e: 0.0,
-                        f: text_rise,
+                    let trm = self
+                        .state
+                        .text
+                        .to_text_space()
+                        .concat(&self.state.text_matrix)
+                        .concat(&self.state.ctm)
+                        .concat(&self.page_transform);
+
+                    if let Some((place, size)) = text_place(&trm) {
+                        let fill_color = self.fill_color_svg();
+                        let opacity = self.opacity_attrs(true, false);
+                        let escaped = xml_escape(&text);
+                        self.elements.push(self.clipped(format!(
+                            "<text{place} font-family=\"{}\" font-size=\"{size}\" fill=\"{}\"{}>{}</text>",
+                            xml_escape(&font_family), fill_color, opacity, escaped,
+                        )));
                     }
-                    .concat(&self.state.text_matrix)
-                    .concat(&self.state.ctm)
-                    .concat(&self.page_transform);
-
-                    let fill_color = self.fill_color_svg();
-                    let opacity = self.opacity_attrs(true, false);
-
-                    // Extract effective font size from the matrix
-                    let effective_size = trm.font_size_scale();
-
-                    // Position: the text matrix gives us x, y in SVG space
-                    let x = trm.e;
-                    let y = trm.f;
-
-                    let escaped = xml_escape(&text);
-                    self.elements.push(self.clipped(format!(
-                        "<text x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{}\" fill=\"{}\"{}>{}</text>",
-                        fmt_f(x), fmt_f(y), xml_escape(&font_family), fmt_f(effective_size),
-                        fill_color, opacity, escaped,
-                    )));
                 } else {
                     // Fallback: draw a rectangle placeholder
-                    let glyph_width = w0 * font_size;
+                    let glyph_width = w0 * font_size * horiz_scaling;
                     if glyph_width.abs() > 0.001 {
                         let trm = self
                             .state
@@ -1421,6 +1410,33 @@ fn transform_attr(m: &Matrix) -> String {
     let [c, d] = fmt_unit_vector([m.c, m.d]);
     let [e, f] = [m.e, m.f].map(fmt_f);
     format!(" transform=\"matrix({a},{b},{c},{d},{e},{f})\"")
+}
+
+fn text_place(trm: &Matrix) -> Option<(String, String)> {
+    let size = trm.font_size_scale();
+    let written_size = (size * 1e4).round() / 1e4;
+    if ![trm.e, trm.f, written_size].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let is_upright = [trm.a - size, trm.b, trm.d + size]
+        .iter()
+        .all(|v| v.abs() <= size * 1e-9);
+    if is_upright {
+        let place = format!(" x=\"{}\" y=\"{}\"", fmt_f(trm.e), fmt_f(trm.f));
+        return Some((place, fmt_f(size)));
+    }
+    let to_page = Matrix {
+        a: trm.a / written_size,
+        b: trm.b / written_size,
+        c: -trm.c / written_size,
+        d: -trm.d / written_size,
+        e: trm.e,
+        f: trm.f,
+    };
+    [to_page.a, to_page.b, to_page.c, to_page.d]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| (transform_attr(&to_page), fmt_f(written_size)))
 }
 
 fn fmt_unit_vector([x, y]: [f64; 2]) -> [String; 2] {
