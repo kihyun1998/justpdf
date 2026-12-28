@@ -123,10 +123,10 @@ fn find_duplicates(
 }
 
 /// Merge duplicates ([`find_duplicates`]) among the objects `select` accepts:
-/// remove each duplicate and point the references at its generation at the
-/// object it duplicates ([`rewrite_references`]), repeating until none remain, since a
-/// merge can make objects that referenced the merged ones equal. Returns the
-/// number removed.
+/// remove each duplicate and point its references at the object it
+/// duplicates, at that object's generation in `generations` (0 when absent),
+/// repeating until none remain, since a merge can make objects that
+/// referenced the merged ones equal. Returns the number removed.
 pub(crate) fn merge_duplicates(
     objects: &mut Vec<(u32, PdfObject)>,
     generations: &HashMap<u32, u16>,
@@ -160,8 +160,7 @@ fn dedup_objects(objects: &mut Vec<(u32, PdfObject)>, generations: &HashMap<u32,
     merge_duplicates(objects, generations, |_| true)
 }
 
-/// Replace each reference in `obj` with what `replacement` gives for it,
-/// leaving it as it is on `None`.
+/// Recursively rewrite indirect references according to `replacement`.
 fn rewrite_references(
     obj: &mut PdfObject,
     replacement: &impl Fn(&IndirectRef) -> Option<PdfObject>,

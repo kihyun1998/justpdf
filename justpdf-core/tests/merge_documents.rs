@@ -430,3 +430,82 @@ fn a_page_listed_twice_is_two_pages() {
     let annot = dict_at(&merged, &first.get_array(b"Annots").unwrap()[0]);
     assert_eq!(annot.get_ref(b"P"), Some(&refs[0]));
 }
+
+fn certified(catalog_type: &str, name: &str) -> PdfDocument {
+    open(&[
+        (
+            1,
+            format!(
+                "<< {catalog_type} /Pages 2 0 R /AcroForm 6 0 R /Outlines 7 0 R /PageLabels 8 0 R >>"
+            ),
+        ),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90] >>".to_string(),
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_string(),
+        ),
+        (
+            4,
+            format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({name}) /P 3 0 R /V 5 0 R >>"),
+        ),
+        (
+            5,
+            "<< /Type /Sig /Reference [<< /TransformMethod /DocMDP /Data 1 0 R >>] >>".to_string(),
+        ),
+        (6, "<< /Fields [4 0 R] /DA (CatalogOnly) >>".to_string()),
+        (7, "<< /Type /Outlines /Title (CatalogOnly) >>".to_string()),
+        (8, "<< /Nums [0 << /P (CatalogOnly) >>] >>".to_string()),
+    ])
+}
+
+fn assert_signed_pages_without_source_catalogs(docs: &[&PdfDocument], names: &[&str]) {
+    let bytes = merge_documents(docs).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"CatalogOnly"));
+
+    let merged = PdfDocument::from_bytes(bytes).unwrap();
+    assert_eq!(count_of(&merged, "Type", "Catalog"), 1);
+    let refs = page_refs(&merged);
+    assert_eq!(refs.len(), names.len());
+    for (index, name) in names.iter().enumerate() {
+        let page = page_dict(&merged, index);
+        let widget = dict_at(&merged, &page.get_array(b"Annots").unwrap()[0]);
+        assert_eq!(widget.get_string(b"T"), Some(name.as_bytes()));
+        assert_eq!(widget.get_ref(b"P"), Some(&refs[index]));
+        let signature = follow(&merged, &widget, &["V"]);
+        let reference = dict_at(&merged, &signature.get_array(b"Reference").unwrap()[0]);
+        assert_eq!(reference.get_name(b"TransformMethod"), Some(&b"DocMDP"[..]));
+        let data = reference.get(b"Data").unwrap();
+        assert_eq!(read(&merged, data), PdfObject::Null);
+    }
+}
+
+#[test]
+fn a_certification_signature_is_merged_without_the_source_catalog() {
+    let docs = ["first", "second"].map(|name| certified("/Type /Catalog", name));
+    assert_signed_pages_without_source_catalogs(&[&docs[0], &docs[1]], &["first", "second"]);
+}
+
+#[test]
+fn a_source_catalog_without_a_type_is_not_merged() {
+    assert_signed_pages_without_source_catalogs(&[&certified("", "untyped")], &["untyped"]);
+}
+
+#[test]
+fn a_catalog_that_is_not_the_root_is_not_merged() {
+    let doc = with_root(
+        "/Kids [3 0 R] /Count 1",
+        &[
+            (3, "<< /Type /Page /Annots [<< /Data 4 0 R >>] >>"),
+            (4, "<< /Type /Catalog /Outlines 5 0 R >>"),
+            (5, "<< /Title (Old) >>"),
+        ],
+    );
+    let merged = merged(&[&doc]);
+    assert_eq!(count_of(&merged, "Type", "Catalog"), 1);
+    let page = page_dict(&merged, 0);
+    let annot = dict_at(&merged, &page.get_array(b"Annots").unwrap()[0]);
+    assert_eq!(read(&merged, annot.get(b"Data").unwrap()), PdfObject::Null);
+}

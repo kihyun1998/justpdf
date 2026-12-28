@@ -869,9 +869,10 @@ pub(crate) fn incremental_trailer(
 /// A merged page keeps its `/Contents`, `/Resources`, page boxes, `/Rotate`,
 /// `/UserUnit` and annotations, with the values it inherited written into it.
 /// A link that names a page of its document directly leads to the merged page;
-/// a reference to a page that is not merged becomes null. The merged catalog
-/// has no outlines, page labels, named destinations, form dictionary or
-/// structure tree, so a link to a named destination leads nowhere.
+/// a reference to a page that is not merged, or to the document's catalog,
+/// becomes null. The merged catalog has no outlines, page labels, named
+/// destinations, form dictionary or structure tree, so a link to a named
+/// destination leads nowhere.
 pub fn merge_documents(docs: &[&PdfDocument]) -> Result<Vec<u8>> {
     let mut writer = PdfWriter::new();
     let pages_obj_num = writer.alloc_object_num();
@@ -1030,7 +1031,11 @@ impl Grafted {
     fn copy_pending(&mut self, writer: &mut PdfWriter, doc: &PdfDocument) -> Result<()> {
         while let Some((source, new_num)) = self.pending.pop() {
             let object = doc.resolve_held(&source)?;
-            let copy = if object.as_dict().is_some_and(is_page_tree_node) {
+            let is_catalog = doc.catalog_ref() == Some(&source)
+                || object
+                    .as_dict()
+                    .is_some_and(|dict| dict.get_name(b"Type") == Some(b"Catalog"));
+            let copy = if is_catalog || object.as_dict().is_some_and(is_page_tree_node) {
                 PdfObject::Null
             } else {
                 self.renumbered(writer, &object)
