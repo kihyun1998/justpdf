@@ -1073,7 +1073,6 @@ impl<'a> RenderInterpreter<'a> {
         let horiz_scaling = self.state.text.horiz_scaling;
         let char_spacing = self.state.text.char_spacing;
         let word_spacing = self.state.text.word_spacing;
-        let text_rise = self.state.text.text_rise;
 
         let is_cid = font.cid_encoding.is_some();
         let type3 = font.type3.clone();
@@ -1142,9 +1141,7 @@ impl<'a> RenderInterpreter<'a> {
                 match &type3 {
                     Some(type3) => self.render_type3_glyph(type3, *code as u8),
                     None => self.render_glyph(
-                        w0 * font_size * horiz_scaling,
-                        font_size,
-                        text_rise,
+                        w0,
                         source.as_ref().zip(font_program.as_ref().map(|p| p.hash)),
                         glyphs.as_ref().map(|g| g[i].clone()),
                     )?,
@@ -1186,12 +1183,9 @@ impl<'a> RenderInterpreter<'a> {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_glyph(
         &mut self,
-        glyph_width: f64,
-        font_size: f64,
-        text_rise: f64,
+        w0: f64,
         source: Option<(&crate::glyph::GlyphSource, u64)>,
         glyph: Option<Option<crate::glyph::GlyphRef>>,
     ) -> Result<()> {
@@ -1238,6 +1232,8 @@ impl<'a> RenderInterpreter<'a> {
             }
         }
 
+        let text = &self.state.text;
+        let glyph_width = w0 * text.font_size * text.horiz_scaling;
         if glyph_width.abs() < 0.001 {
             return Ok(());
         }
@@ -1251,9 +1247,9 @@ impl<'a> RenderInterpreter<'a> {
 
         let mut pb = PathBuilder::new();
         let x = 0.0_f32;
-        let y = (text_rise - font_size * 0.2) as f32;
+        let y = (text.text_rise - text.font_size * 0.2) as f32;
         let w = glyph_width as f32;
-        let h = font_size as f32 * 0.8;
+        let h = text.font_size as f32 * 0.8;
         pb.move_to(x, y);
         pb.line_to(x + w, y);
         pb.line_to(x + w, y + h);
