@@ -45,8 +45,9 @@ pub struct SearchOptions {
 /// wherever text extraction starts a new word and at a line end:
 ///
 /// - After a Chinese or Japanese character or punctuation mark, or after a
-///   hyphen, a line end is no space. After a Hangul character, or a hyphen that
-///   stands alone, it is found with and without one.
+///   hyphen, a line end is no space. After a Hangul character, also with such
+///   marks after it, or a hyphen that stands alone, it is found with and
+///   without one.
 /// - A word split by a hyphen at a line end is found joined, as
 ///   [`TextBlock::text`](super::TextBlock) spells it, and with the hyphen.
 ///
@@ -548,10 +549,6 @@ fn parse_char_class(chars: &[char]) -> Option<(RegexNode, usize)> {
         } else {
             ranges.push(CharRange { start, end: start });
         }
-    }
-
-    if i < chars.len() && chars[i] == ']' {
-        i += 1; // skip ']'
     }
 
     let node = if negated {

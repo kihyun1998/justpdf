@@ -12,7 +12,9 @@ mod typeset;
 mod vertical;
 
 use justpdf_core::text::PageText;
-use justpdf_core::text::search::{SearchOptions, SearchResult, TextQuad, search_page};
+use justpdf_core::text::search::{
+    SearchOptions, SearchResult, TextQuad, search_page, search_regex,
+};
 use timeout::within_10s;
 use to_unicode::{IDENTITY, to_unicode_page};
 use type0::round;
@@ -297,6 +299,40 @@ fn a_line_end_after_hangul_is_found_with_and_without_a_space() {
 }
 
 #[test]
+fn a_line_end_after_marks_that_follow_hangul_is_found_with_and_without_a_space() {
+    for (first, second) in [
+        ("《책》", "문서"),
+        ("「책」", "문서"),
+        ("（책）", "문서"),
+        ("책。", "문서"),
+        ("책！", "문서"),
+        ("책･", "문서"),
+        ("「《책》」", "문서"),
+        ("책》、", "word"),
+        ("漢字책》", "字"),
+    ] {
+        let page = page_with(&[first, second]);
+        assert!(is_found(&page, &format!("{first}{second}")), "{first}");
+        assert!(is_found(&page, &format!("{first} {second}")), "{first}");
+    }
+    for (first, second) in [
+        ("《書》", "문서"),
+        ("책書》", "문서"),
+        ("책の」", "문서"),
+        ("책書", "문서"),
+        ("책の", "문서"),
+        ("책々", "문서"),
+        ("책〇", "문서"),
+        ("책ー", "문서"),
+        ("》", "문서"),
+    ] {
+        let page = page_with(&[first, second]);
+        assert!(is_found(&page, &format!("{first}{second}")), "{first}");
+        assert!(!is_found(&page, &format!("{first} {second}")), "{first}");
+    }
+}
+
+#[test]
 fn a_regex_passes_over_what_a_plain_query_may_leave_out() {
     let page = page_with(&["한글", "문서 a"]);
     assert_eq!(regex(&page, "\\w+")[0], "한글문서");
@@ -346,6 +382,43 @@ fn a_repetition_that_ends_at_a_split_does_not_cover_its_hyphen() {
         panic!("one match expected")
     };
     assert_eq!((result.char_start, result.char_end), (0, 8));
+}
+
+#[test]
+fn a_regex_reads_what_follows_a_character_class() {
+    for (text, pattern, expected) in [
+        ("in 2017", "[0-9]+", &["2017", "017", "17", "7"][..]),
+        ("Fig 3a", "[0-9][a-z]", &["3a"]),
+        ("aab abd", "[ab]d", &["bd"]),
+        ("aab abd", "[^a]d", &["bd"]),
+        ("aab abd", "[ab]{2}", &["aa", "ab", "ab"]),
+        ("aab abd", "a[b]?d", &["abd"]),
+        ("aab abd", "a[b]*d", &["abd"]),
+        ("a]b", "[\\]]b", &["]b"]),
+        ("a]b", "[a]]", &["a]"]),
+        ("cat dog", "[c]at|[d]og", &["cat", "dog"]),
+    ] {
+        assert_eq!(regex(&page_with(&[text]), pattern), expected, "{pattern}");
+    }
+    assert!(search_regex(&[], "[a]\\").is_err());
+    assert!(search_regex(&[], "[a]{").is_err());
+}
+
+#[test]
+fn an_unterminated_character_class_ends_with_the_pattern() {
+    let page = page_with(&["ab-["]);
+    for (pattern, expected) in [
+        ("[ab", &["a", "b"][..]),
+        ("[a-", &["a", "-"]),
+        ("a[b", &["ab"]),
+        ("[^ab", &["-", "["]),
+        ("[^", &["a", "b", "-", "["]),
+        ("[", &[]),
+        ("a[", &[]),
+        ("[\\", &[]),
+    ] {
+        assert_eq!(regex(&page, pattern), expected, "{pattern}");
+    }
 }
 
 #[test]

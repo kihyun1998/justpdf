@@ -117,8 +117,13 @@ impl<'a> SearchText<'a> {
             if from_end.next().is_none_or(char::is_whitespace) {
                 self.add_space(true);
             }
+        } else if line
+            .trim_end_matches(is_chinese_or_japanese_mark)
+            .ends_with(is_hangul)
+        {
+            self.add_space(true);
         } else if !is_chinese_or_japanese(last) {
-            self.add_space(is_hangul(last));
+            self.add_space(false);
         }
     }
 
@@ -283,6 +288,10 @@ fn is_chinese_or_japanese(c: char) -> bool {
         | '\u{1AFF0}'..='\u{1B16F}'
         | '\u{20000}'..='\u{3FFFD}'
     )
+}
+
+fn is_chinese_or_japanese_mark(c: char) -> bool {
+    is_chinese_or_japanese(c) && !c.is_alphabetic()
 }
 
 fn is_hangul(c: char) -> bool {
