@@ -737,6 +737,7 @@ fn compress_raw_streams(modifier: &mut DocumentModifier) {
         if let Ok(compressed) = encode_flate(&data) {
             // Only replace if compression actually helps
             if compressed.len() < data.len() {
+                dict.remove(b"DecodeParms");
                 dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
                 dict.insert(
                     b"Length".to_vec(),
@@ -1926,9 +1927,10 @@ fn remove_unused_names(subdict: &mut PdfDict, used: &HashSet<Vec<u8>>) -> usize 
 /// references to it.
 fn dedup_streams(modifier: &mut DocumentModifier, stats: &mut CompressStats) {
     let writer = modifier.writer();
-    stats.duplicates_removed = merge_duplicates(&mut writer.objects, &writer.generations, |obj| {
-        matches!(obj, PdfObject::Stream { .. })
-    });
+    stats.duplicates_removed =
+        merge_duplicates(&mut writer.objects, Some(&writer.generations), |obj| {
+            matches!(obj, PdfObject::Stream { .. })
+        });
 }
 
 /// Check if a stream dict has exactly one FlateDecode filter.
@@ -2519,6 +2521,83 @@ mod tests {
             modifier.find_object_pub(holder.obj_num),
             Some(&PdfObject::Array(vec![kept_ref.clone(), kept_ref]))
         );
+    }
+
+    #[test]
+    fn test_dedup_rewrites_only_references_at_the_generation_of_the_duplicate() {
+        let doc = PdfDocument::from_bytes(create_text_pdf(1)).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        let at = |obj_num, gen_num| PdfObject::Reference(IndirectRef { obj_num, gen_num });
+        let kept = modifier.add_object(stream("<< >>", "equal")).obj_num;
+        let duplicate = modifier.add_object(stream("<< >>", "equal")).obj_num;
+        modifier.writer().generations.insert(duplicate, 1);
+        let holder =
+            modifier.add_object(PdfObject::Array(vec![at(duplicate, 1), at(duplicate, 0)]));
+
+        let mut stats = CompressStats::default();
+        dedup_streams(&mut modifier, &mut stats);
+
+        assert_eq!(stats.duplicates_removed, 1);
+        assert_eq!(
+            modifier.find_object_pub(holder.obj_num),
+            Some(&PdfObject::Array(vec![at(kept, 0), at(duplicate, 0)]))
+        );
+    }
+
+    fn text_of_pages(doc: &PdfDocument) -> Vec<String> {
+        let pages = crate::page::collect_pages(doc).unwrap();
+        let text = |page| crate::text::extract_page_text_string(doc, page).unwrap();
+        pages.iter().map(text).collect()
+    }
+
+    #[test]
+    fn test_dedup_brings_no_reference_of_another_generation_to_life() {
+        let page = |contents: &str| format!("/Resources {DIRECT_FONTS} /Contents {contents}");
+        let pages = [page("[31 5 R 32 5 R]"), page("31 0 R"), page("32 0 R")];
+        let pdf = pdf_with_pages(
+            &pages.each_ref().map(|page| (page.as_str(), "")),
+            vec![
+                (31, stream("<< >>", DRAW_F1)),
+                (32, stream("<< >>", DRAW_F1)),
+            ],
+        );
+        let shown = ["", "A", "A"];
+        assert_eq!(
+            text_of_pages(&PdfDocument::from_bytes(pdf.clone()).unwrap()),
+            shown
+        );
+
+        let (output, _) = compress_pdf(&pdf, &CompressOptions::preset_low()).unwrap();
+        let doc = PdfDocument::from_bytes(output).unwrap();
+        let left = [31, 32].map(|n| doc.resolve(reference(n).as_reference().unwrap()).unwrap());
+        assert_eq!(left.iter().filter(|obj| obj.is_null()).count(), 1);
+        assert_eq!(text_of_pages(&doc), shown);
+    }
+
+    #[test]
+    fn test_unfiltered_stream_with_decode_parms_decodes_after_compression() {
+        let content = format!("{DRAW_F1} {}", "0 0 m ".repeat(50));
+        let entries = format!("/Resources {DIRECT_FONTS} /Contents 31 0 R");
+        let unfiltered = stream(&format!("<< /DecodeParms {PNG_ROWS} >>"), &content);
+        let pdf = pdf_with_pages(&[(entries.as_str(), "")], vec![(31, unfiltered)]);
+        assert_eq!(
+            text_of_pages(&PdfDocument::from_bytes(pdf.clone()).unwrap()),
+            ["A"]
+        );
+
+        let (output, _) = compress_pdf(&pdf, &CompressOptions::preset_low()).unwrap();
+        let doc = PdfDocument::from_bytes(output).unwrap();
+        let PdfObject::Stream { dict, data } =
+            doc.resolve(reference(31).as_reference().unwrap()).unwrap()
+        else {
+            panic!("object 31 is not a stream")
+        };
+        assert_eq!(dict.get_name(b"Filter"), Some(&b"FlateDecode"[..]));
+        assert_eq!(
+            crate::stream::decode_stream(&data, &dict).unwrap(),
+            content.as_bytes()
+        );
+        assert_eq!(text_of_pages(&doc), ["A"]);
     }
 
     /// C-T2: Two streams with equal dictionaries and data → one, references merged.

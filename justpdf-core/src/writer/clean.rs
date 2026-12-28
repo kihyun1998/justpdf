@@ -3,6 +3,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use crate::object::{PdfDict, PdfObject};
+use crate::writer::generation_of;
 
 /// Statistics from the cleanup process.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -114,12 +115,12 @@ fn find_duplicates(
 
 /// Merge duplicates ([`find_duplicates`]) among the objects `select` accepts:
 /// remove each duplicate and point its references at the object it
-/// duplicates, at that object's generation in `generations` (0 when absent),
-/// repeating until none remain, since a merge can make objects that
-/// referenced the merged ones equal. Returns the number removed.
+/// duplicates ([`rewrite_references`]), repeating until none remain, since a
+/// merge can make objects that referenced the merged ones equal. Returns the
+/// number removed.
 pub(crate) fn merge_duplicates(
     objects: &mut Vec<(u32, PdfObject)>,
-    generations: &HashMap<u32, u16>,
+    generations: Option<&HashMap<u32, u16>>,
     select: impl Fn(&PdfObject) -> bool,
 ) -> usize {
     let mut removed = 0;
@@ -131,7 +132,7 @@ pub(crate) fn merge_duplicates(
         removed += remap.len();
         objects.retain(|(obj_num, _)| !remap.contains_key(obj_num));
         for (_, obj) in objects.iter_mut() {
-            rewrite_references(obj, &remap, Some(generations));
+            rewrite_references(obj, &remap, generations);
         }
     }
 }
@@ -139,12 +140,13 @@ pub(crate) fn merge_duplicates(
 /// Remove duplicate objects ([`merge_duplicates`]), keeping the first of each
 /// and rewriting references to it. Returns the number of duplicates removed.
 fn dedup_objects(objects: &mut Vec<(u32, PdfObject)>) -> usize {
-    merge_duplicates(objects, &HashMap::new(), |_| true)
+    merge_duplicates(objects, None, |_| true)
 }
 
 /// Recursively rewrite indirect references according to the remap table.
-/// With `generations`, a rewritten reference takes its new number's
-/// generation there (0 when absent); without, it keeps its generation.
+/// With `generations` (0 when absent there), only a reference at its object's
+/// generation is rewritten, to the new number's generation; without, every
+/// reference is, to generation 0.
 fn rewrite_references(
     obj: &mut PdfObject,
     remap: &HashMap<u32, u32>,
@@ -152,11 +154,12 @@ fn rewrite_references(
 ) {
     match obj {
         PdfObject::Reference(r) => {
-            if let Some(&new_num) = remap.get(&r.obj_num) {
+            let generation = |obj_num| generations.map_or(0, |held| generation_of(held, obj_num));
+            if let Some(&new_num) = remap.get(&r.obj_num)
+                && (generations.is_none() || r.gen_num == generation(r.obj_num))
+            {
                 r.obj_num = new_num;
-                if let Some(generations) = generations {
-                    r.gen_num = crate::writer::generation_of(generations, new_num);
-                }
+                r.gen_num = generation(new_num);
             }
         }
         PdfObject::Array(items) => {
@@ -248,9 +251,8 @@ fn compact_object_numbers(objects: &mut [(u32, PdfObject)]) {
     }
 
     // Rewrite references to held objects at generation 0
-    let generations: HashMap<u32, u16> = HashMap::new();
     for (_, obj) in objects.iter_mut() {
-        rewrite_references(obj, &remap, Some(&generations));
+        rewrite_references(obj, &remap, None);
     }
 }
 
@@ -485,7 +487,7 @@ mod tests {
                 3,
                 PdfObject::Array(vec![PdfObject::Reference(IndirectRef {
                     obj_num: 2,
-                    gen_num: 0,
+                    gen_num: 1,
                 })]),
             ),
         ];

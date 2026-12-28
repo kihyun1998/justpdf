@@ -41,6 +41,7 @@ Decodes each image XObject, works out a target size from the largest size it is 
 - [Image pixel layout](../invariant/image-pixel-layout.md) — samples become RGB through `DecodedImage::to_rgb8`.
 - [Shared object rewrite](../invariant/shared-object-rewrite.md) — `recompress_images` downscales an image object for the page draws it measured only. Tracked: #300
 - [Page content assembly](../invariant/page-content-assembly.md) — `collect_image_display_sizes` reads through `page_ops`.
+- [Filter parameters](../invariant/filter-parameters.md) — `jpeg_image` removes the original's.
 
 ## Blast radius
 - [Image decoding](image-decoding.md) — this stage trusts `image_info` (name-only colour space, `has_smask`) and the shape of `decode_image`'s output; a change there changes what is skipped and what is converted.

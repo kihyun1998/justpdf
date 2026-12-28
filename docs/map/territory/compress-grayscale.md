@@ -31,6 +31,7 @@ Turns colour image XObjects into grayscale JPEGs at a fixed quality of 65, and r
 - [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md) — `ContentOp::write_to` and `write_real`.
 - [Image pixel layout](../invariant/image-pixel-layout.md) — the image path reads samples through `DecodedImage::to_rgb8`.
 - [Page content assembly](../invariant/page-content-assembly.md) — `rewrite_color_operators_to_gray` reads through `page_content`.
+- [Filter parameters](../invariant/filter-parameters.md) — a rewritten content stream drops the original's.
 
 ## Blast radius
 - [Content stream parsing](content-stream-parsing.md) — the rewrite is only as faithful as `parse_content_stream` plus `ContentOp::write_to`; an operand the parser drops or a form `write_to` changes is lost from the page.

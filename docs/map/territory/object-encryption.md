@@ -38,6 +38,7 @@ No ADR covers encryption. Three maintainer decisions recorded on issues; being d
 ## Cross-cutting invariants
 - [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md) — ciphertext must stay in the file byte for byte.
 - [Encryption identity](../invariant/encryption-identity.md)
+- [Filter parameters](../invariant/filter-parameters.md) — `with_identity_crypt_filter` adds a filter and its parameters.
 
 ## Blast radius
 - [File serialization](file-serialization.md) — the call site for full writes. Both sides identify the `/Encrypt` dictionary by object number; the xref stream path has no encryption.
