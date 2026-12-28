@@ -8,6 +8,8 @@ mod to_unicode;
 mod type0;
 #[path = "common/typeset.rs"]
 mod typeset;
+#[path = "common/vertical.rs"]
+mod vertical;
 
 use justpdf_core::text::PageText;
 use justpdf_core::text::search::{SearchOptions, SearchResult, TextQuad, search_page};
@@ -15,6 +17,7 @@ use timeout::within_10s;
 use to_unicode::{IDENTITY, to_unicode_page};
 use type0::round;
 use typeset::{lines_at, page_of};
+use vertical::vertical_page;
 
 fn page_with(lines: &[&str]) -> PageText {
     page_of(&lines_at(60.0, 700.0, lines))
@@ -223,6 +226,60 @@ fn a_line_end_after_a_chinese_or_japanese_character_is_no_space() {
 }
 
 #[test]
+fn a_line_end_after_chinese_or_japanese_punctuation_is_no_space() {
+    for (first, second) in [
+        ("これは、", "それだ"),
+        ("終わり。", "次は"),
+        ("据说，", "然后"),
+        ("「はい」", "と言う"),
+        ("（注）", "本文"),
+        ("〝引用〟", "である"),
+        ("天\u{302D}", "地"),
+        ("東京〰", "大阪"),
+        ("漢〿", "字"),
+        ("何！", "本当"),
+        ("甲／", "乙"),
+        ("注：", "本文"),
+        ("甲＠", "乙"),
+        ("甲［", "乙"),
+        ("甲｀", "乙"),
+        ("甲｛", "乙"),
+        ("ｶﾀ･", "ｶﾅ"),
+        ("漢字、", "word"),
+    ] {
+        let page = page_with(&[first, second]);
+        assert!(is_found(&page, &format!("{first}{second}")), "{first}");
+        assert!(!is_found(&page, &format!("{first} {second}")), "{first}");
+    }
+    assert!(is_found(&page_with(&["終わり。 ", "次"]), "。 次"));
+}
+
+#[test]
+fn a_line_end_after_punctuation_of_other_scripts_or_a_fullwidth_letter_is_a_space() {
+    for first in [
+        "漢.",
+        "漢,",
+        "漢)",
+        "漢”",
+        "漢’",
+        "漢…",
+        "漢—",
+        "漢０",
+        "漢９",
+        "漢Ａ",
+        "漢Ｚ",
+        "漢ａ",
+        "漢ｚ",
+        "한\u{302E}",
+        "한\u{302F}",
+    ] {
+        let page = page_with(&[first, "字"]);
+        assert!(is_found(&page, &format!("{first} 字")), "{first}");
+        assert!(!is_found(&page, &format!("{first}字")), "{first}");
+    }
+}
+
+#[test]
 fn a_line_end_after_hangul_is_found_with_and_without_a_space() {
     let page = page_with(&["한글", "문서", "검색"]);
     for query in [
@@ -368,24 +425,20 @@ fn a_word_gap_does_not_end_the_box_of_a_line() {
     assert_eq!(boxes(&page, "b c"), [[78.0, 700.0, 100.0, 710.0]]);
 }
 
-fn vertical(metrics: &str, content: &str) -> PageText {
-    to_unicode_page("Identity-V", metrics, IDENTITY, content)
-}
-
 #[test]
 fn a_vertical_match_is_as_wide_as_its_glyphs() {
     for (metrics, x0, x1) in [
         ("/W [19968 [500]]", 297.5, 302.5),
         ("/W2 [19968 [-500 500 880]]", 295.0, 305.0),
     ] {
-        let page = vertical(metrics, "300 700 Td <4E00> Tj");
+        let page = vertical_page(metrics, "300 700 Td <4E00> Tj");
         assert_eq!(boxes(&page, "一"), [[x0, 691.2, x1, 701.2]], "{metrics}");
     }
 }
 
 #[test]
 fn a_vertical_match_has_a_box_for_each_column_it_covers() {
-    let page = vertical("", "300 700 Td <4E004E8C4E09> Tj -20 0 Td <56DB4E94> Tj");
+    let page = vertical_page("", "300 700 Td <4E004E8C4E09> Tj -20 0 Td <56DB4E94> Tj");
     assert_eq!(
         boxes(&page, "二三四"),
         [[295.0, 671.2, 305.0, 691.2], [275.0, 691.2, 285.0, 701.2]]

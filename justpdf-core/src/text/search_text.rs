@@ -1,9 +1,10 @@
 use std::ops::Range;
 
 use super::hyphens::{Spellings, ends_in_hyphen, joined_end};
-use super::search::{SearchResult, TextQuad};
+use super::search::SearchResult;
 use super::{
-    Boundary, LINE_OFFSET_EM, PageText, TextChar, boundaries, is_nonspacing_mark, is_word_gap,
+    Boundary, LINE_OFFSET_EM, PageText, TextChar, TextQuad, boundaries, is_nonspacing_mark,
+    is_word_gap,
 };
 
 pub(super) struct Letter {
@@ -269,15 +270,16 @@ fn is_turned(ch: &TextChar) -> bool {
 
 fn is_chinese_or_japanese(c: char) -> bool {
     matches!(c,
-        '\u{3005}'..='\u{3007}'
-        | '\u{3021}'..='\u{3029}'
-        | '\u{3038}'..='\u{303B}'
-        | '\u{3040}'..='\u{30FF}'
+        '\u{3001}'..='\u{302D}'
+        | '\u{3030}'..='\u{30FF}'
         | '\u{31F0}'..='\u{31FF}'
         | '\u{3400}'..='\u{4DBF}'
         | '\u{4E00}'..='\u{9FFF}'
         | '\u{F900}'..='\u{FAFF}'
-        | '\u{FF66}'..='\u{FF9F}'
+        | '\u{FF01}'..='\u{FF0F}'
+        | '\u{FF1A}'..='\u{FF20}'
+        | '\u{FF3B}'..='\u{FF40}'
+        | '\u{FF5B}'..='\u{FF9F}'
         | '\u{1AFF0}'..='\u{1B16F}'
         | '\u{20000}'..='\u{3FFFD}'
     )

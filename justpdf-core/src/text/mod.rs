@@ -27,7 +27,6 @@ use crate::font::{Encoding, FontInfo};
 use crate::object::PdfObject;
 use crate::page::{PageInfo, Rect, collect_pages};
 use crate::parser::PdfDocument;
-use search::TextQuad;
 
 // ---------------------------------------------------------------------------
 // Extracted text output types
@@ -54,6 +53,26 @@ impl WritingMode {
         match self {
             Self::Horizontal => -y,
             Self::Vertical => -x,
+        }
+    }
+}
+
+/// A rectangle in user space: the box of a character or of a search hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextQuad {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl TextQuad {
+    fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
         }
     }
 }

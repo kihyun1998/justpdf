@@ -4,27 +4,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::PageText;
+pub use super::TextQuad;
 use super::search_text::{Letter, Match, SearchText};
-
-/// A rectangle in user space: the box of a character or of a search hit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextQuad {
-    pub x0: f64,
-    pub y0: f64,
-    pub x1: f64,
-    pub y1: f64,
-}
-
-impl TextQuad {
-    pub(super) fn union(self, other: Self) -> Self {
-        Self {
-            x0: self.x0.min(other.x0),
-            y0: self.y0.min(other.y0),
-            x1: self.x1.max(other.x1),
-            y1: self.y1.max(other.y1),
-        }
-    }
-}
 
 /// A search result: matched text with page location.
 #[derive(Debug, Clone)]
@@ -63,9 +44,9 @@ pub struct SearchOptions {
 /// The page is searched in the order it draws its characters, with a space
 /// wherever text extraction starts a new word and at a line end:
 ///
-/// - After a Chinese or Japanese character or a hyphen a line end is no space.
-///   After a Hangul character, or a hyphen that stands alone, it is found with
-///   and without one.
+/// - After a Chinese or Japanese character or punctuation mark, or after a
+///   hyphen, a line end is no space. After a Hangul character, or a hyphen that
+///   stands alone, it is found with and without one.
 /// - A word split by a hyphen at a line end is found joined, as
 ///   [`TextBlock::text`](super::TextBlock) spells it, and with the hyphen.
 ///

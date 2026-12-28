@@ -6,12 +6,14 @@ mod pdf;
 mod to_unicode;
 #[path = "common/type0.rs"]
 mod type0;
+#[path = "common/vertical.rs"]
+mod vertical;
 
+use justpdf_core::text::WritingMode;
 use justpdf_core::text::format::{OutputFormat, format_page};
-use justpdf_core::text::{PageText, WritingMode};
 use lines::line_texts;
-use to_unicode::{IDENTITY, to_unicode_page};
 use type0::{cid_font, round, stream, type0_page};
+use vertical::vertical_page;
 
 struct Font<'a> {
     encoding: &'a str,
@@ -194,10 +196,6 @@ fn tj_numbers_move_vertical_text_along_y_unscaled() {
         origins(identity_v(""), &format!("50 Tz {text}")),
         expected(297.5)
     );
-}
-
-fn vertical_page(metrics: &str, content: &str) -> PageText {
-    to_unicode_page("Identity-V", metrics, IDENTITY, content)
 }
 
 #[test]
