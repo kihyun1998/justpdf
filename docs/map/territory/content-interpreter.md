@@ -34,7 +34,7 @@ From the two ADRs for the glyph box and the one-interpreter rule; the rest from 
 - `justpdf-core/src/content/interpret.rs` — `interpret`, `InterpretOptions`, `ContentVisitor`, `Glyph`, `FormRefusal`, `MAX_FORM_DEPTH`, `MAX_REPEATED_FORM_COST`, `RepeatBudget`, `repeat_cost`, `ContentResources`, `FormXObject`, `DocResources`, `DocResources::page`, `DocResources::child`, `DocResources::font_by_ref`, `DocResources::scope`, `DocResources::load_form`, `DocResources::form_matrix`, `LoadedForm`, `Scope`, `PageCache`, `read_once`, `DocResources::lookup_in`, `DocResources::oc_hidden`, `DocResources::lookup`, `properties_hidden`, `ExtGState`, `DocResources::ext_gstate`, `ext_gstate_font`, `MapResources`, `ResolvedFont`, `ResolvedFont::is_two_byte`, `DEFAULT_GLYPH_BBOX`, `descriptor_height`, `load_font`, `GraphicsState`, `TextState`, `Matrix`, `PaintedPath`, `Interpreter::process_op`, `Interpreter::end_path`, `Interpreter::apply_ext_gstate`, `Interpreter::do_form`, `Interpreter::is_hidden`, `Interpreter::show_string`, `Interpreter::show_tj_array`, `Interpreter::advance`, `Interpreter::text_rendering_matrix`, `TextState::is_vertical`, `TextState::displacement_scale`, `TextState::tj_displacement`, `TextState::tj_adjustment`, `Show::of`
 - `justpdf-core/src/content/path.rs` — `Path`, `PathEnd`, `is_construction`, `StrokeStyle`, `Clip`
 - `justpdf-core/src/font/mod.rs` — `resolve_font_entries`
-- `justpdf-core/src/image/mod.rs` — `resolved`
+- `justpdf-core/src/image/mod.rs` — `resolved_without_data`
 - `justpdf-core/tests/extgstate_font.rs` — `gs_sets_the_font_and_size_with_no_tf`, `a_malformed_font_entry_changes_nothing`
 
 ## Reference behaviour
@@ -50,7 +50,7 @@ Nothing else is compared. Clauses to compare against: ISO 32000-2 §8.4 (graphic
 - [Hidden content keeps its state](../invariant/hidden-content-state.md) — every operator runs inside hidden sections.
 - [Clip timing](../invariant/clip-timing.md) — `Interpreter::end_path`.
 - [Content stream recursion](../invariant/content-stream-recursion.md) — `Interpreter::do_form` with `active_forms`, `MAX_FORM_DEPTH`, `MAX_REPEATED_FORM_COST`, `stack_floor`.
-- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — a form's `/Matrix`, read through `image::resolved`.
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — a form's `/Matrix`, read through `image::resolved_without_data`.
 
 ## Blast radius
 - [Text extraction](text-extraction.md) — takes each glyph's origin, size and width from here; a change in position or width changes word grouping and so [Reading order](reading-order.md), [Text output formats](text-output-formats.md) and [Text search](text-search.md).

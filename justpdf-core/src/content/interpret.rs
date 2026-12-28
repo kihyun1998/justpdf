@@ -15,7 +15,7 @@ use crate::font::{
     Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, descendant_font,
     parse_font_info, resolve_font_entries, type0_encoding_cmap, type3,
 };
-use crate::image::resolved;
+use crate::image::resolved_without_data;
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::ocg::{self, OCConfig};
 use crate::page::Rect;
@@ -410,11 +410,12 @@ impl<'d> DocResources<'d> {
     }
 
     fn form_matrix(&self, form: &PdfDict) -> Option<Matrix> {
-        let PdfObject::Array(entries) = resolved(form.get(b"Matrix"), self.doc) else {
+        let PdfObject::Array(entries) = resolved_without_data(form.get(b"Matrix"), self.doc) else {
             return None;
         };
         let entries: [PdfObject; 6] = entries.try_into().ok()?;
-        let [a, b, c, d, e, f] = entries.map(|n| resolved(Some(&n), self.doc).as_f64());
+        let [a, b, c, d, e, f] =
+            entries.map(|n| resolved_without_data(Some(&n), self.doc).as_f64());
         Some(Matrix {
             a: a?,
             b: b?,
@@ -472,7 +473,7 @@ impl ContentResources for DocResources<'_> {
 
     fn ext_gstate(&mut self, name: &[u8]) -> Option<ExtGState> {
         let dict = resolve_dict(self.doc, &self.lookup(b"ExtGState", name)?)?;
-        let entry = |key: &[u8]| resolved(dict.get(key), self.doc);
+        let entry = |key: &[u8]| resolved_without_data(dict.get(key), self.doc);
         Some(ExtGState {
             font: self.ext_gstate_font(&dict),
             line_width: entry(b"LW").as_f64(),

@@ -331,7 +331,7 @@ fn is_image_xobject(dict: &PdfDict) -> bool {
 }
 
 fn can_become_jpeg(info: &ImageInfo, dict: &PdfDict, doc: &PdfDocument) -> bool {
-    let entry = |key: &[u8]| image::resolved(dict.get(key), doc);
+    let entry = |key: &[u8]| image::resolved_without_data(dict.get(key), doc);
     let opacity_in_data = entry(b"SMaskInData").as_i64().is_some_and(|code| code != 0);
     let color_key = matches!(entry(b"Mask"), PdfObject::Array(_));
     let external_data = !matches!(entry(b"F"), PdfObject::Null);

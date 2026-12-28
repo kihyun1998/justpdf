@@ -31,7 +31,7 @@ pub struct ImageInfo {
 /// Extract image info from an image XObject dictionary, whose entries may be
 /// references into `doc`. `None` where `/Width` or `/Height` is missing.
 pub fn image_info(dict: &PdfDict, doc: &PdfDocument) -> Option<ImageInfo> {
-    let entry = |key: &[u8]| resolved(dict.get(key), doc);
+    let entry = |key: &[u8]| resolved_without_data(dict.get(key), doc);
     let width = entry(b"Width").as_i64()? as u32;
     let height = entry(b"Height").as_i64()? as u32;
 
@@ -54,7 +54,7 @@ pub fn image_info(dict: &PdfDict, doc: &PdfDocument) -> Option<ImageInfo> {
     let num_components = named_components(&color_space).unwrap_or(3);
 
     let last_filter = match entry(b"Filter") {
-        PdfObject::Array(filters) => resolved(filters.last(), doc),
+        PdfObject::Array(filters) => resolved_without_data(filters.last(), doc),
         filter => filter,
     };
     let filter = last_filter.as_name().map(<[u8]>::to_vec);
@@ -561,7 +561,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
                 });
             }
             check_size(jp2_image.width, jp2_image.height)?;
-            let smask_in_data = resolved(dict.get(b"SMaskInData"), doc)
+            let smask_in_data = resolved_without_data(dict.get(b"SMaskInData"), doc)
                 .as_i64()
                 .unwrap_or(0);
             jpx_image(&jp2_image, color_space.num_components(), smask_in_data)
@@ -660,19 +660,21 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
     let mut image = decoded?;
     image.color_space = color_space;
     let decode_counts = image.source_format != ImageFormat::Jpeg2000 || info.is_mask;
-    if decode_counts && let PdfObject::Array(values) = resolved(dict.get(b"Decode"), doc) {
+    if decode_counts
+        && let PdfObject::Array(values) = resolved_without_data(dict.get(b"Decode"), doc)
+    {
         image.decode = Some(
             values
                 .iter()
                 .take(2 * image.components.max(1) as usize)
-                .filter_map(|value| resolved(Some(value), doc).as_f64())
+                .filter_map(|value| resolved_without_data(Some(value), doc).as_f64())
                 .collect(),
         );
     }
     Ok(image)
 }
 
-pub(crate) fn resolved(entry: Option<&PdfObject>, doc: &PdfDocument) -> PdfObject {
+pub(crate) fn resolved_without_data(entry: Option<&PdfObject>, doc: &PdfDocument) -> PdfObject {
     match entry {
         Some(PdfObject::Reference(r)) => doc.resolve_without_data(r).unwrap_or(PdfObject::Null),
         Some(value) => value.clone(),
@@ -712,7 +714,9 @@ fn color_space_name(dict: &PdfDict, doc: &PdfDocument) -> Option<Vec<u8>> {
     let entry = dict
         .get(b"ColorSpace")
         .filter(|entry| !matches!(entry, PdfObject::Array(_)));
-    resolved(entry, doc).as_name().map(<[u8]>::to_vec)
+    resolved_without_data(entry, doc)
+        .as_name()
+        .map(<[u8]>::to_vec)
 }
 
 fn named_components(name: &[u8]) -> Option<u32> {

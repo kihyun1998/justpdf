@@ -9,23 +9,23 @@ Each site reads its own keys, and a reference it does not follow looks like a mi
 Outside the fact: what a reader needs before it can resolve anything, such as a cross-reference stream's own entries.
 
 ## Territories it holds in
-- [Image decoding](../territory/image-decoding.md) — `image::resolved`: the entries `image_info` and `decode_image` read a value from, and the elements of `/Decode` (#421, #489). `ColorSpace::resolve` follows its own.
+- [Image decoding](../territory/image-decoding.md) — `image::resolved_without_data`: the entries `image_info` and `decode_image` read a value from, and the elements of `/Decode` (#421, #489). `ColorSpace::resolve` follows its own.
 - [Render images](../territory/render-images.md) — `image_pixels` learns from `image_info` whether an image is a stencil (#489).
-- [Compress images](../territory/compress-images.md) and [Compress grayscale](../territory/compress-grayscale.md) — `can_become_jpeg`, through `image::resolved` (#421).
+- [Compress images](../territory/compress-images.md) and [Compress grayscale](../territory/compress-grayscale.md) — `can_become_jpeg`, through `image::resolved_without_data` (#421).
 - [Stream filters](../territory/stream-filters.md) — `with_direct_filters`: `/Filter`, `/DecodeParms` and the elements of their arrays (#443).
-- [Content interpreter](../territory/content-interpreter.md) — a form's `/Matrix` and its elements, through `image::resolved`.
+- [Content interpreter](../territory/content-interpreter.md) — a form's `/Matrix` and its elements, through `image::resolved_without_data`.
 - [Font loading](../territory/font-loading.md) — `resolve_font_entries`, which replaces a font dictionary's references before it is parsed.
 - [Redaction](../territory/redaction.md) — `resolve_entry`.
 - [Render transparency](../territory/render-transparency.md) — `dict_entry`: `/SMask` and `/Group` (#129).
 
 ## Where it does not hold yet
-- A page box: `/MediaBox 4 0 R` gives the default 612 × 792 page, with no error, and `/CropBox 4 0 R` no crop box ([Page tree](../territory/page-tree.md); *measured* 2026-12-28 with `collect_pages`, `[0 0 50 60]` in object 4). No issue tracks this.
+- The page tree ([Page tree](../territory/page-tree.md)): `/MediaBox` as a reference gives the default 612 × 792 page, `/CropBox` no crop box and `/Rotate` 0, with no error; `/Kids` of the root `/Pages` gives the error "page index 0 not found" (*measured* 2026-12-28). Tracked: #533
 - A form's `/BBox` and `/Matrix` in the renderers and in annotation placement. Tracked: #485
 - A stitching function's `/Functions` ([PDF functions](../territory/pdf-functions.md)). Tracked: #445
 - Values inside a `/DecodeParms` dictionary, form appearances' font streams, and `/Crypt` at decryption ([Stream filters](../territory/stream-filters.md)). Tracked: #514
-- `image::extract_jpeg_bytes` ([Stream filters](../territory/stream-filters.md)). No issue tracks this.
-- `/Next` and `/JS` of an action ([Actions](../territory/actions.md)), and an indirect `/Fields`, in `parse_acroform` ([AcroForm](../territory/acroform.md)) and `detect_signatures` ([Signature detection](../territory/signature-detection.md)), all inferred. No issue tracks these.
-- The `/Subtype` of an XObject: `is_image_xobject` (`writer/compress.rs`) and `do_xobject` (`interpreter.rs`) read a direct name (inferred). No issue tracks this.
+- `image::extract_jpeg_bytes` ([Stream filters](../territory/stream-filters.md)). Tracked: #533
+- `/Next` and `/JS` of an action ([Actions](../territory/actions.md)), and an indirect `/Fields`, in `parse_acroform` ([AcroForm](../territory/acroform.md)) and `detect_signatures` ([Signature detection](../territory/signature-detection.md)), all inferred. Tracked: #533
+- The `/Subtype` of an XObject: `resolve_xobject` (`interpreter.rs`) reads a direct name, so an image that gives it as a reference is not drawn (*measured* 2026-12-28); `is_image_xobject` (`writer/compress.rs`) reads it the same way (inferred). Tracked: #533
 
 The direct reads in the rest of the code have not been gone through one by one.
 
@@ -45,6 +45,6 @@ A value written as a reference changes the page where the same value written dir
 **Code that reads an entry of a dictionary from the file with a direct getter.** Command: `rg -n '\.get_(i64|name|array|dict|string)\(' justpdf-*/src`. For each hit ask where the dictionary comes from: one that was read from the file needs the entry resolved, one the code has just built does not. The half the command does not show is `dict.get(key)` followed by a match without an arm for `PdfObject::Reference`.
 
 Traps when a site starts to follow references:
-- **Resolving copies the object**, a stream with its data. Where only a number, a name or an array is wanted, use `resolve_without_data` ([Document access](../territory/document-access.md)), as `image::resolved` does.
+- **Resolving copies the object**, a stream with its data. Where only a number, a name or an array is wanted, use `resolve_without_data` ([Document access](../territory/document-access.md)), as `image::resolved_without_data` does.
 - **An integer may be a real behind the reference too**: read the resolved value with `as_i64` ([Integers written as reals](integers-written-as-reals.md)).
 - **A function without a document cannot resolve**, so it takes one, as `decode_image` (#46) and `image_info` (#489) do.
