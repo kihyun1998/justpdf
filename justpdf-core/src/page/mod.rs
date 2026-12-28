@@ -120,6 +120,13 @@ pub struct PageInfo {
 /// walk read more than a few times the size of the tree or a node is nested
 /// more than 64 levels deep.
 pub fn collect_pages(doc: &PdfDocument) -> Result<Vec<PageInfo>> {
+    let pages = collect_pages_with_inherited(doc)?;
+    Ok(pages.into_iter().map(|(page, _)| page).collect())
+}
+
+pub(crate) fn collect_pages_with_inherited(
+    doc: &PdfDocument,
+) -> Result<Vec<(PageInfo, InheritedAttrs)>> {
     let catalog_ref = doc
         .catalog_ref()
         .ok_or(JustPdfError::TrailerNotFound)?
@@ -207,6 +214,10 @@ pub fn page_count(doc: &PdfDocument) -> Result<usize> {
 
 fn is_page(dict: &PdfDict, inherits_media_box: bool) -> bool {
     dict.get_name(b"Type") == Some(b"Page") || dict.contains_key(b"MediaBox") || inherits_media_box
+}
+
+pub(crate) fn is_page_tree_node(dict: &PdfDict) -> bool {
+    dict.get_name(b"Type") == Some(b"Pages") || is_page(dict, false)
 }
 
 fn count_pages(
@@ -443,14 +454,41 @@ fn walk_page_tree_find(
 
 /// Attributes that can be inherited from parent Pages nodes.
 #[derive(Debug, Clone, Default)]
-struct InheritedAttrs {
+pub(crate) struct InheritedAttrs {
     media_box: Option<Rect>,
     crop_box: Option<Rect>,
     rotate: Option<i64>,
     resources: Option<Arc<PdfObject>>,
+    as_written: [Option<Arc<PdfObject>>; AS_WRITTEN.len()],
 }
 
+const AS_WRITTEN: [&[u8]; 3] = [b"MediaBox", b"CropBox", b"Rotate"];
+
 impl InheritedAttrs {
+    pub(crate) fn as_written(&self, key: &[u8]) -> Option<&Arc<PdfObject>> {
+        if key == b"Resources" {
+            return self.resources.as_ref();
+        }
+        let at = AS_WRITTEN.iter().position(|written| *written == key)?;
+        self.as_written[at].as_ref()
+    }
+
+    fn keep_as_written(&mut self, dict: &PdfDict) {
+        for (kept, key) in self.as_written.iter_mut().zip(AS_WRITTEN) {
+            let value = match dict.get(key) {
+                Some(reference @ PdfObject::Reference(_)) => reference.clone(),
+                Some(angle) if key == b"Rotate" && angle.as_i64().is_some() => angle.clone(),
+                Some(PdfObject::Array(corners))
+                    if key != b"Rotate" && Rect::from_pdf_array(corners).is_some() =>
+                {
+                    PdfObject::Array(corners[..4].to_vec())
+                }
+                _ => continue,
+            };
+            *kept = Some(Arc::new(value));
+        }
+    }
+
     /// Create a child copy with overrides from a Pages/Page dict.
     fn with_overrides(&self, dict: &PdfDict) -> Self {
         let mut child = self.clone();
@@ -486,7 +524,7 @@ fn walk_page_tree(
     inherited: &InheritedAttrs,
     ancestors: &mut Ancestors,
     budget: &mut VisitBudget,
-    pages: &mut Vec<PageInfo>,
+    pages: &mut Vec<(PageInfo, InheritedAttrs)>,
 ) -> Result<()> {
     ancestors.check_depth(Some(node_ref))?;
     let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
@@ -499,7 +537,8 @@ fn walk_page_tree(
 
     match node_type {
         b"Pages" => {
-            let updated = inherited.with_overrides(dict);
+            let mut updated = inherited.with_overrides(dict);
+            updated.keep_as_written(dict);
             ancestors.enter(Some(node_ref))?;
             if let Some(kids) = dict.get_array(b"Kids") {
                 let kid_refs: Vec<IndirectRef> = kids
@@ -538,7 +577,7 @@ fn walk_page_tree(
                 resources_ref: updated.resources,
             };
 
-            pages.push(page_info);
+            pages.push((page_info, inherited.clone()));
         }
         _ => {
             // Unknown type, skip
