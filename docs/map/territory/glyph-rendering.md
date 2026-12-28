@@ -47,7 +47,7 @@ Read from the source and the issues cited; no decision record states it.
 - `justpdf-render/tests/render_cid_cmap.rs` — `the_raster_glyph_comes_from_cid_to_gid_map_at_the_mapped_cid`, `a_cid_past_65535_draws_notdef_instead_of_a_wrapped_cid`
 - `justpdf-render/tests/render_cid_widths.rs` — `a_raster_box_is_as_wide_as_w`, `raster_glyphs_advance_by_both_w_forms`
 - `justpdf-render/tests/render_font_widths.rs` — simple-font widths
-- `justpdf-render/tests/render_text_matrix.rs` — `Tz` in both renderers, and the matrix of the SVG text
+- `justpdf-render/tests/render_text_matrix.rs` — `Tz` in both renderers, `Ts` in the raster, and the matrix of the SVG text
 - `justpdf-render/tests/render_embedded_font.rs` — an embedded TrueType program
 
 ## Reference behaviour

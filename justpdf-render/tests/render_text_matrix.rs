@@ -75,6 +75,24 @@ fn raster_glyphs_are_scaled_by_tz() {
     );
 }
 
+#[cfg(feature = "base14-fonts")]
+#[test]
+fn raster_glyphs_are_moved_by_ts() {
+    assert_ink("/F 40 Tf 15 Ts 10 50 Td (H) Tj", [13.0, 106.0, 35.0, 134.0]);
+    assert_ink(
+        "/F 40 Tf 50 Tz -15 Ts 10 50 Td (H) Tj",
+        [12.0, 136.0, 22.0, 164.0],
+    );
+}
+
+#[test]
+fn raster_placeholder_boxes_are_moved_by_ts() {
+    for (ts, top) in [(15, 111.0), (-15, 141.0)] {
+        let doc = doc(&format!("/B 40 Tf {ts} Ts 10 50 Td <0041> Tj"));
+        assert_eq!(ink(&doc), Some([10.0, top, 49.0, top + 31.0]), "{ts} Ts");
+    }
+}
+
 #[test]
 fn raster_glyphs_under_zero_tz_leave_no_ink() {
     assert_eq!(ink(&doc("/F 40 Tf 0 Tz 10 50 Td (H) Tj")), None);
