@@ -1,9 +1,11 @@
+mod inline_image;
 pub(crate) mod interpret;
 mod operator;
 
 pub use operator::{ContentOp, Operand};
 pub(crate) use operator::{content_op, write_content};
 
+use self::inline_image::InlineImageEnds;
 use crate::error::Result;
 use crate::object::IndirectRef;
 use crate::tokenizer::reader::{is_pdf_delimiter, is_pdf_regular, is_pdf_whitespace};
@@ -69,6 +71,7 @@ struct ArenaContentParser<'a> {
     data: &'a [u8],
     pos: usize,
     arena: &'a bumpalo::Bump,
+    inline_images: InlineImageEnds,
 }
 
 #[cfg(feature = "arena")]
@@ -78,6 +81,7 @@ impl<'a> ArenaContentParser<'a> {
             data,
             pos: 0,
             arena,
+            inline_images: InlineImageEnds::new(data),
         }
     }
 
@@ -508,27 +512,9 @@ impl<'a> ArenaContentParser<'a> {
             dict.push((key, value));
         }
 
-        let data_start = self.pos;
-        let mut data_end = self.pos;
-
-        while self.pos < self.data.len() {
-            if self.data[self.pos] == b'E'
-                && self.pos + 1 < self.data.len()
-                && self.data[self.pos + 1] == b'I'
-                && (self.pos + 2 >= self.data.len()
-                    || is_pdf_whitespace(self.data[self.pos + 2])
-                    || is_pdf_delimiter(self.data[self.pos + 2]))
-                && self.pos > data_start
-                && is_pdf_whitespace(self.data[self.pos - 1])
-            {
-                data_end = self.pos - 1;
-                self.pos += 2;
-                break;
-            }
-            self.pos += 1;
-        }
-
-        let image_data = self.data[data_start..data_end].to_vec();
+        let (data, next) = self.inline_images.find(&dict, self.data, self.pos);
+        self.pos = next;
+        let image_data = self.data[data].to_vec();
         Ok((dict.into_iter().collect(), image_data))
     }
 }
@@ -537,11 +523,16 @@ impl<'a> ArenaContentParser<'a> {
 struct ContentParser<'a> {
     data: &'a [u8],
     pos: usize,
+    inline_images: InlineImageEnds,
 }
 
 impl<'a> ContentParser<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            data,
+            pos: 0,
+            inline_images: InlineImageEnds::new(data),
+        }
     }
 
     fn skip_whitespace_and_comments(&mut self) {
@@ -568,6 +559,18 @@ impl<'a> ContentParser<'a> {
 
     /// Parse the next operation (operands + operator).
     fn next_op(&mut self) -> Result<Option<ContentOp>> {
+        let op = self.read_operation()?;
+        if op.as_ref().is_none_or(|op| op.operator != b"BI") {
+            return Ok(op);
+        }
+        let (dict, data) = self.read_inline_image()?;
+        Ok(Some(content_op(
+            "BI",
+            vec![Operand::InlineImage { dict, data }],
+        )))
+    }
+
+    fn read_operation(&mut self) -> Result<Option<ContentOp>> {
         let mut operands = Vec::new();
 
         loop {
@@ -614,17 +617,6 @@ impl<'a> ContentParser<'a> {
                         b"true" => operands.push(Operand::Bool(true)),
                         b"false" => operands.push(Operand::Bool(false)),
                         b"null" => operands.push(Operand::Null),
-                        b"BI" => {
-                            // Inline image: BI <dict> ID <data> EI
-                            let (dict_operands, image_data) = self.read_inline_image()?;
-                            return Ok(Some(ContentOp {
-                                operator: b"BI".to_vec(),
-                                operands: vec![Operand::InlineImage {
-                                    dict: dict_operands,
-                                    data: image_data,
-                                }],
-                            }));
-                        }
                         _ => {
                             // This is the operator
                             return Ok(Some(ContentOp {
@@ -986,29 +978,9 @@ impl<'a> ContentParser<'a> {
             dict.push((key, value));
         }
 
-        // Read raw image data until "\nEI" or "\r\nEI" or " EI"
-        let data_start = self.pos;
-        let mut data_end = self.pos;
-
-        while self.pos < self.data.len() {
-            // Look for EI preceded by whitespace
-            if self.data[self.pos] == b'E'
-                && self.pos + 1 < self.data.len()
-                && self.data[self.pos + 1] == b'I'
-                && (self.pos + 2 >= self.data.len()
-                    || is_pdf_whitespace(self.data[self.pos + 2])
-                    || is_pdf_delimiter(self.data[self.pos + 2]))
-                && self.pos > data_start
-                && is_pdf_whitespace(self.data[self.pos - 1])
-            {
-                data_end = self.pos - 1; // exclude the whitespace before EI
-                self.pos += 2; // skip "EI"
-                break;
-            }
-            self.pos += 1;
-        }
-
-        let image_data = self.data[data_start..data_end].to_vec();
+        let (data, next) = self.inline_images.find(&dict, self.data, self.pos);
+        self.pos = next;
+        let image_data = self.data[data].to_vec();
         Ok((dict, image_data))
     }
 }
@@ -1219,7 +1191,7 @@ mod tests {
                 b"BI",
                 vec![Operand::InlineImage {
                     dict: vec![
-                        (b"W".to_vec(), Operand::Integer(2)),
+                        (b"W".to_vec(), Operand::Integer(8)),
                         (b"H".to_vec(), Operand::Integer(1)),
                         (b"BPC".to_vec(), Operand::Integer(8)),
                         (b"CS".to_vec(), Operand::Name(b"G".to_vec())),

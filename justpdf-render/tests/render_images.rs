@@ -631,11 +631,26 @@ fn a_broken_inline_image_does_not_stop_the_page() {
     }
 }
 
-/// The parser gives an image whose `EI` follows no whitespace no data.
+#[test]
+fn an_inline_image_is_drawn_whether_or_not_whitespace_precedes_its_ei() {
+    for ei in ["EI", "\nEI"] {
+        for (entries, data) in [
+            ("/W 1 /H 1 /CS /RGB /BPC 8 /F /AHx", "0000FF>"),
+            ("/W 2 /H 2 /IM true", " \0"),
+        ] {
+            let content = format!(
+                "0 0 1 rg q 50 0 0 100 0 0 cm BI {entries} ID {data}{ei} Q 1 0 0 rg 50 0 50 100 re f"
+            );
+            let doc = page("<< >>", &content, vec![]);
+            assert_eq!(across(&doc), [BLUE, BLUE, RED, RED], "{content}");
+        }
+    }
+}
+
 #[test]
 fn an_inline_image_without_data_paints_nothing() {
     for entries in ["/W 8 /H 8 /IM true", "/W 1 /H 1 /CS /G /BPC 8"] {
-        let content = format!("1 0 0 rg q 100 0 0 100 0 0 cm BI {entries} /F /AHx ID 00>EI Q");
+        let content = format!("1 0 0 rg q 100 0 0 100 0 0 cm BI {entries} /F /AHx ID EI Q");
         let doc = page("<< >>", &content, vec![]);
         assert_eq!(across(&doc), [WHITE; 4], "{entries}");
         let svg = render_page_to_svg(&doc, 0).unwrap();
