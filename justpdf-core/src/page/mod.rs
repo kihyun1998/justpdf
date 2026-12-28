@@ -147,14 +147,27 @@ pub(crate) fn collect_pages_with_inherited(
         .clone();
 
     let mut pages = Vec::new();
-    let inherited = InheritedAttrs::default();
+    let mut above: Vec<InheritedAttrs> = Vec::new();
     walk_page_tree(
-        doc,
         &pages_ref,
-        &inherited,
-        &mut Ancestors::default(),
-        &mut VisitBudget::default(),
-        &mut pages,
+        |r| doc.resolve(r),
+        |node_ref, _, step| {
+            let inherited = above.last().cloned().unwrap_or_default();
+            match step {
+                TreeStep::Enter(dict) => {
+                    let mut own = inherited.with_overrides(dict);
+                    own.keep_as_written(dict);
+                    above.push(own);
+                }
+                TreeStep::Leave => drop(above.pop()),
+                TreeStep::Page(dict) => {
+                    let page = inherited.page_info(pages.len(), node_ref, dict);
+                    pages.push((page, inherited));
+                }
+                TreeStep::NotADict => return Err(node_is_not_a_dict()),
+            }
+            Ok(())
+        },
     )?;
     Ok(pages)
 }
@@ -202,13 +215,7 @@ pub fn page_count(doc: &PdfDocument) -> Result<usize> {
 
     match subtree_count(pages_dict) {
         Some(count) => Ok(count),
-        None => count_pages(
-            doc,
-            &pages_ref,
-            false,
-            &mut Ancestors::default(),
-            &mut VisitBudget::default(),
-        ),
+        None => count_pages(doc, &pages_ref),
     }
 }
 
@@ -220,33 +227,20 @@ pub(crate) fn is_page_tree_node(dict: &PdfDict) -> bool {
     dict.get_name(b"Type") == Some(b"Pages") || is_page(dict, false)
 }
 
-fn count_pages(
-    doc: &PdfDocument,
-    node_ref: &IndirectRef,
-    inherits_media_box: bool,
-    ancestors: &mut Ancestors,
-    budget: &mut VisitBudget,
-) -> Result<usize> {
-    ancestors.check_depth(Some(node_ref))?;
-    let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
-    let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
-        offset: 0,
-        detail: "page tree node is not a dict".into(),
-    })?;
-
-    if dict.get_name(b"Type") != Some(b"Pages") {
-        return Ok(usize::from(is_page(dict, inherits_media_box)));
-    }
-
-    let inherits_media_box = inherits_media_box || own_media_box(dict).is_some();
-    ancestors.enter(Some(node_ref))?;
+fn count_pages(doc: &PdfDocument, root: &IndirectRef) -> Result<usize> {
     let mut count = 0;
-    for kid in dict.get_array(b"Kids").into_iter().flatten() {
-        if let Some(kid_ref) = kid.as_reference() {
-            count += count_pages(doc, kid_ref, inherits_media_box, ancestors, budget)?;
-        }
-    }
-    ancestors.leave();
+    walk_page_tree(
+        root,
+        |r| doc.resolve(r),
+        |_, _, step| {
+            match step {
+                TreeStep::Page(_) => count += 1,
+                TreeStep::NotADict => return Err(node_is_not_a_dict()),
+                TreeStep::Enter(_) | TreeStep::Leave => {}
+            }
+            Ok(())
+        },
+    )?;
     Ok(count)
 }
 
@@ -424,29 +418,7 @@ fn walk_page_tree_find(
                 return Ok(None);
             }
 
-            let updated = inherited.with_overrides(dict);
-
-            let media_box = updated.media_box.unwrap_or(Rect {
-                llx: 0.0,
-                lly: 0.0,
-                urx: 612.0,
-                ury: 792.0,
-            });
-
-            Ok(Some(PageInfo {
-                index: current_index,
-                page_ref: node_ref.clone(),
-                media_box,
-                crop_box: updated
-                    .crop_box
-                    .or_else(|| dict.get_array(b"CropBox").and_then(Rect::from_pdf_array)),
-                bleed_box: dict.get_array(b"BleedBox").and_then(Rect::from_pdf_array),
-                trim_box: dict.get_array(b"TrimBox").and_then(Rect::from_pdf_array),
-                art_box: dict.get_array(b"ArtBox").and_then(Rect::from_pdf_array),
-                rotate: updated.rotate.unwrap_or(0),
-                contents_ref: dict.get(b"Contents").cloned(),
-                resources_ref: updated.resources,
-            }))
+            Ok(Some(inherited.page_info(current_index, node_ref, dict)))
         }
         _ => Ok(None),
     }
@@ -508,83 +480,102 @@ impl InheritedAttrs {
 
         child
     }
+
+    fn page_info(&self, index: usize, page_ref: &IndirectRef, dict: &PdfDict) -> PageInfo {
+        let own = self.with_overrides(dict);
+        PageInfo {
+            index,
+            page_ref: page_ref.clone(),
+            media_box: own.media_box.unwrap_or(Rect {
+                llx: 0.0,
+                lly: 0.0,
+                urx: 612.0,
+                ury: 792.0,
+            }),
+            crop_box: own.crop_box,
+            bleed_box: dict.get_array(b"BleedBox").and_then(Rect::from_pdf_array),
+            trim_box: dict.get_array(b"TrimBox").and_then(Rect::from_pdf_array),
+            art_box: dict.get_array(b"ArtBox").and_then(Rect::from_pdf_array),
+            rotate: own.rotate.unwrap_or(0),
+            contents_ref: dict.get(b"Contents").cloned(),
+            resources_ref: own.resources,
+        }
+    }
 }
 
 fn own_media_box(dict: &PdfDict) -> Option<Rect> {
     dict.get_array(b"MediaBox").and_then(Rect::from_pdf_array)
 }
 
-/// Recursively walk the page tree. `ancestors` holds the `/Pages` nodes
-/// above `node_ref`; meeting one again is `CircularReference`, and too
-/// many of them `LimitExceeded`. Every node visit is charged to `budget`;
-/// past it is `LimitExceeded`.
-fn walk_page_tree(
-    doc: &PdfDocument,
-    node_ref: &IndirectRef,
-    inherited: &InheritedAttrs,
-    ancestors: &mut Ancestors,
-    budget: &mut VisitBudget,
-    pages: &mut Vec<(PageInfo, InheritedAttrs)>,
-) -> Result<()> {
-    ancestors.check_depth(Some(node_ref))?;
-    let node_obj = budget.enter(node_ref, || doc.resolve(node_ref))?;
-    let dict = node_obj.as_dict().ok_or(JustPdfError::InvalidObject {
+fn node_is_not_a_dict() -> JustPdfError {
+    JustPdfError::InvalidObject {
         offset: 0,
         detail: "page tree node is not a dict".into(),
-    })?;
-
-    let node_type = dict.get_name(b"Type").unwrap_or(b"");
-
-    match node_type {
-        b"Pages" => {
-            let mut updated = inherited.with_overrides(dict);
-            updated.keep_as_written(dict);
-            ancestors.enter(Some(node_ref))?;
-            if let Some(kids) = dict.get_array(b"Kids") {
-                let kid_refs: Vec<IndirectRef> = kids
-                    .iter()
-                    .filter_map(|obj| obj.as_reference().cloned())
-                    .collect();
-
-                for kid_ref in kid_refs {
-                    walk_page_tree(doc, &kid_ref, &updated, ancestors, budget, pages)?;
-                }
-            }
-            ancestors.leave();
-        }
-        _ if is_page(dict, inherited.media_box.is_some()) => {
-            let updated = inherited.with_overrides(dict);
-
-            let media_box = updated.media_box.unwrap_or(Rect {
-                llx: 0.0,
-                lly: 0.0,
-                urx: 612.0,
-                ury: 792.0,
-            });
-
-            let page_info = PageInfo {
-                index: pages.len(),
-                page_ref: node_ref.clone(),
-                media_box,
-                crop_box: updated
-                    .crop_box
-                    .or_else(|| dict.get_array(b"CropBox").and_then(Rect::from_pdf_array)),
-                bleed_box: dict.get_array(b"BleedBox").and_then(Rect::from_pdf_array),
-                trim_box: dict.get_array(b"TrimBox").and_then(Rect::from_pdf_array),
-                art_box: dict.get_array(b"ArtBox").and_then(Rect::from_pdf_array),
-                rotate: updated.rotate.unwrap_or(0),
-                contents_ref: dict.get(b"Contents").cloned(),
-                resources_ref: updated.resources,
-            };
-
-            pages.push((page_info, inherited.clone()));
-        }
-        _ => {
-            // Unknown type, skip
-        }
     }
+}
 
-    Ok(())
+pub(crate) enum TreeStep<'a> {
+    Enter(&'a PdfDict),
+    Leave,
+    Page(&'a PdfDict),
+    NotADict,
+}
+
+pub(crate) fn walk_page_tree(
+    root: &IndirectRef,
+    resolve: impl Fn(&IndirectRef) -> Result<PdfObject>,
+    step: impl FnMut(&IndirectRef, usize, TreeStep<'_>) -> Result<()>,
+) -> Result<()> {
+    PageTreeWalk {
+        resolve,
+        step,
+        ancestors: Ancestors::default(),
+        budget: VisitBudget::default(),
+    }
+    .visit(root, 0, false)
+}
+
+struct PageTreeWalk<R, S> {
+    resolve: R,
+    step: S,
+    ancestors: Ancestors,
+    budget: VisitBudget,
+}
+
+impl<R, S> PageTreeWalk<R, S>
+where
+    R: Fn(&IndirectRef) -> Result<PdfObject>,
+    S: FnMut(&IndirectRef, usize, TreeStep<'_>) -> Result<()>,
+{
+    fn visit(
+        &mut self,
+        node_ref: &IndirectRef,
+        slot: usize,
+        inherits_media_box: bool,
+    ) -> Result<()> {
+        self.ancestors.check_depth(Some(node_ref))?;
+        let node = self.budget.enter(node_ref, || (self.resolve)(node_ref))?;
+        let Some(dict) = node.as_dict() else {
+            return (self.step)(node_ref, slot, TreeStep::NotADict);
+        };
+        if dict.get_name(b"Type") != Some(b"Pages") {
+            if is_page(dict, inherits_media_box) {
+                (self.step)(node_ref, slot, TreeStep::Page(dict))?;
+            }
+            return Ok(());
+        }
+
+        let inherits_media_box = inherits_media_box || own_media_box(dict).is_some();
+        self.ancestors.enter(Some(node_ref))?;
+        (self.step)(node_ref, slot, TreeStep::Enter(dict))?;
+        for (slot, kid) in dict.get_array(b"Kids").into_iter().flatten().enumerate() {
+            if let Some(kid_ref) = kid.as_reference() {
+                self.visit(kid_ref, slot, inherits_media_box)?;
+            }
+        }
+        self.ancestors.leave();
+        (self.step)(node_ref, slot, TreeStep::Leave)
+    }
 }
 
 #[cfg(test)]

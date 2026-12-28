@@ -613,11 +613,21 @@ fn cmd_split(
     }
 
     let mut modifier = justpdf_core::writer::DocumentModifier::from_document(&doc)?;
-    modifier.reorder_pages(&indices)?;
+    modifier.select_pages(&indices).map_err(|e| match e {
+        justpdf_core::JustPdfError::PageOutOfRange { index, count } => {
+            page_out_of_range(index + 1, count).into()
+        }
+        e => Box::<dyn std::error::Error>::from(e),
+    })?;
+    modifier.garbage_collect();
     let (result, left_out) = build_rewrite(modifier, allow_invalidating_signatures)?;
     std::fs::write(output, result)?;
     eprintln!("Extracted {} pages -> {}", indices.len(), output.display());
     Ok(left_out)
+}
+
+fn page_out_of_range(page: usize, count: usize) -> String {
+    format!("Page {page} out of range (1-{count})")
 }
 
 fn parse_page_range(s: &str, total: usize) -> Result<Vec<usize>, Box<dyn std::error::Error>> {
@@ -633,7 +643,7 @@ fn parse_page_range(s: &str, total: usize) -> Result<Vec<usize>, Box<dyn std::er
                 start_str.parse()?
             };
             if start == 0 {
-                return Err(format!("Page 0 out of range (1-{total})").into());
+                return Err(page_out_of_range(0, total).into());
             }
             let end: usize = if end_str.is_empty() {
                 total
@@ -646,7 +656,7 @@ fn parse_page_range(s: &str, total: usize) -> Result<Vec<usize>, Box<dyn std::er
         } else {
             let page: usize = part.parse()?;
             if page == 0 || page > total {
-                return Err(format!("Page {page} out of range (1-{total})").into());
+                return Err(page_out_of_range(page, total).into());
             }
             result.push(page - 1);
         }

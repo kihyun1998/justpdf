@@ -27,7 +27,7 @@ From reading the source; no record governs it.
 
 ## Blast radius
 - [Page tree](page-tree.md) — keys are 0-based page indices in page-tree order; a change to how pages are counted or ordered shifts every label.
-- [Document modifier](document-modifier.md) — `delete_page`, `insert_page` and `reorder_pages` do not adjust `/PageLabels`, so labels after an edit belong to the old page order, and `merge_documents` writes a catalog without `/PageLabels` (inferred, code read at 88b2a08).
+- [Document modifier](document-modifier.md) — `delete_page`, `insert_page`, `reorder_pages` and `select_pages` do not adjust `/PageLabels`, so labels after an edit belong to the old page order, and `merge_documents` writes a catalog without `/PageLabels` (inferred, code read at 88b2a08).
 - [Sanitize](sanitize.md) — ADR 0005 strips `/P` and keeps `/S` and `/St`; `read_page_labels` and `set_page_labels` are the path it would take (not built: #310).
 - [Facade](facade.md) — `Document::page_labels` returns `PageLabelRange`, so a field change is a public API change.
 

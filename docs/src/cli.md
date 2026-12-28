@@ -41,6 +41,8 @@ justpdf merge doc1.pdf doc2.pdf -o merged.pdf
 justpdf split input.pdf --pages 1-5 -o first-five.pdf     # also "1,3,5" or "2-"
 ```
 
+The pages are written in the order given, and what only the other pages used is left out. Bookmarks and links to a page that is not written stay, and lead nowhere; form field values and bookmark titles stay too, so this does not hide content.
+
 ### Compress
 ```bash
 justpdf compress input.pdf --preset high -o smaller.pdf  # low, medium (default), high, extreme
@@ -90,7 +92,7 @@ justpdf compress signed.pdf -o smaller.pdf --allow-invalidating-signatures
 warning: object 10 0 could not be read and was left out: stream decode error (FlateDecode): object stream 9: deflate decode error: corrupt deflate stream
 ```
 
-`clean` and `compress` also remove objects that nothing refers to any more. A readable object that only an unreadable one refers to goes with it, and no line names it: when the page tree cannot be read, for example, the pages are gone too.
+`clean`, `compress` and `split` also remove objects that nothing refers to any more. A readable object that only an unreadable one refers to goes with it, and no line names it: when the page tree cannot be read, for example, `clean` and `compress` write a file without the pages. `split` stops with an error there. Where only a node inside the page tree is missing or cannot be read, `split` counts it as one page, so the pages after it do not have the numbers they had in the undamaged file.
 
 The exit code is then 3 ([Exit codes](#exit-codes)).
 

@@ -85,6 +85,11 @@ fn get_page_rejects_pages_node_listing_itself() {
 }
 
 #[test]
+fn page_edits_reject_page_tree_cycle() {
+    assert_cycle(SELECT_FIRST_PAGE(&cyclic_page_tree()), 2);
+}
+
+#[test]
 fn page_tree_shared_kid_is_not_a_cycle() {
     // Intermediate node 3 is listed twice under the same parent.
     let doc = pdf(&[
@@ -95,6 +100,7 @@ fn page_tree_shared_kid_is_not_a_cycle() {
     ]);
     assert_eq!(collect_pages(&doc).unwrap().len(), 2);
     assert_eq!(get_page(&doc, 1).unwrap().page_ref.obj_num, 4);
+    assert_eq!(SELECT_FIRST_PAGE(&doc).unwrap(), 1);
 }
 
 #[test]
@@ -408,6 +414,11 @@ fn collect_pages_stops_at_visit_limit() {
 }
 
 #[test]
+fn page_edits_stop_at_visit_limit() {
+    assert_limit(SELECT_FIRST_PAGE(&doubling_page_tree("65536")));
+}
+
+#[test]
 fn collect_pages_reads_a_large_unshared_tree() {
     // 100 intermediate nodes of 50 distinct pages each.
     let mut objects = vec![
@@ -716,6 +727,7 @@ fn collect_pages_is_charged_by_leaf_size() {
     );
     assert_limit(collect_pages(&doc));
     assert_limit(page_count(&doc));
+    assert_limit(SELECT_FIRST_PAGE(&doc));
 }
 
 #[test]
@@ -773,6 +785,11 @@ const COLLECT_PAGES: fn(&PdfDocument) -> justpdf_core::Result<usize> =
     |doc| Ok(collect_pages(doc)?.len());
 const GET_PAGE: fn(&PdfDocument) -> justpdf_core::Result<usize> =
     |doc| Ok(get_page(doc, 0)?.index + 1);
+const SELECT_FIRST_PAGE: fn(&PdfDocument) -> justpdf_core::Result<usize> = |doc| {
+    let mut modifier = DocumentModifier::from_document(doc)?;
+    modifier.select_pages(&[0])?;
+    Ok(collect_pages(&PdfDocument::from_bytes(modifier.build()?)?)?.len())
+};
 
 fn field_tree(read: fn(&PdfDocument) -> justpdf_core::Result<usize>) -> Tree {
     Tree {
@@ -846,6 +863,11 @@ fn collect_pages_reads_64_levels() {
 #[test]
 fn get_page_reads_64_levels() {
     page_tree(GET_PAGE).assert_reads_64_levels();
+}
+
+#[test]
+fn page_edits_read_64_levels() {
+    page_tree(SELECT_FIRST_PAGE).assert_reads_64_levels();
 }
 
 #[test]
@@ -991,6 +1013,7 @@ fn a_tree_and_its_deepest_object_at_the_limit_fit_a_1_mib_stack() {
         ("collect_pages", page_tree(COLLECT_PAGES)),
         ("get_page", page_tree(GET_PAGE)),
         ("page_count", page_tree(page_count)),
+        ("select_pages", page_tree(SELECT_FIRST_PAGE)),
         ("merge_documents", page_tree(merged)),
         ("parse_acroform", field_tree(PARSE_ACROFORM)),
         ("detect_signatures", field_tree(DETECT_SIGNATURES)),

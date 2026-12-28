@@ -12,6 +12,7 @@ use crate::page::{collect_pages_with_inherited, is_page_tree_node};
 use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
 use crate::writer::page::PageBuilder;
+use crate::writer::page_tree::PageTree;
 use crate::writer::serialize::serialize_pdf;
 
 /// Modifier for existing PDF documents.
@@ -211,35 +212,23 @@ impl DocumentModifier {
             .filter(|_| self.writer.generation(r.obj_num) == r.gen_num)
     }
 
-    /// Delete a page by index (0-based).
-    /// Modifies the Pages tree to remove the page reference.
+    /// Delete a page by index (0-based), as `collect_pages` numbers the pages.
+    /// `PageOutOfRange` past the last page; an error leaves the document
+    /// unchanged. The page object stays until `garbage_collect`, and while a
+    /// bookmark or a link refers to it.
     pub fn delete_page(&mut self, page_index: usize) -> Result<()> {
-        let pages_ref = self.find_pages_ref()?;
-        let pages_obj_num = pages_ref.obj_num;
-
-        // Find the Pages dict
-        let pages_obj = self
-            .find_object(pages_obj_num)
-            .cloned()
-            .unwrap_or(PdfObject::Null);
-
-        if let PdfObject::Dict(mut pages_dict) = pages_obj
-            && let Some(PdfObject::Array(mut kids)) = pages_dict.remove(b"Kids")
-            && page_index < kids.len()
-        {
-            kids.remove(page_index);
-            let count = kids.len() as i64;
-            pages_dict.insert(b"Kids".to_vec(), PdfObject::Array(kids));
-            pages_dict.insert(b"Count".to_vec(), PdfObject::Integer(count));
-            self.writer
-                .set_object(pages_obj_num, PdfObject::Dict(pages_dict));
-        }
-
-        Ok(())
+        let tree = self.page_tree()?;
+        tree.delete(&mut self.writer, page_index)
     }
 
-    /// Insert a new page at the given index. Fails when the page draws with a
-    /// `Font` registered on a different document.
+    /// Insert a new page before the page at `page_index`, in the same node of
+    /// the page tree, or after the last page where `page_index` is the number
+    /// of pages. The page is shown as it was built, whatever `/Rotate` or
+    /// `/CropBox` that node has.
+    ///
+    /// `PageOutOfRange` past that, and `FontError` when the page draws with a
+    /// `Font` registered on a different document; an error leaves the document
+    /// unchanged.
     pub fn insert_page(&mut self, page_index: usize, page: PageBuilder) -> Result<()> {
         if !page
             .font_entries()
@@ -250,57 +239,45 @@ impl DocumentModifier {
                 detail: "the page draws with a font registered on a different document".into(),
             });
         }
-        let pages_ref = self.find_pages_ref()?;
-        let pages_obj_num = pages_ref.obj_num;
-
-        let page_ref = page.build(&mut self.writer, &pages_ref);
-
-        let pages_obj = self
-            .find_object(pages_obj_num)
-            .cloned()
-            .unwrap_or(PdfObject::Null);
-
-        if let PdfObject::Dict(mut pages_dict) = pages_obj
-            && let Some(PdfObject::Array(mut kids)) = pages_dict.remove(b"Kids")
-        {
-            let idx = page_index.min(kids.len());
-            kids.insert(idx, PdfObject::Reference(page_ref));
-            let count = kids.len() as i64;
-            pages_dict.insert(b"Kids".to_vec(), PdfObject::Array(kids));
-            pages_dict.insert(b"Count".to_vec(), PdfObject::Integer(count));
-            self.writer
-                .set_object(pages_obj_num, PdfObject::Dict(pages_dict));
-        }
-
-        Ok(())
+        let tree = self.page_tree()?;
+        tree.insert(&mut self.writer, page_index, page)
     }
 
-    /// Reorder pages. `order` is a list of 0-based page indices in the desired order.
+    /// Reorder pages. `order` names every page once, by its 0-based index in
+    /// the current order: `[2, 0, 1]` puts the third page first. To keep some
+    /// of the pages, use [`select_pages`](Self::select_pages).
+    ///
+    /// The pages then hang directly under the root of the page tree, each with
+    /// the `/Resources`, `/MediaBox`, `/CropBox` and `/Rotate` it inherited.
+    ///
+    /// `PageOutOfRange` for an index past the last page and `InvalidObject`
+    /// for one that is missing or there twice; an error leaves the document
+    /// unchanged.
     pub fn reorder_pages(&mut self, order: &[usize]) -> Result<()> {
-        let pages_ref = self.find_pages_ref()?;
-        let pages_obj_num = pages_ref.obj_num;
+        let tree = self.page_tree()?;
+        tree.reorder(&mut self.writer, order)
+    }
 
-        let pages_obj = self
-            .find_object(pages_obj_num)
-            .cloned()
-            .unwrap_or(PdfObject::Null);
-
-        if let PdfObject::Dict(mut pages_dict) = pages_obj
-            && let Some(PdfObject::Array(kids)) = pages_dict.remove(b"Kids")
-        {
-            let mut new_kids = Vec::with_capacity(order.len());
-            for &idx in order {
-                if idx < kids.len() {
-                    new_kids.push(kids[idx].clone());
-                }
-            }
-            let count = new_kids.len() as i64;
-            pages_dict.insert(b"Kids".to_vec(), PdfObject::Array(new_kids));
-            pages_dict.insert(b"Count".to_vec(), PdfObject::Integer(count));
-            self.writer
-                .set_object(pages_obj_num, PdfObject::Dict(pages_dict));
-        }
-
+    /// Keep the pages at the 0-based indices `pages`, in the order given, and
+    /// remove the page objects of the others. An index given twice gives two
+    /// pages. The page tree is rebuilt as by
+    /// [`reorder_pages`](Self::reorder_pages).
+    ///
+    /// What only a removed page used stays until
+    /// [`garbage_collect`](Self::garbage_collect). Bookmarks and links to a
+    /// removed page stay and lead nowhere. This is no means of hiding content:
+    /// form field values, bookmark titles and the like of the removed pages
+    /// stay in the document.
+    ///
+    /// `PageOutOfRange` for an index past the last page and `InvalidObject`
+    /// where `pages` is empty; an error leaves the document unchanged.
+    pub fn select_pages(&mut self, pages: &[usize]) -> Result<()> {
+        let tree = self.page_tree()?;
+        let left_out = tree.select(&mut self.writer, pages)?;
+        let catalog_num = self.catalog_num;
+        self.writer
+            .objects
+            .retain(|(num, _)| *num == catalog_num || !left_out.contains(num));
         Ok(())
     }
 
@@ -570,6 +547,10 @@ impl DocumentModifier {
     }
 
     // --- helpers ---
+
+    fn page_tree(&self) -> Result<PageTree> {
+        PageTree::read(&self.writer, &self.find_pages_ref()?)
+    }
 
     fn find_pages_ref(&self) -> Result<IndirectRef> {
         // Look up Catalog → /Pages

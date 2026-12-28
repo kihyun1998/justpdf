@@ -15,7 +15,13 @@ m.garbage_collect();        // drop objects no longer referenced
 m.save("output.pdf")?;
 ```
 
-Other operations: `insert_page`, `reorder_pages`, `set_author`, `set_subject`, `set_keywords`, and `build()` to get the bytes instead of saving.
+Other operations: `insert_page`, `reorder_pages`, `select_pages`, `set_author`, `set_subject`, `set_keywords`, and `build()` to get the bytes instead of saving.
+
+Page indices are 0-based and count the pages in document order. An index that names no page is an error (`JustPdfError::PageOutOfRange`), and the document stays as it was. `insert_page` takes the number of pages as an index too, to add a page at the end.
+
+`reorder_pages` names every page once: `m.reorder_pages(&[2, 0, 1])` puts the third page first. To keep only some of the pages, use `select_pages` ([Splitting](#splitting)).
+
+Bookmarks, page labels and form fields are not adjusted when pages are added, moved or removed.
 
 ## Unreadable Objects
 
@@ -57,11 +63,13 @@ std::fs::write("merged.pdf", merged)?;
 let doc = Document::open("input.pdf")?;
 for i in 0..doc.page_count() {
     let mut m = doc.modify()?;
-    m.reorder_pages(&[i])?;   // keep only page i
-    m.garbage_collect();
+    m.select_pages(&[i])?;    // keep only page i
+    m.garbage_collect();      // drop what only the other pages used
     m.save(format!("page_{}.pdf", i + 1))?;
 }
 ```
+
+`select_pages` keeps the pages you name, in the order you name them; a page named twice becomes two pages. Bookmarks and links to a page that is not kept stay, and lead nowhere. Do not use it to hide content: form field values, bookmark titles and the like of the other pages stay in the file.
 
 ## Encryption
 

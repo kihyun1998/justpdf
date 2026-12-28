@@ -6,6 +6,7 @@ pub mod linearize;
 pub mod modify;
 pub mod object_stream;
 pub mod page;
+mod page_tree;
 pub mod serialize;
 
 pub use clean::{CleanStats, clean_objects};

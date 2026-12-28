@@ -561,21 +561,39 @@ pub struct Modifier {
 }
 
 impl Modifier {
-    /// Delete a page by 0-based index.
+    /// Delete a page by 0-based index. An index past the last page is an error.
     pub fn delete_page(&mut self, index: usize) -> Result<()> {
         self.modifier.delete_page(index)?;
         Ok(())
     }
 
-    /// Insert a page at the given index.
+    /// Insert a page before the page at the 0-based `index`, or after the
+    /// last page where `index` is the number of pages. An index past that is
+    /// an error.
     pub fn insert_page(&mut self, index: usize, page: PageBuilder) -> Result<()> {
         self.modifier.insert_page(index, page)?;
         Ok(())
     }
 
-    /// Reorder pages according to the given index mapping.
+    /// Reorder pages. `order` names every page once by its 0-based index:
+    /// `[2, 0, 1]` puts the third page first. An index past the last page, one
+    /// that is missing and one that is there twice are errors. To keep some of
+    /// the pages, use [`select_pages`](Self::select_pages).
     pub fn reorder_pages(&mut self, order: &[usize]) -> Result<()> {
         self.modifier.reorder_pages(order)?;
+        Ok(())
+    }
+
+    /// Keep the pages at the 0-based indices `pages`, in the order given, and
+    /// remove the others. An index given twice gives two pages. An index past
+    /// the last page and an empty `pages` are errors.
+    ///
+    /// What only a removed page used stays until
+    /// [`garbage_collect`](Self::garbage_collect). Bookmarks and links to a
+    /// removed page stay and lead nowhere. Form field values and the like stay
+    /// too, so this is no means of hiding content.
+    pub fn select_pages(&mut self, pages: &[usize]) -> Result<()> {
+        self.modifier.select_pages(pages)?;
         Ok(())
     }
 
@@ -1020,6 +1038,21 @@ mod tests {
 
         let doc2 = Document::from_bytes(new_pdf).unwrap();
         assert_eq!(doc2.page_count(), 1);
+    }
+
+    #[test]
+    fn a_modifier_selects_pages_in_the_order_given() {
+        let mut builder = DocumentBuilder::new();
+        for width in [100.0, 200.0, 300.0] {
+            builder.add_page(PageBuilder::new(width, 50.0));
+        }
+        let doc = Document::from_bytes(builder.build().unwrap()).unwrap();
+
+        let mut modifier = doc.modify().unwrap();
+        modifier.select_pages(&[2, 0]).unwrap();
+        let doc = Document::from_bytes(modifier.build().unwrap()).unwrap();
+        let widths: Vec<f64> = doc.pages().map(|page| page.width()).collect();
+        assert_eq!(widths, [300.0, 100.0]);
     }
 
     #[test]

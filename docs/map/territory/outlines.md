@@ -33,7 +33,7 @@ From reading the source; no record governs it.
 
 ## Blast radius
 - [Actions](actions.md) — re-exports `Destination` and writes it with `to_pdf_array`; a change to the destination model changes every action built. Outlines also read `/A /D` without the action parser, so a fix to action meaning lands in two places.
-- [Document modifier](document-modifier.md) — `delete_page`, `insert_page`, `reorder_pages` and `merge_documents` do not touch `/Outlines`: destinations keep pointing at deleted pages, and `merge_documents` writes a new catalog holding only `/Pages`, so the merged file has no outlines (inferred, code read at 88b2a08).
+- [Document modifier](document-modifier.md) — `delete_page`, `insert_page`, `reorder_pages` and `select_pages` do not touch `/Outlines`: a destination keeps naming a deleted page, whose object `select_pages` removes, so there it leads nowhere. `merge_documents` writes a new catalog holding only `/Pages`, so the merged file has no outlines (inferred).
 - [Sanitize](sanitize.md) — ADR 0005 removes `/Outlines` and rewrites named-destination references to explicit arrays; `remove_outlines` and `read_named_destinations` are its building blocks, and a destination form not modelled here would be missed there (not built: #310).
 - [Facade](facade.md) — `Document::outlines` returns `OutlineItem`, so a field change is a public API change.
 

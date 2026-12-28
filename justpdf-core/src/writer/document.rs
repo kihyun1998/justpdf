@@ -1103,9 +1103,14 @@ mod tests {
         let parsed = PdfDocument::from_bytes(bytes).unwrap();
         let mut modifier = DocumentModifier::from_document(&parsed).unwrap();
 
-        // Deleting page 999 on a 1-page doc should not panic
         let result = modifier.delete_page(999);
-        assert!(result.is_ok());
+        assert!(matches!(
+            result,
+            Err(crate::error::JustPdfError::PageOutOfRange {
+                index: 999,
+                count: 1
+            })
+        ));
 
         // Original page should still be there
         let new_bytes = modifier.build().unwrap();
