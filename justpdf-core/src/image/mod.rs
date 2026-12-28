@@ -28,38 +28,36 @@ pub struct ImageInfo {
     pub has_smask: bool,
 }
 
-/// Extract image info from an image XObject dictionary.
-pub fn image_info(dict: &PdfDict) -> Option<ImageInfo> {
-    let width = dict.get_i64(b"Width")? as u32;
-    let height = dict.get_i64(b"Height")? as u32;
+/// Extract image info from an image XObject dictionary, whose entries may be
+/// references into `doc`. `None` where `/Width` or `/Height` is missing.
+pub fn image_info(dict: &PdfDict, doc: &PdfDocument) -> Option<ImageInfo> {
+    let entry = |key: &[u8]| resolved(dict.get(key), doc);
+    let width = entry(b"Width").as_i64()? as u32;
+    let height = entry(b"Height").as_i64()? as u32;
 
-    let is_mask = dict
-        .get(b"ImageMask")
-        .and_then(|o| o.as_bool())
-        .unwrap_or(false);
+    let is_mask = entry(b"ImageMask").as_bool().unwrap_or(false);
 
     let bits_per_component = if is_mask {
         1
     } else {
-        match dict.get_i64(b"BitsPerComponent") {
+        match entry(b"BitsPerComponent").as_i64() {
             None | Some(0) => 8,
             Some(bits) => u32::try_from(bits).unwrap_or(u32::MAX),
         }
     };
 
-    let color_space = dict
-        .get(b"ColorSpace")
-        .and_then(|o| o.as_name())
-        .unwrap_or(if is_mask { b"DeviceGray" } else { b"DeviceRGB" })
-        .to_vec();
+    let color_space = color_space_name(dict, doc).unwrap_or_else(|| {
+        let default: &[u8] = if is_mask { b"DeviceGray" } else { b"DeviceRGB" };
+        default.to_vec()
+    });
 
     let num_components = named_components(&color_space).unwrap_or(3);
 
-    let filter = match dict.get(b"Filter") {
-        Some(PdfObject::Name(n)) => Some(n.clone()),
-        Some(PdfObject::Array(arr)) => arr.last().and_then(|o| o.as_name()).map(|n| n.to_vec()),
-        _ => None,
+    let last_filter = match entry(b"Filter") {
+        PdfObject::Array(filters) => resolved(filters.last(), doc),
+        filter => filter,
     };
+    let filter = last_filter.as_name().map(<[u8]>::to_vec);
 
     let has_smask = dict.get(b"SMask").is_some();
 
@@ -91,6 +89,8 @@ pub struct DecodedImage {
     /// The image's colour space, resolved; the samples are in it.
     pub color_space: ColorSpace,
     /// The image's `/Decode` array, when given, up to two values per component.
+    /// `None` for a JPX image that is not an image mask, whose `/Decode` is
+    /// ignored (ISO 32000-1 §7.4.9).
     pub decode: Option<Vec<f64>>,
     /// The opacity the image's own data holds, one byte per pixel: the opacity
     /// channel of a JPX image whose `/SMaskInData` is not 0 (ISO 32000-1
@@ -499,7 +499,7 @@ fn jpx_samples(image: &justjp2::Image, channels: &[usize]) -> Result<Vec<u8>> {
 /// `DecodeLimitExceeded`.
 pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Result<DecodedImage> {
     let dict = &*doc.with_direct_filters(dict)?;
-    let info = image_info(dict).ok_or_else(|| JustPdfError::StreamDecode {
+    let info = image_info(dict, doc).ok_or_else(|| JustPdfError::StreamDecode {
         filter: "image".into(),
         detail: "missing Width or Height in image dict".into(),
     })?;
@@ -524,7 +524,7 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
         n => n as u32,
     };
 
-    let limit = decode_limit(raw_data, dict, &info);
+    let limit = decode_limit(raw_data, dict, &info, doc);
 
     let decoded: Result<DecodedImage> = match filter {
         Some(b"DCTDecode") | Some(b"DCT") => {
@@ -659,7 +659,8 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
     };
     let mut image = decoded?;
     image.color_space = color_space;
-    if let PdfObject::Array(values) = resolved(dict.get(b"Decode"), doc) {
+    let decode_counts = image.source_format != ImageFormat::Jpeg2000 || info.is_mask;
+    if decode_counts && let PdfObject::Array(values) = resolved(dict.get(b"Decode"), doc) {
         image.decode = Some(
             values
                 .iter()
@@ -673,20 +674,24 @@ pub fn decode_image(raw_data: &[u8], dict: &PdfDict, doc: &PdfDocument) -> Resul
 
 pub(crate) fn resolved(entry: Option<&PdfObject>, doc: &PdfDocument) -> PdfObject {
     match entry {
-        Some(PdfObject::Reference(r)) => doc.resolve(r).unwrap_or(PdfObject::Null),
+        Some(PdfObject::Reference(r)) => doc.resolve_without_data(r).unwrap_or(PdfObject::Null),
         Some(value) => value.clone(),
         None => PdfObject::Null,
     }
 }
 
-fn decode_limit(raw_data: &[u8], dict: &PdfDict, info: &ImageInfo) -> ChainLimit {
+fn decode_limit(
+    raw_data: &[u8],
+    dict: &PdfDict,
+    info: &ImageInfo,
+    doc: &PdfDocument,
+) -> ChainLimit {
     if rgba_len(info.width, info.height).is_none() {
         return ChainLimit::uniform(DecodeLimit::of_stream(raw_data.len()));
     }
     let (width, height) = (info.width as u64, info.height as u64);
-    let components = dict
-        .get_name(b"ColorSpace")
-        .and_then(named_components)
+    let components = color_space_name(dict, doc)
+        .and_then(|name| named_components(&name))
         .map_or(4, u64::from);
     let bpc = match info.bits_per_component {
         bits @ 1..=16 => u64::from(bits),
@@ -701,6 +706,13 @@ fn decode_limit(raw_data: &[u8], dict: &PdfDict, info: &ImageInfo) -> ChainLimit
     }
     let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
     ChainLimit::tripled_before_last(DecodeLimit::at_least(bytes.max(raw_data.len())))
+}
+
+fn color_space_name(dict: &PdfDict, doc: &PdfDocument) -> Option<Vec<u8>> {
+    let entry = dict
+        .get(b"ColorSpace")
+        .filter(|entry| !matches!(entry, PdfObject::Array(_)));
+    resolved(entry, doc).as_name().map(<[u8]>::to_vec)
 }
 
 fn named_components(name: &[u8]) -> Option<u32> {
@@ -769,6 +781,11 @@ pub fn extract_jpeg_bytes(raw_data: &[u8], dict: &PdfDict) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::writer::DocumentBuilder;
+
+    fn empty_doc() -> PdfDocument {
+        PdfDocument::from_bytes(DocumentBuilder::new().build().unwrap()).unwrap()
+    }
 
     #[test]
     fn test_image_info_basic() {
@@ -783,7 +800,7 @@ mod tests {
             PdfObject::Name(b"DeviceRGB".to_vec()),
         );
 
-        let info = image_info(&dict).unwrap();
+        let info = image_info(&dict, &empty_doc()).unwrap();
         assert_eq!(info.width, 100);
         assert_eq!(info.height, 200);
         assert_eq!(info.bits_per_component, 8);
@@ -798,7 +815,7 @@ mod tests {
         dict.insert(b"Height".to_vec(), PdfObject::Integer(50));
         dict.insert(b"ImageMask".to_vec(), PdfObject::Bool(true));
 
-        let info = image_info(&dict).unwrap();
+        let info = image_info(&dict, &empty_doc()).unwrap();
         assert!(info.is_mask);
         assert_eq!(info.bits_per_component, 1);
     }
@@ -815,14 +832,14 @@ mod tests {
         );
         dict.insert(b"Filter".to_vec(), PdfObject::Name(b"DCTDecode".to_vec()));
 
-        let info = image_info(&dict).unwrap();
+        let info = image_info(&dict, &empty_doc()).unwrap();
         assert_eq!(info.filter, Some(b"DCTDecode".to_vec()));
     }
 
     #[test]
     fn test_image_info_missing_dims() {
         let dict = PdfDict::new();
-        assert!(image_info(&dict).is_none());
+        assert!(image_info(&dict, &empty_doc()).is_none());
     }
 
     #[test]
@@ -835,7 +852,7 @@ mod tests {
             PdfObject::Name(b"DeviceCMYK".to_vec()),
         );
 
-        let info = image_info(&dict).unwrap();
+        let info = image_info(&dict, &empty_doc()).unwrap();
         assert_eq!(info.num_components, 4);
     }
 }

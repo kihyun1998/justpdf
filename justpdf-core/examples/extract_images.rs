@@ -96,7 +96,7 @@ fn main() {
                 continue;
             }
 
-            let info = match image::image_info(dict) {
+            let info = match image::image_info(dict, &doc) {
                 Some(i) => i,
                 None => continue,
             };

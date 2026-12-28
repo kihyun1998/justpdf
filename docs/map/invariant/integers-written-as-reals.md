@@ -6,7 +6,7 @@ A number the format defines as an integer may be written in a file as a real (`/
 ## Why it is cross-cutting
 Each site reads its own value and picks its own default, and nothing they share reports a value read as missing. The sites are in `justpdf-core` and `justpdf-render`.
 
-Outside the fact: object headers and `N G R`, which take integer tokens only; the operands of a CFF font (`font/cff.rs`), which have their own type; and a reference where an integer is expected, which no `PdfDict` getter resolves ([Object model](../territory/object-model.md)).
+Outside the fact: object headers and `N G R`, which take integer tokens only; the operands of a CFF font (`font/cff.rs`), which have their own type; and a reference where an integer is expected, which no `PdfDict` getter resolves ([Indirect dictionary values](indirect-dictionary-values.md)).
 
 ## Territories it holds in
 - [Object model](../territory/object-model.md) — the getters, and a stream's `/Length`.

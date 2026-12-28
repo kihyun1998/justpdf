@@ -50,6 +50,7 @@ Status: from reading the source and the tests; no record.
 
 ## Cross-cutting invariants
 - [Font resolution](../invariant/font-resolution.md) — the common starting point of the text and render paths.
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — `resolve_font_entries`.
 
 ## Blast radius
 - [Content interpreter](content-interpreter.md), [Text extraction](text-extraction.md), [Glyph rendering](glyph-rendering.md), [SVG renderer](svg-renderer.md) — all place glyphs by these widths; a width that changes on one consumer's path and not another's moves extracted text away from the drawn glyph.

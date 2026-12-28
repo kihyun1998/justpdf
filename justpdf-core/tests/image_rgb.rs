@@ -4,8 +4,8 @@
 use std::io::Write;
 
 use justpdf_core::PdfDocument;
-use justpdf_core::image::decode_image;
-use justpdf_core::object::{IndirectRef, PdfObject};
+use justpdf_core::image::{decode_image, image_info};
+use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 
 /// A one-page document holding `extra` as objects 4, 5, … and, as the last
 /// object, an image stream with `dict` entries and `data`. Returns the
@@ -48,19 +48,24 @@ fn doc_with_image(extra: &[Vec<u8>], dict: &str, data: &[u8]) -> (PdfDocument, u
     (PdfDocument::from_bytes(out).unwrap(), n)
 }
 
-/// The RGB pixels of the image `dict` / `data`, with `extra` objects from 4.
-fn rgb(extra: &[&str], dict: &str, data: &[u8]) -> Vec<[u8; 3]> {
+/// The document of the image `dict` / `data`, with `extra` objects from 4, and
+/// the image's dictionary and data as read from it.
+fn image_in(extra: &[&str], dict: &str, data: &[u8]) -> (PdfDocument, PdfDict, Vec<u8>) {
     let extra: Vec<Vec<u8>> = extra.iter().map(|o| o.as_bytes().to_vec()).collect();
     let (doc, n) = doc_with_image(&extra, dict, data);
-    let PdfObject::Stream { dict, data } = doc
-        .resolve(&IndirectRef {
-            obj_num: n,
-            gen_num: 0,
-        })
-        .unwrap()
-    else {
+    let image = IndirectRef {
+        obj_num: n,
+        gen_num: 0,
+    };
+    let PdfObject::Stream { dict, data } = doc.resolve(&image).unwrap() else {
         panic!("not a stream")
     };
+    (doc, dict, data)
+}
+
+/// The RGB pixels of the image `dict` / `data`, with `extra` objects from 4.
+fn rgb(extra: &[&str], dict: &str, data: &[u8]) -> Vec<[u8; 3]> {
+    let (doc, dict, data) = image_in(extra, dict, data);
     let image = decode_image(&data, &dict, &doc).unwrap();
     image
         .to_rgb8()
@@ -322,4 +327,65 @@ fn a_depth_below_0_or_above_16_is_refused() {
         };
         assert!(decode_image(&data, &dict, &doc).is_err(), "bpc {bpc}");
     }
+}
+
+// ---- Entries given as references (#489) ------------------------------------
+
+#[test]
+fn the_size_depth_and_mask_entries_are_read_through_references() {
+    let rows = [0b1100_0000, 0, 0, 0b1100_0000];
+    for (value, by_reference) in [
+        ("10", "/Width 4 0 R /Height 2 /BitsPerComponent 1"),
+        ("10.0", "/Width 4 0 R /Height 2 /BitsPerComponent 1"),
+        ("2", "/Width 10 /Height 4 0 R /BitsPerComponent 1"),
+        ("1", "/Width 10 /Height 2 /BitsPerComponent 4 0 R"),
+        ("true", "/Width 10 /Height 2 /ImageMask 4 0 R"),
+    ] {
+        let by_reference = format!("{by_reference} /ColorSpace /DeviceGray");
+        let want = rgb(&[], &by_reference.replace("4 0 R", value), &rows);
+        assert_eq!(want[..3], [WHITE, WHITE, BLACK], "{by_reference}");
+        assert_eq!(
+            rgb(&[value], &by_reference, &rows),
+            want,
+            "{by_reference}, {value}"
+        );
+    }
+}
+
+#[test]
+fn image_info_reads_its_entries_through_references() {
+    let info = |extra: &[&str], entries: &str| {
+        let (doc, dict, _) = image_in(extra, entries, b"");
+        image_info(&dict, &doc)
+    };
+
+    let size = "/Width 4 0 R /Height 5 0 R";
+    let described =
+        format!("{size} /BitsPerComponent 6 0 R /ColorSpace 7 0 R /ImageMask 8 0 R /Filter");
+    for (filter, last) in [
+        ("9 0 R", "/DCTDecode"),
+        ("9 0 R", "[/FlateDecode /DCTDecode]"),
+        ("[/FlateDecode 9 0 R]", "/DCTDecode"),
+    ] {
+        let objects = ["10", "2", "4", "/DeviceCMYK", "false", last];
+        let info = info(&objects, &format!("{described} {filter}")).unwrap();
+        assert_eq!((info.width, info.height), (10, 2));
+        assert_eq!(info.bits_per_component, 4);
+        assert_eq!(info.color_space, b"DeviceCMYK");
+        assert_eq!(info.num_components, 4);
+        assert_eq!(
+            info.filter.as_deref(),
+            Some(&b"DCTDecode"[..]),
+            "{filter}, {last}"
+        );
+        assert!(!info.is_mask);
+    }
+
+    let stencil = info(&["10", "2", "true"], &format!("{size} /ImageMask 6 0 R")).unwrap();
+    assert!(stencil.is_mask);
+    assert_eq!(stencil.bits_per_component, 1);
+    assert_eq!(stencil.color_space, b"DeviceGray");
+
+    assert!(info(&["null", "2"], size).is_none());
+    assert!(info(&["10"], size).is_none());
 }

@@ -61,6 +61,7 @@ Rules read from the code (*inferred* unless marked).
 ## Cross-cutting invariants
 - [Decoder allocation](../invariant/decoder-allocation.md) — the predictor's row buffer, CCITT's lines and the decoded-size limit allocate for the data present; CCITT's per-line `/Columns` buffer and each stage holding its whole output do not yet (#472, #467).
 - [Integers written as reals](../invariant/integers-written-as-reals.md) — every `/DecodeParms` number is read with `get_i64` (#442).
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — `with_direct_filters` (#443); not yet the values inside a parameter dictionary (#514).
 - [Bit widths](../invariant/bit-widths.md) — the predictor's `/BitsPerComponent` below 1 reads as 8, and another value outside 1, 2, 4, 8, 16 is `StreamDecode` (#413).
 
 ## Blast radius
@@ -74,7 +75,7 @@ Rules read from the code (*inferred* unless marked).
 ## Known holes / open
 - An indirect `/Filter` or `/DecodeParms` is still ignored where the stream is decoded without a document: cross-reference streams (`xref/mod.rs`), form appearances (`form/appearance.rs`) and the font programs subsetting reads, which are then left whole (`writer/compress.rs`). Decryption looks for `/Crypt` among direct names only (`crypto/decrypt.rs`). The first three *inferred*. The other streams compression reads itself follow references since #138, and are taken as not readable where a reference leads to another or stands inside a parameter dictionary. Tracked: #514 (cross-reference streams, form appearances, decryption, and values inside the parameter dictionary). *Measured* by check-it, 2026-12-23, the same before and after #443:
   - In an encrypted document `[/Crypt /FlateDecode]` with `/DecodeParms 21 0 R` naming an array gives Flate the parameters of `/Crypt`, since decryption takes `/Crypt` out of the filters but its slot only out of a direct array.
-- `image::image_info` and `image::extract_jpeg_bytes` take no document, so they read a direct `/Filter` only (inferred). `image_info` is open in #489.
+- `image::extract_jpeg_bytes` takes no document, so it reads a direct `/Filter` only (inferred). Nothing in the workspace but its tests calls it (grep, 2026-12-28).
 - A trailing partial PNG predictor row is copied as it is, filter-type byte included and its filter not undone; MuPDF and pdf.js decode it (Reference behaviour). Tracked: #445
 - Tolerant decoding exists only as API; no feature uses it. The renderer's tolerance is swallowing errors (`unwrap_or_default`).
 - The decoded-size limit is per stream: the object-stream and font-program caches keep every decoded stream for the document's lifetime, so their total is bounded only by the number of streams (#161 left the total out of scope).

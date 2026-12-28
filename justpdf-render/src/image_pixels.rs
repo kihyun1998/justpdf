@@ -48,7 +48,7 @@ pub(crate) fn image_pixels(
     fill: [u8; 3],
     doc: &PdfDocument,
 ) -> Result<ImagePixels> {
-    if image::image_info(dict).is_some_and(|info| info.is_mask) {
+    if image::image_info(dict, doc).is_some_and(|info| info.is_mask) {
         let stencil = Coverage::stencil(dict, data, doc)?;
         let [r, g, b] = fill;
         let mut rgba = vec![0; stencil.alpha.len() * 4];

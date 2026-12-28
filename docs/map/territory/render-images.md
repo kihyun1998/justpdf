@@ -42,6 +42,7 @@ Read from the source and the issues cited; no decision record states it.
 ## Cross-cutting invariants
 - [Image pixel layout](../invariant/image-pixel-layout.md)
 - [Premultiplied pixels](../invariant/premultiplied-pixels.md)
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — whether an image is a stencil comes from `image_info`, which follows references (#489); `mask_stream` takes a reference only, as a stream has to be one.
 
 ## Blast radius
 - [Image decoding](image-decoding.md) — the decoded layout (`bpc`, `components`, packed or one byte per pixel) is read here without a check; if it changes, `Coverage` must follow, which reads `components` and `bpc` itself for its byte table.

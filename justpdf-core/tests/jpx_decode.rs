@@ -15,11 +15,12 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn doc() -> PdfDocument {
-    let objs: [&[u8]; 4] = [
+    let objs: [&[u8]; 5] = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
         b"1",
+        b"true",
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -391,4 +392,60 @@ fn the_files_own_colour_space_says_how_many_channels_are_colours() {
     assert_eq!(channels(17, &[device(b"DeviceRGB")]), (3, false));
     assert_eq!(channels(99, &[]), (3, false));
     assert_eq!(channels(16, &[device(b"DeviceGray")]), (3, false));
+}
+
+// ---- /Decode (#489) --------------------------------------------------------
+
+/// ISO 32000-1 §7.4.9: "Decode shall be ignored, except in the case where the
+/// image is treated as a mask".
+#[test]
+fn decode_counts_only_for_an_image_mask() {
+    let (_, _, gray) = pnm(&fixture("gray_lossless.pgm"));
+    let (_, _, rgb) = pnm(&fixture("rgb_lossless.ppm"));
+    let in_rgb = |samples: &[u8], of: fn(u8) -> u8| -> Vec<u8> {
+        samples.iter().flat_map(|&v| [of(v); 3]).collect()
+    };
+    let as_stored = in_rgb(&gray, |v| v);
+    let inverted = in_rgb(&gray, |v| 255 - v);
+    let decode = |channels: usize| -> (&'static [u8], PdfObject) {
+        let ranges = [1, 0].repeat(channels);
+        let values = ranges.into_iter().map(PdfObject::Integer).collect();
+        (b"Decode", PdfObject::Array(values))
+    };
+    let image_mask = |value: PdfObject| -> (&'static [u8], PdfObject) { (b"ImageMask", value) };
+    let by_reference = PdfObject::Reference(IndirectRef {
+        obj_num: 5,
+        gen_num: 0,
+    });
+    let gray_image = || vec![device(b"DeviceGray"), decode(1)];
+    for (name, fixture_name, entries, want) in [
+        (
+            "RGB",
+            "rgb_lossless.j2k",
+            vec![device(b"DeviceRGB"), decode(3)],
+            &rgb,
+        ),
+        ("gray", "gray_lossless.jp2", gray_image(), &as_stored),
+        (
+            "/ImageMask false",
+            "gray_lossless.jp2",
+            [gray_image(), vec![image_mask(PdfObject::Bool(false))]].concat(),
+            &as_stored,
+        ),
+        (
+            "/ImageMask true",
+            "gray_lossless.jp2",
+            [gray_image(), vec![image_mask(PdfObject::Bool(true))]].concat(),
+            &inverted,
+        ),
+        (
+            "/ImageMask 5 0 R",
+            "gray_lossless.jp2",
+            [gray_image(), vec![image_mask(by_reference)]].concat(),
+            &inverted,
+        ),
+    ] {
+        let image = decode_with(&fixture(fixture_name), &entries).unwrap();
+        assert!(image.to_rgb8() == *want, "{name}");
+    }
 }

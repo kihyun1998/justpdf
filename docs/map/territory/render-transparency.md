@@ -45,6 +45,7 @@ Read from the source and the issues cited; no decision record states it.
 - [Content stream recursion](../invariant/content-stream-recursion.md)
 - [resource name scope](../invariant/resource-scope.md)
 - [Premultiplied pixels](../invariant/premultiplied-pixels.md) — `pixmap_to_mask` reads them.
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — `dict_entry` (#129).
 
 ## Blast radius
 - [Render clipping](render-clipping.md) — `draw_mask` multiplies clip and soft mask byte for byte and caches the product by identity (`SharedMask::ptr_eq`); a clip that changed in place instead of being copied would reuse a stale product.

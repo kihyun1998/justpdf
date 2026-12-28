@@ -45,6 +45,7 @@ Nothing else is compared. Clauses to compare against: ISO 32000-2 §8.4 (graphic
 - [Resource name scope](../invariant/resource-scope.md) — `DocResources`, `Tf`.
 - [Hidden content keeps its state](../invariant/hidden-content-state.md) — every operator runs inside hidden sections.
 - [Content stream recursion](../invariant/content-stream-recursion.md) — `Interpreter::do_form` with `active_forms`, `MAX_FORM_DEPTH`, `MAX_REPEATED_FORM_COST`, `stack_floor`.
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — a form's `/Matrix`, read through `image::resolved`.
 
 ## Blast radius
 - [Text extraction](text-extraction.md) — takes each glyph's origin, size and width from here; a change in position or width changes word grouping and so [Reading order](reading-order.md), [Text output formats](text-output-formats.md) and [Text search](text-search.md).

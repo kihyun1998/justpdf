@@ -332,11 +332,10 @@ fn is_image_xobject(dict: &PdfDict) -> bool {
 
 fn can_become_jpeg(info: &ImageInfo, dict: &PdfDict, doc: &PdfDocument) -> bool {
     let entry = |key: &[u8]| image::resolved(dict.get(key), doc);
-    let stencil = entry(b"ImageMask").as_bool() == Some(true);
     let opacity_in_data = entry(b"SMaskInData").as_i64().is_some_and(|code| code != 0);
     let color_key = matches!(entry(b"Mask"), PdfObject::Array(_));
     let external_data = !matches!(entry(b"F"), PdfObject::Null);
-    !(stencil || info.has_smask || opacity_in_data || color_key || external_data)
+    !(info.is_mask || info.has_smask || opacity_in_data || color_key || external_data)
 }
 
 /// Should this image be skipped from re-encoding?
@@ -410,7 +409,7 @@ fn recompress_images(
     stats.images_found = image_entries.len();
 
     for (obj_num, dict, raw_data) in image_entries {
-        let info = match image::image_info(&dict) {
+        let info = match image::image_info(&dict, doc) {
             Some(info) => info,
             None => {
                 stats.images_skipped += 1;
@@ -852,7 +851,7 @@ fn convert_images_to_grayscale(
         .collect();
 
     for (obj_num, dict, raw_data) in image_entries {
-        let info = match image::image_info(&dict) {
+        let info = match image::image_info(&dict, doc) {
             Some(info) => info,
             None => continue,
         };

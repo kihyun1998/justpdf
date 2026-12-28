@@ -95,6 +95,7 @@ Measured 2026-10-30 at 88b2a08 with a scratch probe: `1 0 0 rg 100 100 50 50 re 
 ## Cross-cutting invariants
 - [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md)
 - [Page content assembly](../invariant/page-content-assembly.md)
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — `resolve_entry`.
 
 ## Blast radius
 - [Content stream parsing](content-stream-parsing.md) — the filter relies on `parse_content_stream` and `write_content` round-tripping every operator it keeps; a lossy change there alters content outside the areas.

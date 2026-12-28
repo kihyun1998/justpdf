@@ -1,10 +1,12 @@
+#[path = "common/pdf.rs"]
+mod pdf;
 #[path = "common/stream.rs"]
 mod stream;
 
-use justpdf_core::JustPdfError;
 use justpdf_core::image::{decode_image, rgba_len};
-use justpdf_core::object::{PdfDict, PdfObject};
+use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::stream::{decode_stream, decode_stream_cow, decode_stream_tolerant};
+use justpdf_core::{JustPdfError, PdfDocument};
 use stream::{MIB, empty_doc, filtered, image, zlib_of};
 
 const FLOOR: usize = 100 * MIB;
@@ -254,6 +256,28 @@ fn image_data_past_the_image_size_is_refused() {
     let dict = image(RGB_W, RGB_H, b"DeviceRGB", 8, &["FlateDecode"]);
     assert_refused(
         decode_image(&data, &dict, &empty_doc()).map(|img| img.data),
+        "FlateDecode",
+        RGB_LEN,
+    );
+}
+
+#[test]
+fn a_colour_space_named_by_reference_limits_as_the_name_does() {
+    let doc = PdfDocument::from_bytes(pdf::pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [] /Count 0 >>"),
+        (3, "/DeviceRGB"),
+    ]))
+    .unwrap();
+    let data = zlib_of(&[0], RGB_LEN + 1);
+    let mut dict = image(RGB_W, RGB_H, b"DeviceRGB", 8, &["FlateDecode"]);
+    let name = IndirectRef {
+        obj_num: 3,
+        gen_num: 0,
+    };
+    dict.insert(b"ColorSpace".to_vec(), PdfObject::Reference(name));
+    assert_refused(
+        decode_image(&data, &dict, &doc).map(|img| img.data),
         "FlateDecode",
         RGB_LEN,
     );

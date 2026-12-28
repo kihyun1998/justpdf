@@ -331,6 +331,35 @@ fn an_smask_in_colour_hides_where_it_is_black() {
 }
 
 #[test]
+fn an_image_whose_entries_are_references_is_drawn_as_if_they_were_direct() {
+    let left_0 = packed(&[0, 0, 0, 0, 1, 1, 1, 1], 1, 8);
+    let black_white = [[0; 3], [0; 3], WHITE, WHITE];
+    let gray = "/Width 8 /Height 8 /BitsPerComponent 1 /ColorSpace /DeviceGray";
+    for (entries, value, expected) in [
+        ("/Width 8 /Height 8 /ImageMask 6 0 R", "true", LEFT_RED),
+        (&gray.replace("/Width 8", "/Width 6 0 R"), "8", black_white),
+        (
+            &gray.replace("/Height 8", "/Height 6 0 R"),
+            "8",
+            black_white,
+        ),
+        (
+            &gray.replace("/BitsPerComponent 1", "/BitsPerComponent 6 0 R"),
+            "1",
+            black_white,
+        ),
+    ] {
+        let dict = format!("/Type /XObject /Subtype /Image {entries} /Filter /ASCIIHexDecode");
+        let doc = page(
+            "<< /XObject << /Im0 5 0 R >> >>",
+            "1 0 0 rg q 100 0 0 100 0 0 cm /Im0 Do Q",
+            vec![Stream(&dict, &left_0), Plain(value)],
+        );
+        assert_eq!(across(&doc), expected, "{entries}");
+    }
+}
+
+#[test]
 fn a_mask_is_read_through_its_decode_array() {
     let left_0 = packed(&[0, 0, 0, 0, 1, 1, 1, 1], 1, 8);
     let stencil = image_dict(8, 8, "/ImageMask true /Decode [1 0]");
@@ -866,4 +895,27 @@ fn the_opacity_inside_a_jpx_image_overrides_the_soft_mask() {
     };
     assert!(!drawn(""));
     assert!(drawn("/SMaskInData 1"));
+}
+
+/// ISO 32000-1 §7.4.9: a JPX image has a `/Decode` only as an image mask.
+#[test]
+fn the_decode_of_a_jpx_image_or_soft_mask_is_not_applied() {
+    let colours = |entries| svg_image(&jp2_page(entries, "", vec![])).rgba;
+    assert!(colours("/Decode [1 0 1 0 1 0]") == colours(""));
+
+    let gray_jp2 =
+        include_bytes!("../../justpdf-core/tests/fixtures/jpx/gray_lossless.jp2").as_slice();
+    let under_smask = |decode: &str| {
+        let smask = format!(
+            "/Type /XObject /Subtype /Image /Width 29 /Height 23 /ColorSpace /DeviceGray /Filter [/ASCIIHexDecode /JPXDecode] {decode}"
+        );
+        let doc = jp2_page("/SMask 6 0 R", "", vec![Stream(&smask, &hex(gray_jp2))]);
+        svg_image(&doc).rgba
+    };
+    let plain = under_smask("");
+    assert!(
+        plain.iter().any(|p| p[3] != 255),
+        "the soft mask is not used"
+    );
+    assert!(under_smask("/Decode [1 0]") == plain);
 }

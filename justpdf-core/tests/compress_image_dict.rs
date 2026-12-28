@@ -312,3 +312,46 @@ fn a_reencoded_image_drops_the_keys_that_describe_the_old_data() {
         }
     }
 }
+
+#[test]
+fn the_decode_of_a_jpeg_2000_image_is_not_applied() {
+    let entries = format!("/Subtype /Image /Width 29 /Height 23 {JPX_FILTERS}");
+    let inverting = format!("{entries} /Decode [1 0 1 0 1 0]");
+    for (stage, _) in STAGES {
+        let (_, plain, _) = run(stage, &entries, &jpx_29_by_23(), &[]);
+        let (_, after, stats) = run(stage, &inverting, &jpx_29_by_23(), &[]);
+        assert_reencoded(stage, &stats);
+        assert!(after == plain, "{stage:?}: {:?}", after.0);
+    }
+}
+
+#[test]
+fn an_image_whose_size_and_depth_are_references_is_reencoded_as_if_they_were_direct() {
+    let by_reference = RGB_IMAGE
+        .replace("/Width 64", "/Width 8 0 R")
+        .replace("/Height 64", "/Height 8 0 R")
+        .replace("/BitsPerComponent 8", "/BitsPerComponent 9 0 R");
+    for (stage, _) in STAGES {
+        let (_, direct, _) = run(stage, RGB_IMAGE, &red_samples(), &[]);
+        let others = [(8, "64"), (9, "8")];
+        let (_, after, stats) = run(stage, &by_reference, &red_samples(), &others);
+        assert_reencoded(stage, &stats);
+        assert!(after == direct, "{stage:?}: {:?}", after.0);
+    }
+}
+
+#[test]
+fn a_cmyk_image_is_not_recompressed_however_its_space_is_named() {
+    let samples = format!("{}>", "00FFFF00".repeat(64 * 64));
+    for color_space in ["/DeviceCMYK", "9 0 R"] {
+        let entries = RGB_IMAGE.replace("/DeviceRGB", color_space);
+        let others = [(9, "/DeviceCMYK")];
+        let (before, after, stats) = run(Stage::Recompress, &entries, &samples, &others);
+        assert!(after == before, "{color_space}: {:?}", after.0);
+        assert_eq!(
+            (stats.images_recompressed, stats.images_skipped),
+            (0, 1),
+            "{color_space}"
+        );
+    }
+}
