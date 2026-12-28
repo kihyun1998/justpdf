@@ -242,7 +242,10 @@ pub fn read_page_labels(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
             None => String::new(),
         };
 
-        let logical_start = label_dict.get_i64(b"St").unwrap_or(1);
+        let logical_start = label_dict
+            .get_i64(b"St")
+            .filter(|start| *start <= i64::from(i32::MAX))
+            .unwrap_or(1);
 
         ranges.push(PageLabelRange {
             start_page: *page_index as usize,
@@ -276,7 +279,7 @@ pub fn label_for_page(ranges: &[PageLabelRange], page_index: usize) -> String {
     };
 
     let offset = (page_index - range.start_page) as i64;
-    let value = range.logical_start + offset;
+    let value = range.logical_start.saturating_add(offset);
 
     let numeric_part = match range.style {
         PageLabelStyle::Decimal => value.to_string(),
@@ -296,7 +299,8 @@ pub fn label_for_page(ranges: &[PageLabelRange], page_index: usize) -> String {
 
 /// Convert a positive integer to a Roman numeral string.
 ///
-/// If `value` is zero or negative, returns the empty string.
+/// If `value` is zero or negative, returns the empty string. Whole millions
+/// are left out, so 1,000,004 is `IV`.
 pub fn to_roman(value: i64, uppercase: bool) -> String {
     if value <= 0 {
         return String::new();
@@ -319,7 +323,7 @@ pub fn to_roman(value: i64, uppercase: bool) -> String {
     ];
 
     let mut result = String::new();
-    let mut remaining = value;
+    let mut remaining = value % 1_000_000;
 
     for &(threshold, symbol) in TABLE {
         while remaining >= threshold {
@@ -488,6 +492,13 @@ mod tests {
         assert_eq!(to_roman(-5, true), "");
     }
 
+    #[test]
+    fn test_to_roman_leaves_out_the_millions() {
+        assert_eq!(to_roman(999_999, true).len(), 1005);
+        assert_eq!(to_roman(3_000_004, true), "IV");
+        assert_eq!(to_roman(i64::MAX, true).len(), 782);
+    }
+
     // -- Alpha conversion tests ---------------------------------------------
 
     #[test]
@@ -563,6 +574,28 @@ mod tests {
         let ranges = vec![PageLabelRange::new(0, PageLabelStyle::Decimal).with_logical_start(5)];
         assert_eq!(label_for_page(&ranges, 0), "5");
         assert_eq!(label_for_page(&ranges, 3), "8");
+    }
+
+    #[test]
+    fn test_label_for_page_stops_at_the_largest_number() {
+        let ranges =
+            vec![PageLabelRange::new(0, PageLabelStyle::Decimal).with_logical_start(i64::MAX)];
+        assert_eq!(label_for_page(&ranges, 1), i64::MAX.to_string());
+    }
+
+    #[test]
+    fn test_a_start_past_the_32_bit_range_reads_as_1() {
+        let read_back = |start: i64| {
+            let doc = PdfDocument::from_bytes(make_test_pdf(1)).unwrap();
+            let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+            let range = PageLabelRange::new(0, PageLabelStyle::Decimal).with_logical_start(start);
+            set_page_labels(&mut modifier, &[range]).unwrap();
+            let doc = PdfDocument::from_bytes(modifier.build().unwrap()).unwrap();
+            read_page_labels(&doc).unwrap()[0].logical_start
+        };
+        assert_eq!(read_back(i64::from(i32::MAX)), i64::from(i32::MAX));
+        assert_eq!(read_back(i64::from(i32::MAX) + 1), 1);
+        assert_eq!(read_back(i64::MAX), 1);
     }
 
     #[test]

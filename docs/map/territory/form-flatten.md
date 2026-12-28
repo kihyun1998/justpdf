@@ -23,7 +23,7 @@ Draws each widget's normal appearance into its page's content, removes every wid
 - **Every `/Widget` is removed** from `/Annots` on every page whose `/Annots` resolves to an array, drawn or not. Hidden and NoView widgets (`placement::is_hidden`) are removed without being drawn. Other annotations stay. Until #40 a page whose widgets had no usable appearance kept them (measured, #40).
 - **Not looked at**: the widget's `/OC`, its Print flag, NoZoom and NoRotate (inferred). The renderer skips an annotation whose `/OC` is hidden (`oc_entry_visible` in `render_annotations`); flatten draws it into the page as visible content.
 - The field objects stay in the modifier after `/AcroForm` is removed; only `garbage_collect` drops them.
-- **Bounds on input**: one pass over each page's `/Annots`; the work is the number of widgets.
+- **Bounds on input**: one pass over each page's `/Annots`. Each page a widget is drawn on also gets its own copy of its `/Resources`, so inherited resources are written once per page: an 840 KB file with 4,000 pages and as many shared fonts came out as 205 MB in 16.6 s (*measured* 2026-12-28, release). Tracked: #529
 
 ## Code
 - `justpdf-core/src/form/flatten.rs` — `flatten_form`, `object_at`, `direct`, `effective_resources`, `xobject_names`, `free_name`, `with_xobjects`, `add_drawn_content`

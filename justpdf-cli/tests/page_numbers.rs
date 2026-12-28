@@ -1,5 +1,10 @@
 //! Integration tests for 1-based page options: `text --page`, `render --page`, `split --pages`.
 
+#[path = "../../justpdf-core/tests/common/pdf.rs"]
+mod pdf;
+#[path = "../../justpdf-core/tests/common/shared_nodes.rs"]
+mod shared_nodes;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -110,4 +115,49 @@ fn split_range_starting_at_zero_is_rejected() {
         stderr(&out)
     );
     assert!(!output.exists());
+}
+
+#[test]
+fn render_page_past_the_end_reports_one_based_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = one_page_pdf();
+    let png = dir.path().join("page.png");
+    let out = justpdf(&[
+        "render".as_ref(),
+        pdf.as_os_str(),
+        "--page".as_ref(),
+        "99".as_ref(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ]);
+    assert_rejected(&out);
+    assert!(
+        stderr(&out).contains("Page 99 out of range (total: 1)"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!png.exists());
+}
+
+#[test]
+fn render_page_finds_a_page_of_a_tree_with_shared_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("shared.pdf");
+    std::fs::write(&input, pdf::pdf(&shared_nodes::shared_node_page_tree())).unwrap();
+    let last = shared_nodes::PAGES.to_string();
+    for format in ["png", "svg"] {
+        let output = dir.path().join(format!("page.{format}"));
+        let out = justpdf(&[
+            "render".as_ref(),
+            input.as_os_str(),
+            "--page".as_ref(),
+            last.as_ref(),
+            "--format".as_ref(),
+            format.as_ref(),
+            "-o".as_ref(),
+            output.as_os_str(),
+        ]);
+        assert!(out.status.success(), "{format}: {}", stderr(&out));
+        assert!(output.exists(), "{format}");
+    }
 }

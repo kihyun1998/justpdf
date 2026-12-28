@@ -429,6 +429,18 @@ fn cmd_info(file: &Path, password: Option<&str>) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+fn page_numbered(
+    number: NonZeroUsize,
+    found: justpdf_core::Result<justpdf_core::page::PageInfo>,
+) -> Result<justpdf_core::page::PageInfo, Box<dyn std::error::Error>> {
+    found.map_err(|e| match e {
+        justpdf_core::JustPdfError::PageOutOfRange { count, .. } => {
+            format!("Page {number} out of range (total: {count})").into()
+        }
+        e => e.into(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // text
 // ---------------------------------------------------------------------------
@@ -454,12 +466,10 @@ fn cmd_text(
     };
 
     if let Some(page_num) = page {
-        let page_info = match justpdf_core::page::get_page(&doc, page_num.get() - 1) {
-            Err(justpdf_core::JustPdfError::PageOutOfRange { count, .. }) => {
-                return Err(format!("Page {page_num} out of range (total: {count})").into());
-            }
-            result => result?,
-        };
+        let page_info = page_numbered(
+            page_num,
+            justpdf_core::page::get_page(&doc, page_num.get() - 1),
+        )?;
         let page_text = justpdf_core::text::extract_page_text(&doc, &page_info)?;
         print!(
             "{}",
@@ -492,20 +502,21 @@ fn cmd_render(
     password: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let doc = open_doc(file, password)?;
-    let pages = justpdf_core::page::collect_pages(&doc)?;
-
-    let render_indices: Vec<usize> = if all {
-        (0..pages.len()).collect()
+    let pages: Vec<(usize, justpdf_core::page::PageInfo)> = if all {
+        justpdf_core::page::collect_pages(&doc)?
+            .into_iter()
+            .enumerate()
+            .collect()
     } else {
-        vec![page.get() - 1]
+        let idx = page.get() - 1;
+        vec![(
+            idx,
+            page_numbered(page, justpdf_core::page::find_page(&doc, idx))?,
+        )]
     };
 
-    for &idx in &render_indices {
-        if idx >= pages.len() {
-            return Err(format!("Page {} out of range (total: {})", idx + 1, pages.len()).into());
-        }
-
-        let page_info = &pages[idx];
+    for (idx, page_info) in &pages {
+        let idx = *idx;
         let output_path = if all {
             let dir = output.as_deref().unwrap_or(Path::new("."));
             dir.join(format!("page_{:03}.{}", idx + 1, format))

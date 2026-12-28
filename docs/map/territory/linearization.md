@@ -42,6 +42,6 @@ Rules read from the code (*inferred* unless marked).
 ## Known holes / open
 - The write side (`linearize_pdf`) is public but not called from product code, and the CLI has no linearize command (`rg -i lineari justpdf-cli` finds nothing, 2026-10-30).
 - Hint table header layout and missing sections, on both sides. Decided in #56: fix both to the 13-item layout with all sections, a minimal shared object table and `/S`, verified against an independent producer or reader. Tracked: #56
-- `parse_hint_tables` adds numbers of the hint data unchecked (`min_objects + delta`, `min_page_length + delta`, the running offset), so a crafted hint stream with a valid `/N` panics a debug build and wraps without overflow checks (*measured* 2026-12-28, before and after #516; not tracked).
+- `parse_hint_tables` adds numbers of the hint data unchecked (`min_objects + delta`, `min_page_length + delta`, the running offset), so a crafted hint stream with a valid `/N` panics a debug build and wraps without overflow checks (*measured* 2026-12-28, before and after #516). Tracked: #56.
 - The first-page section holds every page (above). Tracked: #56
 - Whether the first-page xref may be omitted is an open spec question (#56 out of scope).

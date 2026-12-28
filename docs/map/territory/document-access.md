@@ -54,7 +54,7 @@ Rules read from the code (*inferred* unless marked).
 - [Facade](facade.md), [Language bindings](language-bindings.md) — a signature change to `open`, `from_bytes`, `open_mmap` or `authenticate` reaches them.
 
 ## Known holes / open
-- The other readers take an object the file does not hold for an absent one, where `resolve` returned an error before #109: annotations, forms, signature detection, outlines, page labels, layers, embedded files, output intents, and page content in text extraction and rendering (*measured* 2026-12-24 for text, annotations, forms and signature detection; the rest inferred).
+- The other readers take an object the file does not hold for an absent one, where `resolve` returned an error before #109: annotations, forms, signature detection, outlines, page labels, layers, embedded files, output intents, and page content in text extraction and rendering (*measured* 2026-12-24 for text, annotations, forms and signature detection; the rest inferred). Tracked for signatures: #530
 - An object the xref places at a wrong offset, but which is only inside an object stream, resolves to `Null`: the header scan does not open streams (inferred). The same goes for a header the scan misses (the rule is in [Repair](repair.md)).
 - `resolve` calls from several threads are serialised, because a cache hit takes the write lock and scans the LRU order (inferred: a candidate bottleneck for parallel rendering, not measured).
 - `is_plain_document_metadata` calls `resolve` on the catalog while loading an object. If the catalog itself were an XML metadata stream under `/EncryptMetadata false`, the two calls would recurse without end (inferred from the code, not reproduced).

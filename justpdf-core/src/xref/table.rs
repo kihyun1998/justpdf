@@ -148,8 +148,6 @@ pub fn parse_xref_table(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEnt
             let offset_val: u64 = offset_str.parse().unwrap_or(0);
             let gen_val: u16 = gen_str.parse().unwrap_or(0);
 
-            let obj_num = start_obj + i;
-
             let entry = match type_char {
                 b'n' if offset_str.parse() == Ok(0u64) => XrefEntry::Free {
                     next_free: 0,
@@ -171,7 +169,9 @@ pub fn parse_xref_table(data: &[u8], offset: usize) -> Result<(Vec<(u32, XrefEnt
                 }
             };
 
-            entries.push((obj_num, entry));
+            if let Some(obj_num) = start_obj.checked_add(i) {
+                entries.push((obj_num, entry));
+            }
         }
     }
 
@@ -290,6 +290,23 @@ mod tests {
             .map(|(_, entry)| entry.defined_generation())
             .collect();
         assert_eq!(generations, [None, Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn test_an_entry_whose_object_number_does_not_fit_is_skipped() {
+        let xref_data = b"xref\n\
+            4294967295 3\n\
+            0000000100 00000 n \r\n\
+            0000000200 00000 n \r\n\
+            0000000300 00000 n \r\n\
+            7 1\n\
+            0000000400 00000 n \r\n\
+            trailer\n\
+            << /Size 8 >>";
+
+        let (entries, _) = parse_xref_table(xref_data, 0).unwrap();
+        let numbers: Vec<u32> = entries.iter().map(|(num, _)| *num).collect();
+        assert_eq!(numbers, [u32::MAX, 7]);
     }
 
     #[test]

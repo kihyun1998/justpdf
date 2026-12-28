@@ -12,13 +12,14 @@ From reading the source; no record governs it.
 - **A range**: `/S` (an unknown name is no numbering), `/P` decoded lossily — [Text string encoding](../invariant/text-string-encoding.md) — and `/St`, default 1. A negative key is cast to `usize` and so becomes a range no page reaches (inferred).
 - **`label_for_page`**: the last range starting at or before the index; no ranges, or none before the index, gives `index + 1`. The number is `/St + (index − start)`; roman and letters give the empty string for values below 1.
 - **Writing** (`set_page_labels`): a new indirect number tree with one sorted `/Nums` array, `/S` when there is a style, `/P` as the Rust string's UTF-8 bytes when non-empty, `/St` when not 1; the catalog's `/PageLabels` points at it. A catalog missing from the modifier, or not a dictionary, is reported as `FormError`.
-- **Bounds on input**: kids are counted by the visit budget; a node past the shared nesting limit, kids written inside their parent counted, is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A `/Nums` value that is a reference is charged as a value there. **`/St` is not bounded**: `to_roman` writes one `M` per thousand, so its output grows linearly with the value (measured 2026-10-30 at 88b2a08, scratch probe: `to_roman(2_000_000)` is 2,000 characters; a file's `/St` of 10¹² would ask for 10⁹), and `/St + offset` can overflow `i64`: `/St 9223372036854775807` panics a debug build on the range's second page, and so does `/St 99999999999999999999`, which read as the default 1 until the getters took a real in #516 (*measured* 2026-12-28).
+- **Bounds on input**: kids are counted by the visit budget; a node past the shared nesting limit, kids written inside their parent counted, is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A `/Nums` value that is a reference is charged as a value there. **A `/St` above `i32::MAX` reads as the default 1**, `/St + offset` stops at `i64::MAX`, and `to_roman` leaves out whole millions, so a roman label has at most 999 `M`s (`test_a_start_past_the_32_bit_range_reads_as_1`, `test_label_for_page_stops_at_the_largest_number`, `test_to_roman_leaves_out_the_millions`). Until 2026-12-28 `/St 9223372036854775807` panicked a debug build on the range's second page and gave a negative label in release, and `to_roman(1_000_000_000)` was 1,000,000 characters (*measured*).
 
 ## Code
 - `justpdf-core/src/page_label.rs` — `PageLabelStyle`, `PageLabelRange`, `parse_number_tree`, `build_nums_array`, `read_page_labels`, `label_for_page`, `to_roman`, `to_alpha`, `set_page_labels`
 
 ## Reference behaviour
-**None.** Clause to compare against: ISO 32000-2 §12.4.2.
+- PDFium (`cpdf_pagelabel.cpp`, main, read 2026-12-28) reads `/St` as a 32-bit integer and takes a roman number modulo 1,000,000, as `to_roman` does here. pdf.js (`catalog.js`, master, read 2026-12-28) throws for a `/St` that is not an integer of at least 1.
+- Clause to compare against: ISO 32000-2 §12.4.2 (not read).
 
 ## Cross-cutting invariants
 - [Text string encoding](../invariant/text-string-encoding.md)
@@ -32,6 +33,5 @@ From reading the source; no record governs it.
 
 ## Known holes / open
 - Ranges sharing a very large value are dropped past the budget, without an error, and their pages take the label of the range before (inferred; [Tree traversal cycles](../invariant/tree-traversal-cycles.md)).
-- A large `/St` makes `label_for_page` build a roman numeral as long as `/St / 1000`, and `/St + offset` can overflow (above; not tracked).
 - Page edits do not move labels; merging drops them (inferred).
 - Prefixes are written as BOM-less UTF-8 and read as lossy UTF-8. Tracked: #33

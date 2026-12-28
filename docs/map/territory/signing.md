@@ -55,7 +55,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 ## Known holes / open
 - CLI `sign` does not sign. Tracked: #181 (keys and certificates), #181 (PKCS#12), #309 (`--timestamp-url`).
 - Encrypted documents cannot be signed (above).
-- An indirect `/AcroForm` or `/Annots` that cannot be read counts as absent, whatever the error (`defined` in `link_field`), so signing writes a new one without the existing fields or annotations (*measured* 2026-12-24 for an object the file does not hold).
+- An indirect `/AcroForm` or `/Annots` that cannot be read counts as absent, whatever the error (`defined` in `link_field`), so signing writes a new one without the existing fields or annotations (*measured* 2026-12-24 for an object the file does not hold). Tracked: #530
 - A page object listed twice in the page tree gets one widget that shows on both pages (*measured* in review, 2026-11-01).
 - The highest object number, when it is a free entry, is used again for the first new object, which ISO 32000-1 §7.5.4 forbids; `DocumentModifier` numbers the same way (*measured* in review: justpdf and `pdfsig` accept the result).
 - The CMS signingTime is a UTCTime for every year; RFC 5652 asks for GeneralizedTime from 2050 (inferred).
