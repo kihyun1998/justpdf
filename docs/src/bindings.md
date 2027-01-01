@@ -27,7 +27,7 @@ const png = doc.renderPage(0, 150);
 ## WebAssembly
 
 ```javascript
-import init, { WasmDocument } from 'justpdf-wasm';
+import init, { WasmDocument } from '@kihyun1998/justpdf-wasm';
 
 await init();
 const doc = new WasmDocument(new Uint8Array(buffer));
@@ -35,7 +35,7 @@ console.log(doc.page_count);
 const png = doc.render_page_png(0, 150);
 ```
 
-For PDF compression in the browser, use `justpdf-compress-wasm` instead.
+For PDF compression in the browser, use `@kihyun1998/justpdf-compress-wasm` instead.
 
 ## C FFI
 

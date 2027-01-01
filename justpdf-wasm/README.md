@@ -4,6 +4,12 @@
 
 WebAssembly bindings for the justpdf PDF engine.
 
+## Install
+
+```bash
+npm install @kihyun1998/justpdf-wasm
+```
+
 ## Build
 
 ```bash
@@ -20,7 +26,7 @@ wasm-pack build --target nodejs
 ## Usage (JavaScript)
 
 ```javascript
-import init, { WasmDocument } from './pkg/justpdf_wasm.js';
+import init, { WasmDocument } from '@kihyun1998/justpdf-wasm';
 
 await init();
 
@@ -48,3 +54,7 @@ const rotation = doc.page_rotation(0);
 ```
 
 `page_width` and `page_height` are those of the visible box (CropBox, else MediaBox) before rotation. Where `page_rotation` gives 90 or 270, the rendered image is `page_height` wide and `page_width` tall: a 600 × 200 page with a rotation of 90 renders 200 × 600 at 72 dpi.
+
+## License
+
+MIT or Apache-2.0. The `.wasm` file also holds Adobe's predefined CMaps (BSD-3-Clause) and the URW base 35 fonts (SIL OFL 1.1); their licences are in the npm package as `LICENSE-ADOBE-CMAPS.md` and `LICENSE-URW-FONTS.txt`.

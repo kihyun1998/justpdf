@@ -1,0 +1,53 @@
+name: publish-wasm
+
+on:
+  push:
+    tags:
+      - "wasm-v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: publish @kihyun1998/justpdf-wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the crate version
+        run: |
+          tag="${GITHUB_REF_NAME#wasm-v}"
+          crate="$(grep -m1 '^version' justpdf-wasm/Cargo.toml | cut -d '"' -f 2)"
+          if [ "$tag" != "$crate" ]; then
+            echo "tag $GITHUB_REF_NAME does not match justpdf-wasm $crate" >&2
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: justpdf-wasm
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.15.0 --locked
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Build
+        run: scripts/pack-wasm.sh
+
+      - name: npm 11.5.1 or later for trusted publishing
+        run: npm install -g npm@latest
+
+      - name: Publish
+        working-directory: justpdf-wasm/pkg
+        run: npm publish --access public
