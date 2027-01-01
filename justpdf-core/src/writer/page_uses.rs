@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::content::inline_image::is_stencil;
 use crate::content::interpret::{MAX_REPEATED_FORM_COST, RepeatBudget, Show, repeat_cost};
 use crate::content::path::{PathEnd, is_construction};
 use crate::content::{ContentOp, Operand, parse_content_stream};
@@ -799,10 +800,5 @@ impl<'w> Reader<'w> {
 }
 
 fn is_inline_stencil(operand: &Operand) -> bool {
-    let Operand::InlineImage { dict, .. } = operand else {
-        return false;
-    };
-    dict.iter().any(|(key, value)| {
-        matches!(key.as_slice(), b"IM" | b"ImageMask") && *value == Operand::Bool(true)
-    })
+    matches!(operand, Operand::InlineImage { dict, .. } if is_stencil(dict))
 }

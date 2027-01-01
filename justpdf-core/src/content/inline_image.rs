@@ -147,17 +147,16 @@ fn widest_end(ends: &[usize], data: &[u8], ei: usize) -> Option<usize> {
 
 fn data_sizes(dict: &Entries) -> Vec<usize> {
     let number = |short: &[u8], full: &[u8]| entry(dict, short, full).map(Operand::as_i64);
-    let (bits, components): (_, &[usize]) =
-        if entry(dict, b"IM", b"ImageMask") == Some(&Operand::Bool(true)) {
-            (1, &[1])
-        } else {
-            let bits = match number(b"BPC", b"BitsPerComponent") {
-                None => 8,
-                Some(Some(bits @ (1 | 2 | 4 | 8 | 16))) => bits as usize,
-                Some(_) => return Vec::new(),
-            };
-            (bits, component_counts(entry(dict, b"CS", b"ColorSpace")))
+    let (bits, components): (_, &[usize]) = if is_stencil(dict) {
+        (1, &[1])
+    } else {
+        let bits = match number(b"BPC", b"BitsPerComponent") {
+            None => 8,
+            Some(Some(bits @ (1 | 2 | 4 | 8 | 16))) => bits as usize,
+            Some(_) => return Vec::new(),
         };
+        (bits, component_counts(entry(dict, b"CS", b"ColorSpace")))
+    };
     let side = |short: &[u8], full: &[u8]| {
         let side = usize::try_from(number(short, full)??).ok()?;
         (side > 0).then_some(side)
@@ -185,6 +184,10 @@ fn component_counts(color_space: Option<&Operand>) -> &'static [usize] {
         Some(b"CMYK" | b"DeviceCMYK") => &[4],
         _ => &[1, 3, 4],
     }
+}
+
+pub(crate) fn is_stencil(dict: &Entries) -> bool {
+    entry(dict, b"IM", b"ImageMask") == Some(&Operand::Bool(true))
 }
 
 fn entry<'d>(dict: &'d Entries, short: &[u8], full: &[u8]) -> Option<&'d Operand> {

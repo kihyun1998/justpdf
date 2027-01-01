@@ -1,4 +1,4 @@
-mod inline_image;
+pub(crate) mod inline_image;
 pub(crate) mod interpret;
 mod operator;
 pub(crate) mod path;

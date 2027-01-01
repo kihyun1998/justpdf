@@ -221,6 +221,30 @@ fn a_pattern_goes_with_the_text_it_painted_and_stays_for_a_stencil() {
 }
 
 #[test]
+fn an_inline_image_that_says_twice_whether_it_is_a_stencil_is_what_it_says_last() {
+    let resources = "/Resources << /Pattern << /P 15 0 R >> >>";
+    let page = format!("/Contents 4 0 R {REDACTED} {resources}");
+    let other = format!("/Contents 5 0 R {resources}");
+    for (keys, is_stencil) in [
+        ("/IM true /ImageMask false", false),
+        ("/ImageMask true /IM false", false),
+        ("/IM false /ImageMask true", true),
+        ("/ImageMask false /IM true", true),
+    ] {
+        let image = format!("BI /W 8 /H 1 /BPC 1 /CS /G {keys} ID a EI");
+        let drawn = format!("/Pattern cs /P scn q 50 0 0 50 0 0 cm {image} Q");
+        let objects = [
+            (4, stream("", "/Pattern cs /P scn 0 0 200 200 re f")),
+            (5, stream("", &drawn)),
+            (15, tiling("", &painted())),
+        ];
+        let source = source("", "", &[&page, &other], &objects);
+        let output = PdfDocument::from_bytes(built(&source, &[0])).unwrap();
+        assert_eq!(holds(&output, ERASED), is_stencil, "{keys}");
+    }
+}
+
+#[test]
 fn the_group_of_a_soft_mask_nothing_is_painted_under_goes_and_the_rest_of_the_state_stays() {
     let state = "<< /ca 0.5 /SMask << /S /Luminosity /G 16 0 R >> >>";
     let group = form("/Group << /S /Transparency /CS /DeviceGray >>", &painted());
