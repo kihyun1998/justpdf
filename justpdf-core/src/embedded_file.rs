@@ -210,6 +210,22 @@ pub fn read_embedded_files(doc: &PdfDocument) -> Result<Vec<FileSpec>> {
     Ok(file_specs)
 }
 
+fn array_at(
+    doc: &PdfDocument,
+    node: &PdfDict,
+    key: &[u8],
+    budget: &mut VisitBudget,
+) -> Result<Option<Vec<PdfObject>>> {
+    let Some(value) = node.get(key) else {
+        return Ok(None);
+    };
+    let value = budget.value(value, |r| doc.resolve_without_data(r))?;
+    Ok(match value {
+        Some(PdfObject::Array(items)) => Some(items),
+        _ => None,
+    })
+}
+
 /// Recursively collect FileSpec values from a name tree node.
 /// `ancestors` holds the nodes above `node`; a kid naming one is skipped, and
 /// a kid nested too deep is `LimitExceeded`.
@@ -222,8 +238,7 @@ fn collect_name_tree_values(
     out: &mut Vec<FileSpec>,
 ) -> Result<()> {
     // Leaf node: /Names array of [name1, value1, name2, value2, ...]
-    if let Some(names_arr) = node.get_array(b"Names") {
-        let pairs: Vec<PdfObject> = names_arr.to_vec();
+    if let Some(pairs) = array_at(doc, node, b"Names", budget)? {
         let mut i = 0;
         while i + 1 < pairs.len() {
             // pairs[i] is the name key (string), pairs[i+1] is the value (dict or ref)
@@ -238,8 +253,7 @@ fn collect_name_tree_values(
     }
 
     // Intermediate node: /Kids array of child node references
-    if let Some(kids_arr) = node.get_array(b"Kids") {
-        let kids: Vec<PdfObject> = kids_arr.to_vec();
+    if let Some(kids) = array_at(doc, node, b"Kids", budget)? {
         for kid in &kids {
             if let PdfObject::Reference(r) = kid {
                 if ancestors.contains(r) {

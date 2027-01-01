@@ -42,7 +42,9 @@ pub use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 
 // Re-export the builder API
 pub use justpdf_core::font::{Font, FontEmbedding, FontProgram};
-pub use justpdf_core::writer::{DocumentBuilder, DocumentModifier, PageBuilder, UnreadableObject};
+pub use justpdf_core::writer::{
+    DocumentBuilder, DocumentMerger, DocumentModifier, PageBuilder, UnreadableObject,
+};
 pub use justpdf_core::writer::{embed_jpeg, embed_png, embed_rgb, merge_documents};
 
 // Re-export render types
@@ -673,24 +675,29 @@ fn page_edit(result: justpdf_core::Result<()>) -> Result<()> {
     })
 }
 
-/// Merge multiple PDF files into one.
-pub fn merge(paths: &[impl AsRef<Path>]) -> Result<Vec<u8>> {
+/// Merge the pages of several PDF files, in the order given, into one new PDF,
+/// as [`DocumentMerger`] does.
+///
+/// A file whose `/AcroForm /SigFlags` has AppendOnly set is refused with
+/// `JustPdfError::SignedDocument` unless `allow_invalidating_signatures` is set.
+/// An error one file caused is a `JustPdfError::MergeInput` with its position.
+pub fn merge(paths: &[impl AsRef<Path>], allow_invalidating_signatures: bool) -> Result<Vec<u8>> {
     let docs: Vec<PdfDocument> = paths
         .iter()
         .map(|p| PdfDocument::open(p.as_ref()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let refs: Vec<&PdfDocument> = docs.iter().collect();
-    Ok(justpdf_core::writer::merge_documents(&refs)?)
+    Ok(merge_documents(&refs, allow_invalidating_signatures)?)
 }
 
-/// Merge PDF documents from in-memory byte vectors.
-pub fn merge_bytes(pdfs: &[Vec<u8>]) -> Result<Vec<u8>> {
+/// Merge PDF documents from in-memory byte vectors, as [`merge`] does.
+pub fn merge_bytes(pdfs: &[Vec<u8>], allow_invalidating_signatures: bool) -> Result<Vec<u8>> {
     let docs: Vec<PdfDocument> = pdfs
         .iter()
         .map(|d| PdfDocument::from_bytes(d.clone()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let refs: Vec<&PdfDocument> = docs.iter().collect();
-    Ok(justpdf_core::writer::merge_documents(&refs)?)
+    Ok(merge_documents(&refs, allow_invalidating_signatures)?)
 }
 
 #[cfg(feature = "async")]
@@ -937,9 +944,41 @@ mod tests {
     fn test_merge_bytes() {
         let a = build_test_pdf();
         let b = build_test_pdf();
-        let merged = merge_bytes(&[a, b]).unwrap();
+        let merged = merge_bytes(&[a, b], false).unwrap();
         let doc = Document::from_bytes(merged).unwrap();
         assert_eq!(doc.page_count(), 2);
+    }
+
+    #[test]
+    fn test_merging_an_append_only_document_needs_an_opt_in() {
+        let plain = build_test_pdf();
+        let doc = PdfDocument::from_bytes(plain.clone()).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        let catalog_num = modifier.catalog_ref().obj_num;
+        let mut form = PdfDict::new();
+        form.insert(b"SigFlags".to_vec(), PdfObject::Integer(3));
+        let catalog = modifier.find_object_pub(catalog_num).unwrap();
+        let mut catalog = catalog.as_dict().unwrap().clone();
+        catalog.insert(b"AcroForm".to_vec(), PdfObject::Dict(form));
+        modifier.set_object(catalog_num, PdfObject::Dict(catalog));
+        let signed = modifier.build().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("plain.pdf"), dir.path().join("signed.pdf")];
+        std::fs::write(&paths[0], &plain).unwrap();
+        std::fs::write(&paths[1], &signed).unwrap();
+        let inputs = [plain, signed];
+        for refused in [merge(&paths, false), merge_bytes(&inputs, false)] {
+            let Err(Error::Core(JustPdfError::MergeInput { index, source })) = refused else {
+                panic!("not refused");
+            };
+            assert_eq!(index, 1);
+            assert!(matches!(*source, JustPdfError::SignedDocument));
+        }
+        for merged in [merge(&paths, true), merge_bytes(&inputs, true)] {
+            let merged = Document::from_bytes(merged.unwrap()).unwrap();
+            assert_eq!(merged.page_count(), 2);
+        }
     }
 
     #[test]

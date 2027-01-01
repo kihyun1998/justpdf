@@ -41,7 +41,7 @@ use crate::writer::serialize::{serialize_dict, serialize_object};
 /// AppendOnly set and `allow_invalidating_signatures` is `false`: the
 /// rewrite invalidates its signatures.
 pub fn linearize(doc: &PdfDocument, allow_invalidating_signatures: bool) -> Result<Vec<u8>> {
-    SignedRewrite::of(doc, allow_invalidating_signatures).check()?;
+    SignedRewrite::of(doc).check(allow_invalidating_signatures)?;
     // Collect page information.
     let pages = collect_pages(doc)?;
     if pages.is_empty() {

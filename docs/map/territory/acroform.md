@@ -37,7 +37,7 @@ From reading the source, and from the maintainer decisions cited.
 
 ## Code
 - `justpdf-core/src/form/types.rs` — `FieldType`, `FieldFlags`, `ChoiceOption`, `FormField`, `FormField::value_as_string`, `FormField::selected_values`, `FormField::is_checked`, `AcroForm`
-- `justpdf-core/src/form/parse.rs` — `acroform_dict` (catalog → `/AcroForm`, direct or indirect; shared with `detect_signatures` and `sign::signatures_append_only`, #463), `parse_acroform`, `InheritedField`, `quadding`, `walk_field_tree`
+- `justpdf-core/src/form/parse.rs` — `has_form_fields` (whether `/Fields` lists any, through a reference too, #538), `acroform_dict` (catalog → `/AcroForm`, direct or indirect; shared with `detect_signatures` and `sign::signatures_append_only`, #463), `parse_acroform`, `InheritedField`, `quadding`, `walk_field_tree`
 - `justpdf-core/src/form/detach.rs` — `PageAnnotations`, `Detached`, `FieldTree`, `field_above`, `FIELD_ENTRIES`, `VALUE_ENTRIES`; tests in `justpdf-core/tests/redaction_annotations.rs`
 
 ## Reference behaviour

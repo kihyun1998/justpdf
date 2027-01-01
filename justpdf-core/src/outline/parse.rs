@@ -8,6 +8,23 @@ use crate::tree_walk::{Ancestors, VisitBudget};
 
 use super::types::*;
 
+/// Whether the document has outlines (bookmarks), read without walking them.
+pub fn has_outlines(doc: &PdfDocument) -> Result<bool> {
+    let dict_at = |value: Option<&PdfObject>| -> Result<Option<PdfDict>> {
+        Ok(match value {
+            Some(PdfObject::Reference(r)) => doc.resolve(r)?.as_dict().cloned(),
+            value => value.and_then(PdfObject::as_dict).cloned(),
+        })
+    };
+    let Some(catalog_ref) = doc.catalog_ref() else {
+        return Ok(false);
+    };
+    let catalog = doc.resolve(catalog_ref)?;
+    let outlines = dict_at(catalog.as_dict().and_then(|dict| dict.get(b"Outlines")))?;
+    let first = dict_at(outlines.as_ref().and_then(|dict| dict.get(b"First")))?;
+    Ok(first.is_some())
+}
+
 /// Read all outline (bookmark) items from the document.
 ///
 /// Fails with `CircularReference` when an item's `/First` or `/Next` leads

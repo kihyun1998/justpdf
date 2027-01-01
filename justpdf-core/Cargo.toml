@@ -25,7 +25,7 @@ ttf-parser = "0.25"
 png = "0.17"
 justjp2 = "0.3"
 justbig2 = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
 
 # Crypto (Phase 6)
 aes = "0.8"

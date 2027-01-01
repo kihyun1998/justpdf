@@ -11,11 +11,13 @@ The sites are separate decoders that share no allocation helper (*inferred*, rea
 - `justpdf-core/src/stream/ccitt.rs` — `decode_lines`
 - `justpdf-core/src/stream/mod.rs`, `flate.rs`, `lzw.rs`, `run_length.rs`, `ascii85.rs` — `DecodeLimit`, `ChainLimit` and each decoder's stop
 - `justpdf-core/src/image/mod.rs` — `rgba_len`, `check_size`, `decode_limit`
+- `justpdf-core/src/writer/image.rs` — `png`
 - `justpdf-core/src/linearized.rs` — `parse_hint_tables`
 
 ## Territories it holds in
 - [Stream filters](../territory/stream-filters.md) — the predictor, CCITT and the decoded-size limit.
 - [Image decoding](../territory/image-decoding.md) — `check_size`, the image limit, and the limits passed to the JPX (#466) and JBIG2 (#447) codecs.
+- [Document builder](../territory/document-builder.md) — `embed_png`: `rgba_len`, and the size held to what the file's length can inflate to, before the pixel buffer is made (#538).
 - [Linearization](../territory/linearization.md) — the page offset hints, held to the decoded-size limit (#516).
 
 ## Where it does not hold yet

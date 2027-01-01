@@ -1,16 +1,25 @@
 #[path = "common/pdf.rs"]
 mod numbered;
 
+#[path = "common/exif.rs"]
+mod exif;
+#[path = "common/jpeg.rs"]
+mod jpeg;
+#[path = "common/png.rs"]
+mod png;
+
+use exif::orientation;
+use jpeg::flat_jpeg;
 use justpdf_core::page::collect_pages;
-use justpdf_core::writer::merge_documents;
-use justpdf_core::{IndirectRef, PdfDict, PdfDocument, PdfObject};
+use justpdf_core::writer::{DocumentMerger, DocumentModifier, merge_documents};
+use justpdf_core::{IndirectRef, JustPdfError, PdfDict, PdfDocument, PdfObject};
 
 fn open(objects: &[(u32, String)]) -> PdfDocument {
     PdfDocument::from_bytes(numbered::pdf(objects)).unwrap()
 }
 
 fn merged(docs: &[&PdfDocument]) -> PdfDocument {
-    PdfDocument::from_bytes(merge_documents(docs).unwrap()).unwrap()
+    PdfDocument::from_bytes(merge_documents(docs, false).unwrap()).unwrap()
 }
 
 fn with_root(root: &str, objects: &[(u32, &str)]) -> PdfDocument {
@@ -127,7 +136,7 @@ fn integers(values: &[i64]) -> PdfObject {
 fn what_pages_share_is_written_once_and_the_page_tree_is_not_copied() {
     let source = numbered::pdf(&nested(20, "Helvetica"));
     let doc = PdfDocument::from_bytes(source.clone()).unwrap();
-    let bytes = merge_documents(&[&doc]).unwrap();
+    let bytes = merge_documents(&[&doc], false).unwrap();
     assert!(
         bytes.len() < source.len() * 5 / 4,
         "{} bytes from {}",
@@ -283,7 +292,7 @@ fn an_inherited_value_of_any_length_does_not_grow_with_the_pages() {
          /Rotate [{long}] /Resources [{long}]"
     );
     let pages: Vec<_> = (3..53).map(|page| (page, "<< /Type /Page >>")).collect();
-    let bytes = merge_documents(&[&with_root(&root, &pages)]).unwrap();
+    let bytes = merge_documents(&[&with_root(&root, &pages)], false).unwrap();
     assert!(bytes.len() < 4 * long.len(), "{} bytes", bytes.len());
 
     let merged = PdfDocument::from_bytes(bytes).unwrap();
@@ -392,7 +401,7 @@ fn a_reference_to_a_page_that_is_not_merged_is_null() {
             (6, "<< /Length 6 >>\nstream\nHidden\nendstream"),
         ],
     );
-    let bytes = merge_documents(&[&doc]).unwrap();
+    let bytes = merge_documents(&[&doc], false).unwrap();
     assert!(!bytes.windows(6).any(|w| w == b"Hidden"));
 
     let merged = PdfDocument::from_bytes(bytes).unwrap();
@@ -431,13 +440,12 @@ fn a_page_listed_twice_is_two_pages() {
     assert_eq!(annot.get_ref(b"P"), Some(&refs[0]));
 }
 
-fn certified(catalog_type: &str, name: &str) -> PdfDocument {
+fn certified(name: &str) -> PdfDocument {
     open(&[
         (
             1,
-            format!(
-                "<< {catalog_type} /Pages 2 0 R /AcroForm 6 0 R /Outlines 7 0 R /PageLabels 8 0 R >>"
-            ),
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R /Outlines 7 0 R /PageLabels 8 0 R >>"
+                .to_string(),
         ),
         (
             2,
@@ -461,36 +469,273 @@ fn certified(catalog_type: &str, name: &str) -> PdfDocument {
     ])
 }
 
-fn assert_signed_pages_without_source_catalogs(docs: &[&PdfDocument], names: &[&str]) {
-    let bytes = merge_documents(docs).unwrap();
-    assert!(!bytes.windows(11).any(|w| w == b"CatalogOnly"));
-
-    let merged = PdfDocument::from_bytes(bytes).unwrap();
-    assert_eq!(count_of(&merged, "Type", "Catalog"), 1);
-    let refs = page_refs(&merged);
-    assert_eq!(refs.len(), names.len());
-    for (index, name) in names.iter().enumerate() {
-        let page = page_dict(&merged, index);
-        let widget = dict_at(&merged, &page.get_array(b"Annots").unwrap()[0]);
-        assert_eq!(widget.get_string(b"T"), Some(name.as_bytes()));
-        assert_eq!(widget.get_ref(b"P"), Some(&refs[index]));
-        let signature = follow(&merged, &widget, &["V"]);
-        let reference = dict_at(&merged, &signature.get_array(b"Reference").unwrap()[0]);
-        assert_eq!(reference.get_name(b"TransformMethod"), Some(&b"DocMDP"[..]));
-        let data = reference.get(b"Data").unwrap();
-        assert_eq!(read(&merged, data), PdfObject::Null);
+fn assert_no_signature(merged: &PdfDocument) {
+    for r in merged.object_refs() {
+        if let PdfObject::Dict(dict) | PdfObject::Stream { dict, .. } = merged.resolve(&r).unwrap()
+        {
+            for key in ["FT", "Type"] {
+                assert_ne!(dict.get_name(key.as_bytes()), Some(&b"Sig"[..]), "{dict:?}");
+            }
+            assert!(!dict.contains_key(b"ByteRange"), "{dict:?}");
+        }
     }
 }
 
 #[test]
-fn a_certification_signature_is_merged_without_the_source_catalog() {
-    let docs = ["first", "second"].map(|name| certified("/Type /Catalog", name));
-    assert_signed_pages_without_source_catalogs(&[&docs[0], &docs[1]], &["first", "second"]);
+fn a_signature_is_merged_neither_as_a_widget_nor_as_a_value() {
+    let docs = ["first", "second"].map(certified);
+    let bytes = merge_documents(&[&docs[0], &docs[1]], false).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"CatalogOnly"));
+
+    let merged = PdfDocument::from_bytes(bytes).unwrap();
+    assert_no_signature(&merged);
+    assert_eq!(count_of(&merged, "Type", "Catalog"), 1);
+    for index in 0..2 {
+        assert!(!page_dict(&merged, index).contains_key(b"Annots"));
+    }
+}
+
+#[test]
+fn a_signature_field_is_told_by_what_it_inherits_and_the_fields_beside_it_stay() {
+    let widget = "/Type /Annot /Subtype /Widget /Rect [0 0 9 9]";
+    let doc = with_root(
+        "/Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90]",
+        &[
+            (3, "<< /Type /Page /Parent 2 0 R /Annots 12 0 R >>"),
+            (4, "<< /T (form) /Kids [5 0 R 6 0 R] >>"),
+            (
+                5,
+                &format!("<< {widget} /FT /Tx /T (name) /Parent 4 0 R >>"),
+            ),
+            (
+                6,
+                "<< /FT 11 0 R /T (sign) /Parent 4 0 R /V 9 0 R /Kids [7 0 R 8 0 R] >>",
+            ),
+            (7, &format!("<< {widget} /Parent 6 0 R >>")),
+            (8, &format!("<< {widget} /Parent 10 0 R >>")),
+            (9, "<< /Filter /Adobe.PPKLite /ByteRange [0 0 0 0] >>"),
+            (10, "<< /T (nested) /Parent 6 0 R /Kids [8 0 R] >>"),
+            (11, "/Sig"),
+            (
+                12,
+                &format!("[7 0 R 5 0 R << {widget} /Parent 10 0 R >> 8 0 R 13 0 R]"),
+            ),
+            (
+                13,
+                "<< /Type /Annot /Subtype /Link /A << /S /Hide /T 7 0 R >> >>",
+            ),
+        ],
+    );
+    let merged = merged(&[&doc]);
+
+    assert_no_signature(&merged);
+    let page = page_dict(&merged, 0);
+    let annots = page.get_array(b"Annots").unwrap();
+    assert_eq!(annots.len(), 2);
+    let text = dict_at(&merged, &annots[0]);
+    assert_eq!(text.get_string(b"T"), Some(&b"name"[..]));
+    let form = follow(&merged, &text, &["Parent"]);
+    assert_eq!(form.get_string(b"T"), Some(&b"form"[..]));
+    let kids = form.get_array(b"Kids").unwrap();
+    assert_eq!(kids[0], annots[0]);
+    assert_eq!(read(&merged, &kids[1]), PdfObject::Null);
+    let action = follow(&merged, &dict_at(&merged, &annots[1]), &["A"]);
+    assert_eq!(read(&merged, action.get(b"T").unwrap()), PdfObject::Null);
+}
+
+#[test]
+fn a_signature_field_is_found_however_deep_it_is_and_where_its_parents_loop() {
+    let widget = "/Type /Annot /Subtype /Widget /Rect [0 0 9 9]";
+    let page = "<< /Type /Page /Annots [1000 0 R 1001 0 R] >>".to_string();
+    let mut objects = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90] >>".to_string(),
+        ),
+        (3, page),
+        (4, "<< /FT /Sig /T (top) >>".to_string()),
+    ];
+    objects.extend((5..1000).map(|num| (num, format!("<< /Parent {} 0 R >>", num - 1))));
+    objects.push((1000, format!("<< {widget} /Parent 999 0 R >>")));
+    objects.push((1001, format!("<< {widget} /T (loop) /Parent 1002 0 R >>")));
+    objects.push((1002, "<< /Parent 1001 0 R >>".to_string()));
+    let merged = merged(&[&open(&objects)]);
+    let page = page_dict(&merged, 0);
+    let annots = page.get_array(b"Annots").unwrap();
+    assert_eq!(annots.len(), 1);
+    let kept = dict_at(&merged, &annots[0]);
+    assert_eq!(kept.get_string(b"T"), Some(&b"loop"[..]));
+}
+
+#[test]
+fn pages_with_a_drawn_signature_share_what_their_sources_share() {
+    const PAGES: u32 = 50;
+    let fonts: String = (0..500).map(|n| format!("/Font{n} 4 0 R ")).collect();
+    let fonts = format!("<< /Font << {fonts} >> /XObject << /Flat0 4 0 R >> >>");
+    let content = format!("({}) Tj", noise(5_000));
+    let stream = |dict: &str, data: &str| {
+        let length = data.len();
+        format!("<< {dict} /Length {length} >>\nstream\n{data}\nendstream")
+    };
+    let numbers = (0..PAGES).map(|page| 10 + 2 * page);
+    let kids: String = numbers.clone().map(|n| format!("{n} 0 R ")).collect();
+    let signed = |resources: &str, own: &str| {
+        let root = format!("/Kids [{kids}] /Count {PAGES} /MediaBox [0 0 90 90] {resources}");
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (2, format!("<< /Type /Pages {root} >>")),
+            (3, stream("", &content)),
+            (4, "<< /Type /Font >>".to_string()),
+            (5, stream("/Subtype /Form /BBox [0 0 9 9]", "")),
+            (6, fonts.clone()),
+        ];
+        for n in numbers.clone() {
+            let widget = n + 1;
+            objects.push((
+                n,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /Contents 3 0 R /Annots [{widget} 0 R] {own} >>"
+                ),
+            ));
+            objects.push((
+                widget,
+                "<< /Subtype /Widget /FT /Sig /Rect [0 0 9 9] /AP << /N 5 0 R >> >>".to_string(),
+            ));
+        }
+        open(&objects)
+    };
+    for (case, resources, own) in [
+        ("inherited value", &*format!("/Resources {fonts}"), ""),
+        ("inherited reference", "/Resources 6 0 R", ""),
+        ("reference of each page", "", "/Resources 6 0 R"),
+    ] {
+        let source = signed(resources, own);
+        let bytes = merge_documents(&[&source], false).unwrap();
+        let most = fonts.len() + content.len() + 400 * PAGES as usize;
+        assert!(bytes.len() < most, "{case}: {} bytes", bytes.len());
+
+        let merged = PdfDocument::from_bytes(bytes).unwrap();
+        let mut names = Vec::new();
+        for index in 0..PAGES as usize {
+            let page = page_dict(&merged, index);
+            let PdfObject::Stream { dict, data } = read(
+                &merged,
+                page.get_array(b"Contents").unwrap().last().unwrap(),
+            ) else {
+                panic!("no drawn content");
+            };
+            let drawn = String::from_utf8(merged.decode_stream(&dict, &data).unwrap()).unwrap();
+            let name = drawn
+                .split(['/', ' ', '\n'])
+                .find(|word| word.starts_with("Flat"));
+            let name = name.unwrap().to_string();
+            let form = follow(&merged, &page, &["Resources", "XObject", &name]);
+            assert_eq!(form.get_name(b"Subtype"), Some(&b"Form"[..]));
+            let first = follow(&merged, &page, &["Resources", "XObject", "Flat0"]);
+            assert_eq!(first.get_name(b"Type"), Some(&b"Font"[..]));
+            names.push(name);
+        }
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), PAGES as usize, "{case}");
+    }
+}
+
+#[test]
+fn a_merge_writes_the_same_bytes_each_time() {
+    let kids: String = (10..26).map(|n| format!("{n} 0 R ")).collect();
+    let pages: Vec<_> = (10..26)
+        .map(|n| {
+            let page = format!(
+                "<< /Type /Page /Annots [4 0 R] /Contents {} 0 R \
+                 /Resources << /Font << /F{n} 5 0 R >> >> >>",
+                7 + n % 2
+            );
+            (n, page)
+        })
+        .collect();
+    let mut objects = vec![
+        (
+            4,
+            "<< /Subtype /Widget /FT /Sig /Rect [0 0 9 9] /AP << /N 6 0 R >> >>",
+        ),
+        (5, "<< /Type /Font >>"),
+        (
+            6,
+            "<< /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
+        ),
+        (7, "<< /Length 6 >>\nstream\n/S7 gs\nendstream"),
+        (8, "<< /Length 6 >>\nstream\n/S8 gs\nendstream"),
+    ];
+    objects.extend(pages.iter().map(|(n, page)| (*n, page.as_str())));
+    let doc = with_root(&format!("/Kids [{kids}] /Count 16"), &objects);
+    let merge = || merge_documents(&[&doc], false).unwrap();
+    let first = merge();
+    assert!(merge() == first);
+    let merged = PdfDocument::from_bytes(first).unwrap();
+    for index in 0..16 {
+        let page = page_dict(&merged, index);
+        let font = format!("F{}", 10 + index);
+        follow(&merged, &page, &["Resources", "Font", &font]);
+        follow(&merged, &page, &["Resources", "XObject", "Flat0"]);
+        let content = read(&merged, &page.get_array(b"Contents").unwrap()[0]);
+        let PdfObject::Stream { dict, data } = content else {
+            panic!("no content");
+        };
+        let content = merged.decode_stream(&dict, &data).unwrap();
+        assert_eq!(
+            content,
+            format!("q\n/S{} gs\nQ\n", 7 + index % 2).as_bytes()
+        );
+    }
+}
+
+fn noise(length: u32) -> String {
+    (0..length)
+        .scan(1_u32, |state, _| {
+            *state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            Some(char::from(b'a' + (*state >> 16) as u8 % 26))
+        })
+        .collect()
+}
+
+#[test]
+fn a_signature_value_of_a_widget_without_a_field_type_is_not_merged() {
+    for value_type in ["Sig", "DocTimeStamp"] {
+        let doc = with_root(
+            "/Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90]",
+            &[
+                (
+                    3,
+                    "<< /Type /Page /Annots [<< /Subtype /Widget /V 4 0 R >>] >>",
+                ),
+                (
+                    4,
+                    &format!("<< /Type /{value_type} /ByteRange [0 0 0 0] >>"),
+                ),
+            ],
+        );
+        assert_no_signature(&merged(&[&doc]));
+    }
 }
 
 #[test]
 fn a_source_catalog_without_a_type_is_not_merged() {
-    assert_signed_pages_without_source_catalogs(&[&certified("", "untyped")], &["untyped"]);
+    let doc = open(&[
+        (1, "<< /Pages 2 0 R /Outlines 4 0 R >>".to_string()),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90] >>".to_string(),
+        ),
+        (
+            3,
+            "<< /Type /Page /Annots [<< /Data 1 0 R >>] >>".to_string(),
+        ),
+        (4, "<< /Title (Old) >>".to_string()),
+    ]);
+    let bytes = merge_documents(&[&doc], false).unwrap();
+    assert!(!bytes.windows(5).any(|w| w == b"(Old)"));
 }
 
 #[test]
@@ -508,4 +753,201 @@ fn a_catalog_that_is_not_the_root_is_not_merged() {
     let page = page_dict(&merged, 0);
     let annot = dict_at(&merged, &page.get_array(b"Annots").unwrap()[0]);
     assert_eq!(read(&merged, annot.get(b"Data").unwrap()), PdfObject::Null);
+}
+
+fn text_page(text: &str) -> PdfDocument {
+    let content = format!("BT /F1 12 Tf 10 10 Td ({text}) Tj ET");
+    with_root(
+        "/Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90]",
+        &[
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R \
+                 /Resources << /Font << /F1 5 0 R >> >> >>",
+            ),
+            (
+                4,
+                &format!(
+                    "<< /Length {} >>\nstream\n{content}\nendstream",
+                    content.len()
+                ),
+            ),
+            (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        ],
+    )
+}
+
+fn locked(text: &str) -> PdfDocument {
+    use justpdf_core::crypto::{EncryptionConfig, EncryptionMethod, Permissions};
+    let mut modifier = DocumentModifier::from_document(&text_page(text)).unwrap();
+    modifier.set_encryption(EncryptionConfig {
+        user_password: b"user".to_vec(),
+        owner_password: b"owner".to_vec(),
+        permissions: Permissions::allow_all(),
+        method: EncryptionMethod::AES256,
+        encrypt_metadata: true,
+    });
+    PdfDocument::from_bytes(modifier.build().unwrap()).unwrap()
+}
+
+fn page_texts(doc: &PdfDocument) -> Vec<String> {
+    let pages = collect_pages(doc).unwrap();
+    let text = |page| justpdf_core::text::extract_page_text_string(doc, page).unwrap();
+    pages.iter().map(|p| text(p).trim().to_string()).collect()
+}
+
+fn append_only() -> PdfDocument {
+    open(&[
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /SigFlags 3 >> >>".to_string(),
+        ),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90] >>".to_string(),
+        ),
+        (3, "<< /Type /Page /Parent 2 0 R >>".to_string()),
+    ])
+}
+
+fn caused_by(error: JustPdfError) -> (usize, JustPdfError) {
+    match error {
+        JustPdfError::MergeInput { index, source } => (index, *source),
+        other => panic!("names no input: {other:?}"),
+    }
+}
+
+#[test]
+fn merging_nothing_is_an_error() {
+    assert!(matches!(
+        merge_documents(&[], false),
+        Err(JustPdfError::EmptyMerge)
+    ));
+    let no_pages = with_root("/Kids [] /Count 0", &[]);
+    assert!(matches!(
+        merge_documents(&[&no_pages], false),
+        Err(JustPdfError::EmptyMerge)
+    ));
+}
+
+#[test]
+fn a_locked_document_is_named_by_its_position_and_can_be_added_once_unlocked() {
+    let mut secret = locked("Secret");
+    let mut merger = DocumentMerger::new();
+    merger.add_document(&text_page("First")).unwrap();
+
+    let (index, cause) = caused_by(merger.add_document(&secret).unwrap_err());
+    assert_eq!(index, 1);
+    assert!(matches!(cause, JustPdfError::EncryptedDocument));
+
+    secret.authenticate(b"user").unwrap();
+    merger.add_document(&secret).unwrap();
+    merger.add_document(&text_page("Last")).unwrap();
+    let merged = PdfDocument::from_bytes(merger.build(false).unwrap()).unwrap();
+    assert!(!merged.is_encrypted());
+    assert_eq!(page_texts(&merged), ["First", "Secret", "Last"]);
+}
+
+#[test]
+fn a_document_that_fails_part_way_leaves_nothing_in_the_merger() {
+    let broken = with_root(
+        "/Kids [3 0 R] /Count 1 /MediaBox [0 0 90 90]",
+        &[
+            (
+                3,
+                "<< /Type /Page /Annots [<< /Kept 4 0 R >> << /Lost 9 0 R >>] >>",
+            ),
+            (4, "<< /Marker true >>"),
+            (9, "<< /Unfinished"),
+        ],
+    );
+    let plain = text_page("Plain");
+    let mut merger = DocumentMerger::new();
+    let (index, _) = caused_by(merger.add_document(&broken).unwrap_err());
+    assert_eq!(index, 0);
+    merger.add_document(&plain).unwrap();
+    assert_eq!(
+        merger.build(false).unwrap(),
+        merge_documents(&[&plain], false).unwrap()
+    );
+}
+
+#[test]
+fn an_append_only_document_is_merged_only_by_an_opt_in() {
+    let mut merger = DocumentMerger::new();
+    merger.add_document(&text_page("First")).unwrap();
+    merger.add_document(&append_only()).unwrap();
+    merger.add_document(&append_only()).unwrap();
+
+    let (index, cause) = caused_by(merger.build(false).unwrap_err());
+    assert_eq!(index, 1);
+    assert!(matches!(cause, JustPdfError::SignedDocument));
+
+    let merged = PdfDocument::from_bytes(merger.build(true).unwrap()).unwrap();
+    assert_eq!(collect_pages(&merged).unwrap().len(), 3);
+}
+
+fn gray_jpeg(columns: usize, rows: usize, segments: &[u8]) -> Vec<u8> {
+    flat_jpeg(0xC0, columns, &vec![&[90][..]; columns * rows], segments)
+}
+
+#[test]
+fn photos_and_documents_are_merged_in_the_order_they_are_added() {
+    let mut secret = locked("Secret");
+    secret.authenticate(b"user").unwrap();
+    let photo = gray_jpeg(2, 1, &orientation(6));
+    let mut merger = DocumentMerger::new();
+    merger.add_document(&text_page("First")).unwrap();
+    merger.add_image(&photo).unwrap();
+    merger.add_document(&secret).unwrap();
+    let bytes = merger.build(false).unwrap();
+
+    assert!(bytes.windows(photo.len()).any(|w| w == photo));
+    let merged = PdfDocument::from_bytes(bytes).unwrap();
+    assert!(!merged.is_encrypted());
+    assert_eq!(page_texts(&merged), ["First", "", "Secret"]);
+}
+
+#[test]
+fn a_photo_page_has_the_proportions_of_the_photo_as_large_as_a4_holds() {
+    const SHORT: f64 = 595.2756;
+    const LONG: f64 = 841.8898;
+    let turned = orientation(6);
+    let narrow = png::png((1, 4), (8, 0), false, &[], &[0, 9].repeat(4));
+    for (photo, width, height) in [
+        (gray_jpeg(2, 1, &[]), LONG, LONG / 2.0),
+        (gray_jpeg(1, 2, &[]), LONG / 2.0, LONG),
+        (gray_jpeg(3, 4, &[]), SHORT, SHORT * 4.0 / 3.0),
+        (gray_jpeg(4, 3, &[]), SHORT * 4.0 / 3.0, SHORT),
+        (gray_jpeg(3, 3, &[]), SHORT, SHORT),
+        (gray_jpeg(2, 1, &turned), LONG / 2.0, LONG),
+        (gray_jpeg(3, 4, &turned), SHORT * 4.0 / 3.0, SHORT),
+        (gray_jpeg(3, 4, &orientation(3)), SHORT, SHORT * 4.0 / 3.0),
+        (narrow, LONG / 4.0, LONG),
+    ] {
+        let mut merger = DocumentMerger::new();
+        merger.add_image(&photo).unwrap();
+        let merged = PdfDocument::from_bytes(merger.build(false).unwrap()).unwrap();
+        let page = collect_pages(&merged).unwrap()[0].media_box;
+        let (got_width, got_height) = (page.urx - page.llx, page.ury - page.lly);
+        assert!(
+            (got_width - width).abs() < 0.001 && (got_height - height).abs() < 0.001,
+            "{got_width} x {got_height} is not {width} x {height}"
+        );
+    }
+}
+
+#[test]
+fn an_image_that_cannot_be_embedded_is_named_and_leaves_the_merger_usable() {
+    let photo = gray_jpeg(1, 1, &[]);
+    let mut merger = DocumentMerger::new();
+    merger.add_image(&photo).unwrap();
+    for data in [&b""[..], b"GIF89a", &photo[..photo.len() / 2]] {
+        let (index, cause) = caused_by(merger.add_image(data).unwrap_err());
+        assert_eq!(index, 1);
+        assert!(matches!(cause, JustPdfError::InvalidImage { .. }));
+    }
+    merger.add_image(&photo).unwrap();
+    let merged = PdfDocument::from_bytes(merger.build(false).unwrap()).unwrap();
+    assert_eq!(collect_pages(&merged).unwrap().len(), 2);
 }

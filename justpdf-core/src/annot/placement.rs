@@ -1,7 +1,7 @@
 //! Where an annotation's appearance is drawn (ISO 32000-2 §12.5.5): which
 //! appearance stream applies and the matrix that maps it onto `/Rect`.
 
-use crate::object::{IndirectRef, PdfDict, PdfObject};
+use crate::object::{IndirectRef, Number, PdfDict, PdfObject};
 use crate::page::Rect;
 
 /// A form XObject dictionary's `/Matrix` as `[a b c d e f]`, identity when
@@ -64,6 +64,69 @@ pub fn normal_appearance(
         (obj_ref, normal) = direct(&state)?;
     }
     matches!(normal, PdfObject::Stream { .. }).then_some((obj_ref, normal))
+}
+
+pub(crate) fn shown_appearance(
+    annot: &PdfDict,
+    resolve: impl Fn(&IndirectRef) -> Option<PdfObject>,
+) -> Option<(IndirectRef, [f64; 6])> {
+    if is_hidden(annot) {
+        return None;
+    }
+    let (form_ref, form) = normal_appearance(annot, resolve)?;
+    let PdfObject::Stream { dict, .. } = form else {
+        return None;
+    };
+    let rect = annot
+        .get_array(b"Rect")
+        .and_then(Rect::from_pdf_array)
+        .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)?;
+    Some((form_ref?, appearance_matrix(&dict, &rect)?))
+}
+
+#[derive(Default)]
+pub(crate) struct PlacedForms {
+    xobjects: PdfDict,
+    names_tried: usize,
+}
+
+impl PlacedForms {
+    pub(crate) fn beside(xobjects: PdfDict) -> Self {
+        Self {
+            xobjects,
+            names_tried: 0,
+        }
+    }
+
+    pub(crate) fn draw(&mut self, form: IndirectRef, matrix: [f64; 6]) -> String {
+        let name = loop {
+            let name = format!("Flat{}", self.names_tried);
+            self.names_tried += 1;
+            if !self.xobjects.contains_key(name.as_bytes()) {
+                break name;
+            }
+        };
+        let [a, b, c, d, e, f] = matrix.map(Number);
+        let drawn = format!("q\n{a} {b} {c} {d} {e} {f} cm\n/{name} Do\nQ\n");
+        self.xobjects
+            .insert(name.into_bytes(), PdfObject::Reference(form));
+        drawn
+    }
+
+    pub(crate) fn into_xobjects(self) -> PdfDict {
+        self.xobjects
+    }
+}
+
+pub(crate) fn isolated_streams(
+    streams: impl IntoIterator<Item = PdfObject>,
+    drawn_after: &str,
+    mut add_stream: impl FnMut(&[u8]) -> PdfObject,
+) -> Vec<PdfObject> {
+    let mut isolated = vec![add_stream(b"q\n")];
+    isolated.extend(streams);
+    isolated.push(add_stream(format!("\nQ\n{drawn_after}").as_bytes()));
+    isolated
 }
 
 /// Whether `annot`'s `/F` has Hidden (bit 2) or NoView (bit 6) set.

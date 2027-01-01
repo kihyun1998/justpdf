@@ -4,7 +4,7 @@ mod operator;
 pub(crate) mod path;
 
 pub use operator::{ContentOp, Operand};
-pub(crate) use operator::{content_op, write_content};
+pub(crate) use operator::{content_op, isolated, write_content};
 
 use self::inline_image::InlineImageEnds;
 use crate::error::Result;

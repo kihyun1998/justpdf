@@ -10,17 +10,18 @@ Content written after a page's own content starts in whatever state that content
 - `Q` does not take back a `W` whose path has not ended: the clip takes effect at the next painting operator, wherever that is.
 
 ## Why it is cross-cutting
-Two functions append to a page's content, in two modules, and neither calls the other.
+Three functions append to a page's content, in three modules. Two of them share `isolated` (`content/operator.rs`); the third does not parse the content.
 
 ## Territories it holds in
 - [Redaction](../territory/redaction.md) — `isolated`, before the cover. It holds the parsed operators, so it closes what is open and leaves out the `Q`s that match nothing.
+- [Document modifier](../territory/document-modifier.md), *Merging* — `Grafted::isolated_contents`, before the appearance of a signature is drawn over the page. The content is always written again from its operators, closed with the same `isolated`: source streams kept as they are can end in a comment or an unfinished token (`(abc`, `BI /W 1`), which swallows what follows. Content that cannot be read or parsed keeps its streams, between one with `q` and one with a line end and `Q` (`isolated_streams`), so there an extra `Q` or an unfinished token still breaks it (*measured*, `a_signature_stays_drawn_whatever_state_the_content_leaves`, `a_signature_is_drawn_after_the_source_stream_that_cannot_be_parsed`).
 - [Form flatten](../territory/form-flatten.md) — `add_drawn_content`. It adds a stream with `q` and one with `Q` around the page's streams without parsing them, so an extra `Q` and an open section still break it (*measured*, its *Known holes*).
 
 ## What a violation looks like
 The appended content is scaled, cut or missing on some files only. Until #210 the redaction cover for `/Rect [10 95 90 110]` was painted at (5, 47.5, 45, 55) after content that ends under `0.5 0 0 0.5 0 0 cm` (*measured* 2026-12-22 with PDFium, #479), and the area looked untouched.
 
 ## Discovery history
-#40 found it for flattened forms and put `q` and `Q` around the content. #479 found it again in redaction, and #210 fixed it there and measured what #40 left.
+#40 found it for flattened forms and put `q` and `Q` around the content. #479 found it again in redaction, and #210 fixed it there and measured what #40 left. #538 added the third site, and moved `isolated` out of redaction for it.
 
 ## Where it will recur
-**Code that adds drawing to an existing page**: a watermark, a stamp, a flattened annotation. `rg -n 'insert\(b"Contents"' --glob '*.rs'` lists the writers of `/Contents`; the two above are the ones that append to content they did not write (measured 2026-12-28). Test it on painted pixels, with the inputs of `the_cover_is_painted_over_the_area_whatever_state_the_content_leaves` and `the_cover_leaves_what_lies_between_the_quadrilaterals` in `justpdf-render/tests/render_redaction.rs`.
+**Code that adds drawing to an existing page**: a watermark, a stamp, a flattened annotation. `rg -n 'insert\(b"Contents"' --glob '*.rs'` lists the writers of `/Contents`; the three above are the ones that append to content they did not write (measured 2027-01-01). Test it on painted pixels, with the inputs of `the_cover_is_painted_over_the_area_whatever_state_the_content_leaves` and `the_cover_leaves_what_lies_between_the_quadrilaterals` in `justpdf-render/tests/render_redaction.rs`.

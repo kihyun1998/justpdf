@@ -34,6 +34,10 @@ justpdf render input.pdf -F svg -o page.svg
 ### Merge PDFs
 ```bash
 justpdf merge doc1.pdf doc2.pdf -o merged.pdf
+
+# A signed input that allows only appending needs an opt-in; its signatures are
+# left out, and only their look stays
+justpdf merge signed.pdf doc2.pdf -o merged.pdf --allow-invalidating-signatures
 ```
 
 ### Split (extract pages)
@@ -78,7 +82,7 @@ justpdf clean input.pdf -o cleaned.pdf
 
 ### Signed input
 
-`compress`, `clean`, `split`, `encrypt` and `decrypt` write the whole file again, which invalidates its signatures. An input whose `/SigFlags` has AppendOnly set is refused (exit code 1) unless `--allow-invalidating-signatures` is given:
+`compress`, `clean`, `split`, `encrypt`, `decrypt` and `merge` write a whole new file, in which the signatures of the input are not valid. An input whose `/SigFlags` has AppendOnly set is refused (exit code 1) unless `--allow-invalidating-signatures` is given:
 
 ```bash
 justpdf compress signed.pdf -o smaller.pdf --allow-invalidating-signatures

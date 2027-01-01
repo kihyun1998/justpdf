@@ -41,6 +41,7 @@ test('the page size is before rotation and the image is after it', () => {
 test('the rotation of a page past the last one throws as its size does', () => {
   const doc = new WasmDocument(PDF);
   const size = thrown(() => doc.page_width(EXPECTED.length));
-  assert.match(size, /out of range/);
-  assert.equal(thrown(() => doc.page_rotation(EXPECTED.length)), size);
+  assert.match(size.message, /out of range/);
+  const rotation = thrown(() => doc.page_rotation(EXPECTED.length));
+  assert.deepEqual([rotation.code, rotation.message], [size.code, size.message]);
 });

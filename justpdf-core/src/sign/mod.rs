@@ -21,8 +21,10 @@ use crate::error::Result;
 use crate::object::PdfObject;
 use crate::parser::PdfDocument;
 
-// ISO 32000-1 Table 219: AppendOnly is bit 2 of /SigFlags.
-pub(crate) fn signatures_append_only(doc: &PdfDocument) -> bool {
+/// Whether the document says its signatures survive only an append: bit 2,
+/// AppendOnly, of `/AcroForm /SigFlags` (ISO 32000-1 Table 219). A full rewrite
+/// of such a document is refused unless the caller opts in.
+pub fn signatures_append_only(doc: &PdfDocument) -> bool {
     let Some(acroform) = crate::form::parse::acroform_dict(doc).ok().flatten() else {
         return false;
     };

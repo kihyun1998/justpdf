@@ -91,6 +91,19 @@ pub enum JustPdfError {
 
     #[error("font error: {detail}")]
     FontError { detail: String },
+
+    #[error("image cannot be embedded: {detail}")]
+    InvalidImage { detail: String },
+
+    #[error("nothing to merge: no page was added")]
+    EmptyMerge,
+
+    #[error("merge input {index}: {source}")]
+    MergeInput {
+        /// Position among everything added, counted from 0.
+        index: usize,
+        source: Box<JustPdfError>,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, JustPdfError>;
@@ -174,6 +187,14 @@ impl JustPdfError {
             },
             FontError { detail } => FontError {
                 detail: detail.clone(),
+            },
+            InvalidImage { detail } => InvalidImage {
+                detail: detail.clone(),
+            },
+            EmptyMerge => EmptyMerge,
+            MergeInput { index, source } => MergeInput {
+                index: *index,
+                source: Box::new(source.rebuilt()?),
             },
         })
     }

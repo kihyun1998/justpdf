@@ -1,20 +1,17 @@
 //! Document modification: load existing PDF, modify, and save.
-//! Also provides page merge/split operations.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 
 use crate::error::Result;
 use crate::font::{Font, FontEmbedding, FontProgram, FontRegistry};
 use crate::form::detach::{Detached, PageAnnotations};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
-use crate::page::{TreeStep, collect_pages_with_inherited, is_page_tree_node};
+use crate::page::TreeStep;
 use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
 use crate::writer::page::PageBuilder;
 use crate::writer::page_tree::{Objects, PageTree, positions};
-use crate::writer::serialize::serialize_pdf;
 
 /// Modifier for existing PDF documents.
 /// Loads all objects from a PdfDocument, allows modification, then saves.
@@ -34,6 +31,7 @@ pub struct DocumentModifier {
     /// Fonts registered as `Font` handles, written before every output.
     fonts: FontRegistry,
     signed_rewrite: SignedRewrite,
+    allows_invalidating_signatures: bool,
     redactions_applied: bool,
     page_was_copied: bool,
     replaced_content: HashSet<u32>,
@@ -55,19 +53,17 @@ pub struct UnreadableObject {
 #[derive(Clone, Copy)]
 pub(crate) struct SignedRewrite {
     append_only: bool,
-    allowed: bool,
 }
 
 impl SignedRewrite {
-    pub(crate) fn of(doc: &PdfDocument, allowed: bool) -> Self {
+    pub(crate) fn of(doc: &PdfDocument) -> Self {
         Self {
             append_only: crate::sign::signatures_append_only(doc),
-            allowed,
         }
     }
 
-    pub(crate) fn check(self) -> Result<()> {
-        if self.append_only && !self.allowed {
+    pub(crate) fn check(self, allowed: bool) -> Result<()> {
+        if self.append_only && !allowed {
             return Err(crate::error::JustPdfError::SignedDocument);
         }
         Ok(())
@@ -148,7 +144,8 @@ impl DocumentModifier {
                 .map(|state| (state.clone(), source_encrypt_dict(doc))),
             encryption: Encryption::None,
             fonts: FontRegistry::new(),
-            signed_rewrite: SignedRewrite::of(doc, false),
+            signed_rewrite: SignedRewrite::of(doc),
+            allows_invalidating_signatures: false,
             redactions_applied: false,
             page_was_copied: false,
             replaced_content: HashSet::new(),
@@ -514,7 +511,7 @@ impl DocumentModifier {
     /// whose `/AcroForm /SigFlags` has AppendOnly set, which invalidates its
     /// signatures.
     pub fn allow_invalidating_signatures(&mut self) {
-        self.signed_rewrite.allowed = true;
+        self.allows_invalidating_signatures = true;
     }
 
     /// Serialize to PDF bytes, encrypted when `set_encryption` or
@@ -522,7 +519,8 @@ impl DocumentModifier {
     /// source's `/AcroForm /SigFlags` has AppendOnly set and
     /// `allow_invalidating_signatures` was not called.
     pub fn build(mut self) -> Result<Vec<u8>> {
-        self.signed_rewrite.check()?;
+        self.signed_rewrite
+            .check(self.allows_invalidating_signatures)?;
         self.drop_unreachable_replaced_content();
         self.write_fonts();
         let config = match std::mem::replace(&mut self.encryption, Encryption::None) {
@@ -632,7 +630,8 @@ impl DocumentModifier {
         mut self,
         compressed: &[crate::writer::object_stream::CompressedObjInfo],
     ) -> Result<Vec<u8>> {
-        self.signed_rewrite.check()?;
+        self.signed_rewrite
+            .check(self.allows_invalidating_signatures)?;
         self.drop_unreachable_replaced_content();
         self.write_fonts();
         let encrypted = match self.encryption {
@@ -1015,196 +1014,12 @@ pub(crate) fn incremental_trailer(
     trailer
 }
 
-/// Merge pages from multiple PDF documents into one.
-///
-/// Returns the merged PDF as bytes. Pages are concatenated in order:
-/// all pages from doc1, then all from doc2, etc.
-///
-/// A merged page keeps its `/Contents`, `/Resources`, page boxes, `/Rotate`,
-/// `/UserUnit` and annotations, with the values it inherited written into it.
-/// A link that names a page of its document directly leads to the merged page;
-/// a reference to a page that is not merged, or to the document's catalog,
-/// becomes null. The merged catalog has no outlines, page labels, named
-/// destinations, form dictionary or structure tree, so a link to a named
-/// destination leads nowhere.
-pub fn merge_documents(docs: &[&PdfDocument]) -> Result<Vec<u8>> {
-    let mut writer = PdfWriter::new();
-    let pages_obj_num = writer.alloc_object_num();
-    let pages_ref = IndirectRef {
-        obj_num: pages_obj_num,
-        gen_num: 0,
-    };
-
-    let mut all_page_refs: Vec<IndirectRef> = Vec::new();
-
-    for doc in docs.iter() {
-        all_page_refs.extend(graft_pages(&mut writer, doc, &pages_ref)?);
-    }
-
-    // Create Pages dict
-    let kids: Vec<PdfObject> = all_page_refs
-        .iter()
-        .map(|r| PdfObject::Reference(r.clone()))
-        .collect();
-    let count = kids.len() as i64;
-
-    let mut pages_dict = PdfDict::new();
-    pages_dict.insert(b"Type".to_vec(), PdfObject::Name(b"Pages".to_vec()));
-    pages_dict.insert(b"Kids".to_vec(), PdfObject::Array(kids));
-    pages_dict.insert(b"Count".to_vec(), PdfObject::Integer(count));
-    writer.set_object(pages_obj_num, PdfObject::Dict(pages_dict));
-
-    // Create Catalog
-    let mut catalog_dict = PdfDict::new();
-    catalog_dict.insert(b"Type".to_vec(), PdfObject::Name(b"Catalog".to_vec()));
-    catalog_dict.insert(b"Pages".to_vec(), PdfObject::Reference(pages_ref));
-    let catalog_ref = writer.add_object(PdfObject::Dict(catalog_dict));
-
-    serialize_pdf(&writer.objects, (1, 7), &catalog_ref, None)
-}
-
-const PAGE_KEYS: [&[u8]; 10] = [
-    b"Contents",
-    b"Resources",
-    b"MediaBox",
-    b"CropBox",
-    b"BleedBox",
-    b"TrimBox",
-    b"ArtBox",
-    b"Rotate",
-    b"UserUnit",
-    b"Annots",
-];
-
-fn graft_pages(
-    writer: &mut PdfWriter,
-    doc: &PdfDocument,
-    new_pages_ref: &IndirectRef,
-) -> Result<Vec<IndirectRef>> {
-    let pages = collect_pages_with_inherited(doc)?;
-    let mut grafted = Grafted::default();
-    let new_nums: Vec<u32> = pages
-        .iter()
-        .map(|(page, _)| {
-            let new_num = writer.alloc_object_num();
-            let numbers = &mut grafted.numbers;
-            numbers.entry(page.page_ref.clone()).or_insert(new_num);
-            new_num
-        })
-        .collect();
-
-    for ((page, inherited), new_num) in pages.iter().zip(&new_nums) {
-        let source = doc.resolve(&page.page_ref)?;
-        let mut copy = PdfDict::new();
-        copy.insert(b"Type".to_vec(), PdfObject::Name(b"Page".to_vec()));
-        copy.insert(
-            b"Parent".to_vec(),
-            PdfObject::Reference(new_pages_ref.clone()),
-        );
-        for key in PAGE_KEYS {
-            let own = source.as_dict().and_then(|dict| dict.get(key));
-            let value = match own.filter(|value| !value.is_null()) {
-                Some(value) => grafted.renumbered(writer, value),
-                None => match inherited.as_written(key) {
-                    Some(value) if key == b"Resources" => grafted.shared(writer, value),
-                    Some(value) => grafted.renumbered(writer, value),
-                    None => continue,
-                },
-            };
-            copy.insert(key.to_vec(), value);
-        }
-        writer.objects.push((*new_num, PdfObject::Dict(copy)));
-    }
-    grafted.copy_pending(writer, doc)?;
-
-    let new_ref = |obj_num| IndirectRef {
-        obj_num,
-        gen_num: 0,
-    };
-    Ok(new_nums.into_iter().map(new_ref).collect())
-}
-
-#[derive(Default)]
-struct Grafted {
-    numbers: HashMap<IndirectRef, u32>,
-    pending: Vec<(IndirectRef, u32)>,
-    shared_values: HashMap<*const PdfObject, IndirectRef>,
-}
-
-impl Grafted {
-    fn shared(&mut self, writer: &mut PdfWriter, value: &Arc<PdfObject>) -> PdfObject {
-        if value.as_reference().is_some() {
-            return self.renumbered(writer, value);
-        }
-        let node_value = Arc::as_ptr(value);
-        if let Some(written) = self.shared_values.get(&node_value) {
-            return PdfObject::Reference(written.clone());
-        }
-        let copy = self.renumbered(writer, value);
-        let written = writer.add_object(copy);
-        self.shared_values.insert(node_value, written.clone());
-        PdfObject::Reference(written)
-    }
-
-    fn renumbered(&mut self, writer: &mut PdfWriter, obj: &PdfObject) -> PdfObject {
-        match obj {
-            PdfObject::Reference(r) => {
-                let obj_num = *self.numbers.entry(r.clone()).or_insert_with(|| {
-                    let new_num = writer.alloc_object_num();
-                    self.pending.push((r.clone(), new_num));
-                    new_num
-                });
-                PdfObject::Reference(IndirectRef {
-                    obj_num,
-                    gen_num: 0,
-                })
-            }
-            PdfObject::Dict(dict) => PdfObject::Dict(self.renumbered_dict(writer, dict)),
-            PdfObject::Array(items) => PdfObject::Array(
-                items
-                    .iter()
-                    .map(|item| self.renumbered(writer, item))
-                    .collect(),
-            ),
-            PdfObject::Stream { dict, data } => PdfObject::Stream {
-                dict: self.renumbered_dict(writer, dict),
-                data: data.clone(),
-            },
-            other => other.clone(),
-        }
-    }
-
-    fn renumbered_dict(&mut self, writer: &mut PdfWriter, dict: &PdfDict) -> PdfDict {
-        let mut renumbered = PdfDict::new();
-        for (key, value) in dict.iter() {
-            renumbered.insert(key.clone(), self.renumbered(writer, value));
-        }
-        renumbered
-    }
-
-    fn copy_pending(&mut self, writer: &mut PdfWriter, doc: &PdfDocument) -> Result<()> {
-        while let Some((source, new_num)) = self.pending.pop() {
-            let object = doc.resolve_held(&source)?;
-            let is_catalog = doc.catalog_ref() == Some(&source)
-                || object
-                    .as_dict()
-                    .is_some_and(|dict| dict.get_name(b"Type") == Some(b"Catalog"));
-            let copy = if is_catalog || object.as_dict().is_some_and(is_page_tree_node) {
-                PdfObject::Null
-            } else {
-                self.renumbered(writer, &object)
-            };
-            writer.objects.push((new_num, copy));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::page::collect_pages;
     use crate::writer::document::DocumentBuilder;
+    use crate::writer::merge::merge_documents;
     use crate::writer::page::PageBuilder;
 
     fn create_test_pdf(text: &str, num_pages: usize) -> Vec<u8> {
@@ -1288,7 +1103,7 @@ mod tests {
         let doc1 = PdfDocument::from_bytes(bytes1).unwrap();
         let doc2 = PdfDocument::from_bytes(bytes2).unwrap();
 
-        let merged = merge_documents(&[&doc1, &doc2]).unwrap();
+        let merged = merge_documents(&[&doc1, &doc2], false).unwrap();
 
         let reparsed = PdfDocument::from_bytes(merged).unwrap();
         let pages = collect_pages(&reparsed).unwrap();
@@ -1328,7 +1143,7 @@ mod tests {
         linked.push("<< /Number 1199 >>".to_string());
         let doc = page_with_objects("/Annots [<< /Next 4 0 R >>]", &linked);
 
-        let merged = PdfDocument::from_bytes(merge_documents(&[&doc]).unwrap()).unwrap();
+        let merged = PdfDocument::from_bytes(merge_documents(&[&doc], false).unwrap()).unwrap();
         assert_all_objects_resolve(&merged);
 
         let page = merged
@@ -1352,7 +1167,7 @@ mod tests {
                 "<< /Length 1 /Number 6 >>\nstream\nx\nendstream".to_string(),
             ],
         );
-        let merged = PdfDocument::from_bytes(merge_documents(&[&doc]).unwrap()).unwrap();
+        let merged = PdfDocument::from_bytes(merge_documents(&[&doc], false).unwrap()).unwrap();
         assert_all_objects_resolve(&merged);
         assert_eq!(merged.object_refs().count(), 6);
 
@@ -1387,7 +1202,7 @@ mod tests {
                 &format!("/Resources << /Font << /F1 4 0 R >> >> /Contents [{contents}]"),
                 &objects,
             );
-            let merged = PdfDocument::from_bytes(merge_documents(&[&doc]).unwrap()).unwrap();
+            let merged = PdfDocument::from_bytes(merge_documents(&[&doc], false).unwrap()).unwrap();
             [&doc, &merged].map(|doc| first_page_text(doc).trim().to_string())
         });
 
@@ -1716,9 +1531,11 @@ mod tests {
         let data = append_unresolvable_object(&modifier.build().unwrap(), 100, 0);
         let doc = PdfDocument::from_bytes(data).unwrap();
 
+        let merging = merge_documents(&[&doc], false).unwrap_err();
         assert!(matches!(
-            merge_documents(&[&doc]),
-            Err(crate::error::JustPdfError::ObjectNotFound { obj_num: 100, .. })
+            merging,
+            crate::error::JustPdfError::MergeInput { index: 0, source }
+                if matches!(*source, crate::error::JustPdfError::ObjectNotFound { obj_num: 100, .. })
         ));
         let linearized = crate::writer::linearize::linearize(&doc, false).unwrap();
         assert!(!linearized.windows(9).any(|w| w == b"100 0 obj"));
@@ -2122,7 +1939,7 @@ mod tests {
         let doc1 = PdfDocument::from_bytes(bytes1).unwrap();
         let doc2 = PdfDocument::from_bytes(bytes2).unwrap();
 
-        let merged = merge_documents(&[&doc1, &doc2]).unwrap();
+        let merged = merge_documents(&[&doc1, &doc2], false).unwrap();
 
         let reparsed = PdfDocument::from_bytes(merged).unwrap();
         let pages = collect_pages(&reparsed).unwrap();

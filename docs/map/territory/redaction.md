@@ -130,7 +130,7 @@ Applies a page's Redact annotations (`apply_redactions`): filters the page conte
 - The page is found with `listed_page` ([Page tree](page-tree.md)), so an index means the page `collect_pages` has there, also under a false inner `/Count` (*measured*, `the_page_at_an_index_is_redacted_where_a_count_below_the_root_is_false`). An index past the list is `PageOutOfRange` (*measured*, `redacting_a_page_past_the_last_is_out_of_range`, `an_index_past_the_listed_pages_is_not_redacted_under_a_count_that_is_too_large`). Where `collect_pages` fails its error is returned, also for a page `get_page` finds (*measured*, `redaction_is_refused_where_the_pages_cannot_be_listed`): `LimitExceeded` for a shared-node tree, and `InvalidObject` for a page object the file does not hold, never `Ok` (*measured*, `redaction_fails_when_an_object_it_needs_is_nowhere_in_the_file`).
 
 ## Code
-- `justpdf-core/src/annot/redact.rs` — `apply_redactions`, `RedactInfo`, `filter_content_ops`, `FilteredContent`, `Erasure`, `ErasureFinder`, `ErasedShow`, `ErasedGlyph`, `rewrite_show`, `is_whole_show`, `ShowBuilder`, `without_section_replacement_text`, `with_new_resources`, `NewResources`, `RepeatedImages`, `form_names`, `names_used`, `operand_f64`, `isolated`, `Area`, `redaction_areas`, `convex_hull`, `is_flat`, `resolve_entry`, `get_page_content`
+- `justpdf-core/src/annot/redact.rs` — `apply_redactions`, `RedactInfo`, `filter_content_ops`, `FilteredContent`, `Erasure`, `ErasureFinder`, `ErasedShow`, `ErasedGlyph`, `rewrite_show`, `is_whole_show`, `ShowBuilder`, `without_section_replacement_text`, `with_new_resources`, `NewResources`, `RepeatedImages`, `form_names`, `names_used`, `operand_f64`, `Area`, `redaction_areas`, `convex_hull`, `is_flat`, `resolve_entry`, `get_page_content`
 - `justpdf-core/src/content/path.rs` — `Path`, `Path::fill_box`, `Path::stroke_box`, `Path::rectangle`, `StrokeStyle`, `Clip` (filled in by the [Content interpreter](content-interpreter.md))
 - `justpdf-core/src/annot/redact/image.rs` — `OverwrittenImage`, `overwritten_inline_image`, `own_mask`, `colour_key_mask`, `decoded`, `stored`, `overwrite`, `covered_pixels`, `Pixel`, `pixel_samples`, `nearest_samples`, `unit_square`
 - `justpdf-core/src/annot/redact/annotations.rs` — `ListedAnnotation`, `SortedAnnotations`, `meets_an_area`
@@ -158,7 +158,7 @@ Applies a page's Redact annotations (`apply_redactions`): filters the page conte
 - [Object syntax roundtrip](../invariant/object-syntax-roundtrip.md)
 - [Page content assembly](../invariant/page-content-assembly.md)
 - [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — `resolve_entry`.
-- [Appended page content](../invariant/appended-page-content.md) — `isolated`
+- [Appended page content](../invariant/appended-page-content.md) — `isolated` (`content/operator.rs`, shared with [merging](document-modifier.md))
 - [Clip timing](../invariant/clip-timing.md) — the clip `sh` is judged by
 
 ## Blast radius

@@ -18,6 +18,8 @@ Outside the fact: what a reader needs before it can resolve anything, such as a 
 - [Redaction](../territory/redaction.md) — `resolve_entry`; through `image::resolved_without_data`, an XObject's `/Subtype` and the elements of a colour-key `/Mask` (#211).
 - [Document modifier](../territory/document-modifier.md) — `Objects::resolved` in `writer/page_tree.rs`: the boxes, their corners and `/Rotate` that page edits push into a page, and the root `/Count` they check (#80). `form/detach.rs` reads `/Kids`, `/V` and `/Subtype` of a field through it (#212).
 - [Render transparency](../territory/render-transparency.md) — `dict_entry`: `/SMask` and `/Group` (#129).
+- [Embedded files](../territory/embedded-files.md) — `array_at`: `/Names` and `/Kids` of a name tree node (#538).
+- [Outlines](../territory/outlines.md) — `has_outlines`: `/Outlines` and its `/First` (#538); `read_outlines` follows them only as references.
 
 ## Where it does not hold yet
 - The page tree ([Page tree](../territory/page-tree.md)): `/MediaBox` as a reference gives the default 612 × 792 page, `/CropBox` no crop box and `/Rotate` 0, with no error; `/Kids` of the root `/Pages` gives the error "page index 0 not found" (*measured* 2026-12-28). Tracked: #533

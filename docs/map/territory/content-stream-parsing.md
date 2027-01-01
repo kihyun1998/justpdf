@@ -32,7 +32,7 @@ From reading the source and the unit tests in `content/mod.rs`; nothing in a rec
 ## Code
 - `justpdf-core/src/content/mod.rs` — `parse_content_stream`, `parse_past_deep_operands`, `parse_content_stream_arena`, `ContentParser`, `ContentParser::next_op`, `ContentParser::read_operation`, `ContentParser::read_number`, `ContentParser::read_literal_string`, `ContentParser::read_name`, `ContentParser::read_array`, `ContentParser::read_inline_dict`, `ContentParser::read_inline_image`, `ArenaContentParser`
 - `justpdf-core/src/content/inline_image.rs` — `InlineImageEnds`, `declared_ends`, `data_sizes`, `ascii_hex_end`, `ascii85_end`, `run_length_end`, `jpeg_end`, `widest_end`, `InlineImageEnds::operation_follows`, `takes_its_operands`
-- `justpdf-core/src/content/operator.rs` — `Operand`, `ContentOp`, `ContentOp::write_to`, `Operand::write_to`, `content_op`, `write_content`
+- `justpdf-core/src/content/operator.rs` — `Operand`, `ContentOp`, `ContentOp::write_to`, `Operand::write_to`, `content_op`, `isolated`, `write_content`
 
 ## Reference behaviour
 - Inline images: pdf.js `src/core/parser.js` (`findDefaultInlineStreamEnd` and the functions for DCT, ASCII85 and ASCIIHex), MuPDF `parse_inline_image`, PDFium `CPDF_StreamParser::ReadInlineStream` (read raw 2026-12-28, #528). pdf.js also asks for 15 ASCII bytes after `EI`; here a string operand may hold any byte. Of 26 pages with an 8x8 image, a rectangle and a text after it, 24 match PDFium 4.30.0 at the probe points and in their text (*measured* 2026-12-28). The other two: Flate data with no `EI`, which PDFium draws, and data shorter than declared, where PDFium loses what follows.

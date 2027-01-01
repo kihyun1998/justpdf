@@ -19,6 +19,18 @@ pub(crate) fn acroform_dict(doc: &PdfDocument) -> Result<Option<PdfDict>> {
     })
 }
 
+/// Whether the document has form fields, signature fields included.
+pub fn has_form_fields(doc: &PdfDocument) -> Result<bool> {
+    let Some(mut acroform) = acroform_dict(doc)? else {
+        return Ok(false);
+    };
+    let fields = match acroform.remove(b"Fields") {
+        Some(PdfObject::Reference(r)) => doc.resolve(&r)?,
+        fields => fields.unwrap_or(PdfObject::Null),
+    };
+    Ok(fields.as_array().is_some_and(|fields| !fields.is_empty()))
+}
+
 /// Parse the AcroForm from a PDF document.
 /// Returns None if the document has no AcroForm.
 /// Fails with `CircularReference` when a field lists one of its own ancestors

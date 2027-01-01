@@ -2,7 +2,7 @@
 //! `/AS` on each widget (#204), and each widget's normal appearance drawn
 //! from the new value (#344) with its own `/DA` (#347).
 
-use justpdf_core::form::{parse_acroform, set_field_value, toggle_checkbox};
+use justpdf_core::form::{has_form_fields, parse_acroform, set_field_value, toggle_checkbox};
 use justpdf_core::writer::{DocumentBuilder, DocumentModifier, PageBuilder};
 use justpdf_core::{IndirectRef, PdfDict, PdfDocument, PdfObject};
 
@@ -762,4 +762,34 @@ fn i_selects_before_v() {
     );
     let form = parse_acroform(&doc).unwrap().unwrap();
     assert_eq!(form.fields[0].selected_values(), ["c"]);
+}
+
+#[test]
+fn a_document_has_form_fields_where_its_form_lists_any() {
+    let fields_of = |fields: PdfObject| {
+        let mut builder = DocumentBuilder::new();
+        builder.add_page(PageBuilder::new(90.0, 90.0));
+        let plain = PdfDocument::from_bytes(builder.build().unwrap()).unwrap();
+        assert!(!has_form_fields(&plain).unwrap());
+
+        [false, true].map(|is_indirect| {
+            let mut modifier = DocumentModifier::from_document(&plain).unwrap();
+            let listed = modifier.add_object(fields.clone());
+            let fields = match is_indirect {
+                true => PdfObject::Reference(listed),
+                false => fields.clone(),
+            };
+            let catalog_num = modifier.catalog_ref().obj_num;
+            let catalog = modifier.find_object_pub(catalog_num).unwrap();
+            let mut catalog = catalog.as_dict().unwrap().clone();
+            let form = dict(vec![("Fields", fields)]);
+            catalog.insert(b"AcroForm".to_vec(), PdfObject::Dict(form));
+            modifier.set_object(catalog_num, PdfObject::Dict(catalog));
+            let doc = PdfDocument::from_bytes(modifier.build().unwrap()).unwrap();
+            has_form_fields(&doc).unwrap()
+        })
+    };
+    let field = PdfObject::Dict(dict(vec![("FT", name("Tx")), ("T", string("name"))]));
+    assert_eq!(fields_of(PdfObject::Array(vec![field])), [true, true]);
+    assert_eq!(fields_of(PdfObject::Array(vec![])), [false, false]);
 }

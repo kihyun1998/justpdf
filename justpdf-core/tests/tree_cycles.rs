@@ -8,7 +8,7 @@ mod timeout;
 use justpdf_core::color::ColorSpace;
 use justpdf_core::embedded_file::{add_embedded_file, extract_file, read_embedded_files};
 use justpdf_core::form::parse_acroform;
-use justpdf_core::outline::{read_named_destinations, read_outlines};
+use justpdf_core::outline::{has_outlines, read_named_destinations, read_outlines};
 use justpdf_core::page::{collect_pages, find_page, get_page, page_count};
 use justpdf_core::page_label::read_page_labels;
 use justpdf_core::sign::detect_signatures;
@@ -181,6 +181,25 @@ fn read_outlines_rejects_child_pointing_at_ancestor() {
 }
 
 #[test]
+fn has_outlines_asks_only_for_a_first_item() {
+    for (outlines, expected) in [
+        ("", false),
+        ("/Outlines << >>", false),
+        ("/Outlines << /First 9 0 R >>", false),
+        ("/Outlines << /First 4 0 R >>", true),
+        ("/Outlines 3 0 R", true),
+    ] {
+        let doc = pdf(&[
+            &format!("<< /Type /Catalog /Pages 2 0 R {outlines} >>"),
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Type /Outlines /First 4 0 R /Last 4 0 R >>",
+            "<< /Title (A) /Parent 3 0 R /First 4 0 R /Last 4 0 R >>",
+        ]);
+        assert_eq!(has_outlines(&doc).unwrap(), expected, "{outlines}");
+    }
+}
+
+#[test]
 fn read_outlines_rejects_next_pointing_at_ancestor() {
     // Item 5 (child of 4) names item 4 as its next sibling.
     let doc = pdf(&[
@@ -269,6 +288,19 @@ fn read_embedded_files_keeps_shared_kid() {
         "<< /Names [(a.txt) << /Type /Filespec /F (a.txt) >>] >>",
     ]);
     assert_eq!(read_embedded_files(&doc).unwrap().len(), 2);
+}
+
+#[test]
+fn read_embedded_files_follows_an_indirect_array() {
+    let doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        "<< /Kids 4 0 R >>",
+        "[5 0 R]",
+        "<< /Names 6 0 R >>",
+        "[(a.txt) << /Type /Filespec /F (a.txt) >>]",
+    ]);
+    assert_eq!(read_embedded_files(&doc).unwrap().len(), 1);
 }
 
 #[test]
@@ -993,7 +1025,7 @@ fn nested_value(levels: usize) -> String {
 #[test]
 fn a_tree_and_its_deepest_object_at_the_limit_fit_a_1_mib_stack() {
     let merged: fn(&PdfDocument) -> justpdf_core::Result<usize> = |doc| {
-        let merged = PdfDocument::from_bytes(merge_documents(&[doc])?)?;
+        let merged = PdfDocument::from_bytes(merge_documents(&[doc], false)?)?;
         Ok(collect_pages(&merged)?.len())
     };
     let colour_space: fn(&PdfDocument) -> justpdf_core::Result<usize> = |doc| {

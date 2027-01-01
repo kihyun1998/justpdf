@@ -328,6 +328,17 @@ fn an_unbalanced_cm_in_the_page_content_does_not_move_the_appearance() {
 }
 
 #[test]
+fn a_comment_the_page_content_ends_in_does_not_move_the_appearance() {
+    let doc = form_page(
+        "2 0 0 2 0 0 cm % end",
+        "<< >>",
+        &format!("/Rect {RECT} /AP << /N 6 0 R >>"),
+        vec![red("[0 0 200 20]", "", "0 0 200 20 re f")],
+    );
+    assert_eq!(painted(&flattened(&doc), false), (FULL, 0));
+}
+
+#[test]
 fn a_value_filled_in_the_same_modifier_is_the_one_flattened() {
     let helv = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
     let mut objects = vec![

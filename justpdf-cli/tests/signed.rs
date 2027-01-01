@@ -131,3 +131,49 @@ fn encrypt_refuses_a_signed_input() {
 fn decrypt_refuses_a_signed_input() {
     assert_refused_then_written(&["decrypt", "--password", PASSWORD], true);
 }
+
+#[test]
+fn merge_names_the_input_it_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed = append_only_input(dir.path(), false);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let plain = fixtures.join("compressible.pdf");
+    let out = dir.path().join("out.pdf");
+    let merge = |inputs: [&Path; 2], flags: &[&str]| {
+        let mut command = bin();
+        command.arg("merge").args(inputs).arg("-o").arg(&out);
+        command.args(flags).output().unwrap()
+    };
+
+    let refused = merge([&plain, &signed], &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(FLAG), "{stderr}");
+    assert!(stderr.contains("signed.pdf"), "{stderr}");
+    assert!(!out.exists());
+
+    let written = merge([&plain, &signed], &[FLAG]);
+    let stderr = String::from_utf8_lossy(&written.stderr);
+    assert!(written.status.success(), "{stderr}");
+    let pages = |path: &Path| {
+        let doc = PdfDocument::open(path).unwrap();
+        justpdf_core::page::page_count(&doc).unwrap()
+    };
+    assert_eq!(pages(&out), pages(&plain) + pages(&signed));
+}
+
+#[test]
+fn merge_names_an_encrypted_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = append_only_input(dir.path(), true);
+    let output = bin()
+        .arg("merge")
+        .args([&locked, &locked])
+        .arg("-o")
+        .arg(dir.path().join("out.pdf"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("signed-enc.pdf: "), "{stderr}");
+}

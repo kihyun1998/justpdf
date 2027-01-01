@@ -64,7 +64,7 @@ page.draw_image(&name, 72.0, 500.0, 200.0, 150.0); // x, y, width, height
 builder.add_page(page);
 ```
 
-`embed_png` works the same way for PNG data.
+`embed_png` works the same way for PNG data. A JPEG with an EXIF orientation is drawn upright, so its width and height are those of the upright photo. An image that cannot be shown correctly, such as a 12-bit or a lossless JPEG, is `JustPdfError::InvalidImage`.
 
 ## Encryption
 

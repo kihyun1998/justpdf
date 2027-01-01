@@ -6,13 +6,28 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - `font::cjk::CJKOrdering::cid_to_unicode(cid)` — the character a CID stands for in Adobe-Japan1, -GB1, -CNS1, -Korea1 or -KR, `None` for a CID without one, for `Identity`, and without the `predefined-cmaps` feature; and `CJKOrdering::from_system_info(dict)` — the ordering a `/CIDSystemInfo` dictionary names (#328)
+- **`justpdf-wasm` writes PDFs** — `WasmDocument.unlocked_copy` gives an unencrypted copy of a document opened with its password, and `WasmMerger` (`add_document`, `add_image`, `build`) makes one PDF of documents and photos in the order they are added. `signatures_append_only`, `has_outlines`, `has_form_fields` and `has_attachments` say what a copy or a merge would lose (#538)
+- `writer::DocumentMerger` (also `justpdf::DocumentMerger`) — merges documents and photos in order. `add_image` takes a JPEG or a PNG and puts it on a page of its own proportions, as large as an A4 sheet holds, without margins; a JPEG is turned upright by its EXIF orientation (#538)
+- `JustPdfError::MergeInput`, which names the merge input an error comes from, `InvalidImage` and `EmptyMerge` (#538)
+- `form::has_form_fields` and `outline::has_outlines`; `sign::signatures_append_only` is public (#538)
 
 ### Changed
 - **`font::cjk::CJKOrdering` has a new variant, `KR`** (breaking), for Adobe-KR; a `match` on it without a wildcard needs the arm (#328)
 - `font::resolve_font_entries` also resolves `/CIDSystemInfo` and its `/Registry` and `/Ordering` (#328)
+- **Merging refuses a signed file whose `/SigFlags` has AppendOnly set** (breaking) — `writer::merge_documents`, `justpdf::merge` and `justpdf::merge_bytes` take an `allow_invalidating_signatures: bool` argument, and CLI `merge` the flag `--allow-invalidating-signatures`. Without it such an input is `SignedDocument`. The signatures of any input now stay as plain drawing: their widgets and values, which are not valid in a merged file, are left out of it (#538)
+- **Merging nothing is an error** (breaking) — `EmptyMerge`, where it gave a PDF without pages (#538)
+- **An error that one merge input caused is a `MergeInput`** (breaking) around the error that was returned before. CLI `merge` names the file (#538)
+- **Every error of `justpdf-wasm` is a JS `Error`** (breaking) with a `code`, and with an `index` where one merge input caused it; it was a string (#538)
+- **`embed_jpeg` and `embed_png` return `InvalidImage`** (breaking) for an image they cannot embed, where they returned `StreamDecode`. `embed_jpeg` refuses 12-bit, arithmetic-coded, lossless and hierarchical JPEGs, and a height of 0; some of them were embedded and did not show (#538)
 
 ### Fixed
 - **Text in a Chinese, Japanese or Korean font without ToUnicode was extracted as its raw bytes** — where the font's `/CIDSystemInfo` names Adobe-Japan1, -GB1, -CNS1, -Korea1 or -KR, a code without a ToUnicode entry is now the character its CID stands for there: `<04B004B104B2>` in an Adobe-Japan1 font under `Identity-H` gives `一壱溢`. ToUnicode still wins, and a CID without a character there is extracted as before. In such a font a one-byte `\`, `|` or `~` can now be the character Adobe gives its CID, `¥`, `¦` and `˜` under `90msp-RKSJ-H`. Needs `justpdf-core`'s `predefined-cmaps` feature, on by default (#328)
+- `embed_jpeg` applies the EXIF orientation, so a photo taken with the camera turned is drawn upright. Its bytes are embedded unchanged (#538)
+- `embed_jpeg` shows a CMYK JPEG with an Adobe marker in its own colours instead of inverted (#538)
+- `embed_jpeg` takes extended sequential JPEGs (SOF1) and fill bytes before a marker, and returns an error instead of panicking on a file cut inside its frame header (#538)
+- `embed_png` takes palette, 16-bit and 1-, 2- and 4-bit gray PNGs and keeps the transparency of a `tRNS` chunk. Some of these were refused, others were embedded as a wrong picture (#538)
+- `flatten_form` writes no drawing for a field whose `/Rect` has no area, such as an invisible signature, and keeps the drawings in place where the page content ends in a comment (#538)
+- `read_embedded_files` finds attachments whose `/Names` or `/Kids` array is written as a reference (#538)
 
 ## [0.2.0] - 2027-01-01 (justpdf, justpdf-core, justpdf-render, justpdf-formats, justpdf-special, justpdf-cli, justpdf-ffi)
 

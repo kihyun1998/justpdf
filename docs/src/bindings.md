@@ -35,6 +35,8 @@ console.log(doc.page_count);
 const png = doc.render_page_png(0, 150);
 ```
 
+The same package writes PDFs: `doc.unlocked_copy()` and `WasmMerger`. Its README shows both, and the errors it throws.
+
 For PDF compression in the browser, use `@kihyun1998/justpdf-compress-wasm` instead.
 
 ## C FFI

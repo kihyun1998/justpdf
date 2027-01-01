@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let paths: Vec<std::path::PathBuf> = input_files.iter().map(std::path::PathBuf::from).collect();
-    let merged = justpdf::merge(&paths)?;
+    let merged = justpdf::merge(&paths, false)?;
     std::fs::write(output, &merged)?;
     println!(
         "Merged {} files → {output} ({} bytes)",

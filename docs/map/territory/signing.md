@@ -29,7 +29,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - `justpdf-core/tests/sign_wiring.rs` — the field, widget and revisions that link a signature in; sign → detect → verify (#37)
 - `justpdf-core/src/sign/byterange.rs` — `compute_byterange_digest`
 - `justpdf-core/src/sign/types.rs` — `SigningOptions`, `DigestAlgorithm`
-- `justpdf-core/src/sign/mod.rs` — `signatures_append_only` (the AppendOnly read every full rewrite asks, through `form::parse::acroform_dict`)
+- `justpdf-core/src/sign/mod.rs` — `signatures_append_only` (the AppendOnly read every full rewrite asks, public since #538, through `form::parse::acroform_dict`)
 - `justpdf-core/tests/signed_rewrite.rs` — `a_file_signed_by_sign_pdf_is_refused_by_build`
 
 ## Reference behaviour

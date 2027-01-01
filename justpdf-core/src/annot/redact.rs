@@ -11,8 +11,10 @@ use crate::content::interpret::{
     ContentResources, ContentVisitor, DocResources, Glyph, GraphicsState, InterpretOptions, Matrix,
     PaintedPath, RepeatBudget, Show, TextState, interpret,
 };
-use crate::content::path::{Clip, PathEnd, Point, is_construction};
-use crate::content::{ContentOp, Operand, content_op, parse_content_stream, write_content};
+use crate::content::path::{Clip, Point};
+use crate::content::{
+    ContentOp, Operand, content_op, isolated, parse_content_stream, write_content,
+};
 use crate::error::{JustPdfError, Result};
 use crate::image::resolved_without_data;
 use crate::object::{IndirectRef, Number, PdfDict, PdfObject};
@@ -212,7 +214,7 @@ pub fn apply_redactions(
     modifier.mark_redactions_applied();
 
     let (new_ops, new_resources) = with_new_resources(modifier, held_resources, &ops, filtered);
-    let mut new_content = write_content(&isolated(new_ops));
+    let mut new_content = write_content(&isolated(new_ops, false));
 
     let mut overlay = String::from("q\n");
     for info in &redactions {
@@ -927,54 +929,6 @@ fn operand_f64(op: &Operand) -> f64 {
         Operand::Integer(v) => *v as f64,
         _ => 0.0,
     }
-}
-
-fn isolated(ops: Vec<ContentOp>) -> Vec<ContentOp> {
-    let mut depth = 0_usize;
-    let mut open_sections = 0_usize;
-    let mut has_open_text = false;
-    let mut has_open_path = false;
-    let mut has_pending_clip = false;
-    let mut leaves_state = false;
-    let mut unmatched_restores = HashSet::new();
-    for (index, op) in ops.iter().enumerate() {
-        match op.operator.as_slice() {
-            b"q" => depth += 1,
-            b"Q" if depth == 0 => {
-                unmatched_restores.insert(index);
-            }
-            b"Q" => depth -= 1,
-            b"cm" | b"gs" | b"Tr" => leaves_state |= depth == 0,
-            b"W" | b"W*" => has_pending_clip = true,
-            b"BMC" | b"BDC" => open_sections += 1,
-            b"EMC" => open_sections = open_sections.saturating_sub(1),
-            b"BT" => has_open_text = true,
-            b"ET" => has_open_text = false,
-            operator if is_construction(operator) => has_open_path = true,
-            operator if PathEnd::of(operator).is_some() => {
-                has_open_path = false;
-                leaves_state |= std::mem::take(&mut has_pending_clip) && depth == 0;
-            }
-            _ => {}
-        }
-    }
-    leaves_state |= has_pending_clip && depth == 0;
-
-    let operator = |name: &str| content_op(name, Vec::new());
-    let mut result = ops;
-    if leaves_state {
-        let matched = result
-            .into_iter()
-            .enumerate()
-            .filter(|(index, _)| !unmatched_restores.contains(index))
-            .map(|(_, op)| op);
-        result = std::iter::once(operator("q")).chain(matched).collect();
-    }
-    result.extend((has_open_path || has_pending_clip).then(|| operator("n")));
-    result.extend(has_open_text.then(|| operator("ET")));
-    result.extend((0..open_sections).map(|_| operator("EMC")));
-    result.extend((0..depth + usize::from(leaves_state)).map(|_| operator("Q")));
-    result
 }
 
 struct Area {

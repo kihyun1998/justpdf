@@ -798,6 +798,7 @@ version = "0.2.0"
 dependencies = [
  "justpdf-core",
  "justpdf-render",
+ "tempfile",
  "tokio",
 ]
 

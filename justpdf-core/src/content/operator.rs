@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::fmt::Write;
 
+use crate::content::path::{PathEnd, is_construction};
 use crate::object::{ByteSink, rounded, write_name, write_real, write_string};
 
 /// A single operand value in a content stream.
@@ -158,6 +160,54 @@ pub(crate) fn write_content(ops: &[ContentOp]) -> Vec<u8> {
         buf.push(b'\n');
     }
     buf
+}
+
+pub(crate) fn isolated(ops: Vec<ContentOp>, always_enclosed: bool) -> Vec<ContentOp> {
+    let mut leaves_state = always_enclosed;
+    let mut depth = 0_usize;
+    let mut open_sections = 0_usize;
+    let mut has_open_text = false;
+    let mut has_open_path = false;
+    let mut has_pending_clip = false;
+    let mut unmatched_restores = HashSet::new();
+    for (index, op) in ops.iter().enumerate() {
+        match op.operator.as_slice() {
+            b"q" => depth += 1,
+            b"Q" if depth == 0 => {
+                unmatched_restores.insert(index);
+            }
+            b"Q" => depth -= 1,
+            b"cm" | b"gs" | b"Tr" => leaves_state |= depth == 0,
+            b"W" | b"W*" => has_pending_clip = true,
+            b"BMC" | b"BDC" => open_sections += 1,
+            b"EMC" => open_sections = open_sections.saturating_sub(1),
+            b"BT" => has_open_text = true,
+            b"ET" => has_open_text = false,
+            operator if is_construction(operator) => has_open_path = true,
+            operator if PathEnd::of(operator).is_some() => {
+                has_open_path = false;
+                leaves_state |= std::mem::take(&mut has_pending_clip) && depth == 0;
+            }
+            _ => {}
+        }
+    }
+    leaves_state |= has_pending_clip && depth == 0;
+
+    let operator = |name: &str| content_op(name, Vec::new());
+    let mut result = ops;
+    if leaves_state {
+        let matched = result
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !unmatched_restores.contains(index))
+            .map(|(_, op)| op);
+        result = std::iter::once(operator("q")).chain(matched).collect();
+    }
+    result.extend((has_open_path || has_pending_clip).then(|| operator("n")));
+    result.extend(has_open_text.then(|| operator("ET")));
+    result.extend((0..open_sections).map(|_| operator("EMC")));
+    result.extend((0..depth + usize::from(leaves_state)).map(|_| operator("Q")));
+    result
 }
 
 impl std::fmt::Display for ContentOp {

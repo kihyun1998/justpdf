@@ -53,11 +53,30 @@ The same rule applies to `compress_pdf` (`CompressOptions::allow_invalidating_si
 ## Merging Documents
 
 ```rust
-let merged = justpdf::merge(&["doc1.pdf", "doc2.pdf"])?;
+let merged = justpdf::merge(&["doc1.pdf", "doc2.pdf"], false)?;
 std::fs::write("merged.pdf", merged)?;
 ```
 
-`justpdf::merge_bytes` does the same for in-memory PDFs.
+`justpdf::merge_bytes` does the same for in-memory PDFs. The second argument is `allow_invalidating_signatures`, the opt-in above: with `true`, a signed input is merged too. What its signatures look like stays on the page, but the merged file is not signed.
+
+`DocumentMerger` also takes photos, and documents opened with a password:
+
+```rust
+use justpdf::DocumentMerger;
+use justpdf::core::PdfDocument;
+
+let mut contract = PdfDocument::open("contract.pdf")?;
+contract.authenticate(b"secret")?;
+
+let mut merger = DocumentMerger::new();
+merger.add_document(&contract)?;
+merger.add_image(&std::fs::read("receipt.jpg")?)?;
+std::fs::write("merged.pdf", merger.build(false)?)?;
+```
+
+Each JPEG or PNG gets a page of its own proportions, as large as an A4 sheet holds. A JPEG is turned upright by its EXIF orientation; an orientation in a PNG is not read.
+
+The output is never encrypted, also where an input was. It holds the pages and their annotations; outlines, named destinations, form fields, signatures, attachments, page labels and the structure tree (tags) are left out. So are layer settings: what a layer that is off hides in the input shows in the output.
 
 ## Splitting
 

@@ -78,6 +78,9 @@ enum Commands {
         /// Output file
         #[arg(short, long)]
         output: PathBuf,
+        /// Merge an input whose /SigFlags has AppendOnly set, leaving its signatures out
+        #[arg(long)]
+        allow_invalidating_signatures: bool,
     },
     /// Extract pages from a PDF
     Split {
@@ -310,7 +313,11 @@ fn run(cli: Cli) -> Result<Vec<UnreadableObject>, Box<dyn std::error::Error>> {
             output,
             password.as_deref(),
         )?,
-        Commands::Merge { files, output } => cmd_merge(&files, &output)?,
+        Commands::Merge {
+            files,
+            output,
+            allow_invalidating_signatures,
+        } => cmd_merge(&files, &output, allow_invalidating_signatures)?,
         Commands::Split {
             file,
             pages,
@@ -555,7 +562,11 @@ fn cmd_render(
 // merge
 // ---------------------------------------------------------------------------
 
-fn cmd_merge(files: &[PathBuf], output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn cmd_merge(
+    files: &[PathBuf],
+    output: &Path,
+    allow_invalidating_signatures: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     if files.len() < 2 {
         return Err("At least two input files are required for merging.".into());
     }
@@ -565,7 +576,13 @@ fn cmd_merge(files: &[PathBuf], output: &Path) -> Result<(), Box<dyn std::error:
         .map(|f| justpdf_core::PdfDocument::open(f))
         .collect::<justpdf_core::Result<Vec<_>>>()?;
     let refs: Vec<&justpdf_core::PdfDocument> = docs.iter().collect();
-    let merged = justpdf_core::writer::merge_documents(&refs)?;
+    let merged = justpdf_core::writer::merge_documents(&refs, allow_invalidating_signatures)
+        .map_err(|error| match error {
+            justpdf_core::JustPdfError::MergeInput { index, source } => {
+                format!("{}: {}", files[index].display(), signed_input_hint(*source)).into()
+            }
+            error => signed_input_hint(error),
+        })?;
     std::fs::write(output, merged)?;
     eprintln!("Merged {} files -> {}", files.len(), output.display());
     Ok(())

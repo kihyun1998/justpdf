@@ -8,7 +8,7 @@ Reads the `/Outlines` tree (`read_outlines`) and the named destinations (`read_n
 
 ## Design model
 From reading the source; no record governs it.
-- **Reading**: `/Outlines` is followed only when the catalog holds it as a reference, and its `/First` likewise (inferred).
+- **Reading**: `/Outlines` is followed only when the catalog holds it as a reference, and its `/First` likewise (inferred). `has_outlines` follows either form and asks only whether there is a first item, so a loop among the items does not make it fail (*measured*, `has_outlines_asks_only_for_a_first_item`, #538).
 - **Cycles and budget**: an item that leads back to its own ancestor (through `/First` or `/Next`) is `CircularReference`. A `/Next` loop within one level stops at the first repeated item. When different items share the same `/First`, that child is read twice, and exceeding the visit budget is `LimitExceeded`. The named destination tree skips cyclic kids and kids past the budget — [Tree traversal cycles](../invariant/tree-traversal-cycles.md).
 - **Destination**: `/Dest` first; else `/A /D` from a direct `/A`, whatever the action's `/S` (`read_outline_siblings`). An outline item whose action is a GoToR therefore reports the remote file's destination as one in this document (inferred, not run).
 - **Open state**: `is_open` is `/Count > 0`, so an item without `/Count` reads as closed (inferred).
@@ -19,7 +19,7 @@ From reading the source; no record governs it.
 - **Bounds on input**: items and name-tree kids are counted by the visit budget; an item or name-tree node past the shared nesting limit is `LimitExceeded` ([Tree traversal cycles](../invariant/tree-traversal-cycles.md)). A destination that is a reference, in the name tree or in the legacy `/Dests` dictionary, is charged as a value there.
 
 ## Code
-- `justpdf-core/src/outline/parse.rs` — `read_outlines`, `read_outline_siblings`, `read_named_destinations`, `parse_name_tree`
+- `justpdf-core/src/outline/parse.rs` — `has_outlines`, `read_outlines`, `read_outline_siblings`, `read_named_destinations`, `parse_name_tree`
 - `justpdf-core/src/outline/builder.rs` — `set_outlines`, `build_outline_children`, `remove_outlines`
 - `justpdf-core/src/outline/types.rs` — `Destination`, `Destination::from_object`, `Destination::from_array`, `Destination::to_pdf_array`, `OutlineItem`, `OutlineStyle`
 

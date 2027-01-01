@@ -6,6 +6,7 @@ use crate::font::{Font, FontEmbedding, FontProgram, FontRegistry};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::writer::PdfWriter;
 use crate::writer::encode::make_stream;
+use crate::writer::image::{self, EmbeddedImage};
 use crate::writer::page::PageBuilder;
 use crate::writer::serialize::serialize_pdf;
 
@@ -389,100 +390,23 @@ impl Default for DocumentBuilder {
     }
 }
 
-/// Embed a JPEG image into the document.
+/// Embed a JPEG image, its bytes unchanged, as an image XObject.
 ///
-/// Parses the JPEG header to determine width, height, and number of color
-/// components, then creates an Image XObject stream.
+/// An EXIF orientation is applied where the image is drawn: the reference is
+/// then a form XObject that draws the image upright in the same unit square.
+/// The samples of a CMYK image with an Adobe marker are inverted by `/Decode`.
+///
+/// `JustPdfError::InvalidImage` for a JPEG that `/DCTDecode` does not read
+/// (12-bit, arithmetic-coded, lossless or hierarchical), and for one that is
+/// damaged or cut short before its scan data. The scan data is not checked.
 ///
 /// Returns `(resource_name, indirect_ref)` for the image.
 pub fn embed_jpeg(doc: &mut DocumentBuilder, jpeg_data: &[u8]) -> Result<(String, IndirectRef)> {
-    let (width, height, components) = parse_jpeg_header(jpeg_data)?;
-
-    let color_space = match components {
-        1 => b"DeviceGray".to_vec(),
-        3 => b"DeviceRGB".to_vec(),
-        4 => b"DeviceCMYK".to_vec(),
-        _ => b"DeviceRGB".to_vec(),
-    };
-
-    let mut dict = PdfDict::new();
-    dict.insert(b"Type".to_vec(), PdfObject::Name(b"XObject".to_vec()));
-    dict.insert(b"Subtype".to_vec(), PdfObject::Name(b"Image".to_vec()));
-    dict.insert(b"Width".to_vec(), PdfObject::Integer(width as i64));
-    dict.insert(b"Height".to_vec(), PdfObject::Integer(height as i64));
-    dict.insert(b"ColorSpace".to_vec(), PdfObject::Name(color_space));
-    dict.insert(b"BitsPerComponent".to_vec(), PdfObject::Integer(8));
-    dict.insert(b"Filter".to_vec(), PdfObject::Name(b"DCTDecode".to_vec()));
-    dict.insert(
-        b"Length".to_vec(),
-        PdfObject::Integer(jpeg_data.len() as i64),
-    );
-
-    let image_obj = PdfObject::Stream {
-        dict,
-        data: jpeg_data.to_vec(),
-    };
-    let image_ref = doc.writer.add_object(image_obj);
-
-    // Assign an image resource name
-    let res_name = format!("Im{}", image_ref.obj_num);
-
-    Ok((res_name, image_ref))
+    image::jpeg(&mut doc.writer, jpeg_data).map(named)
 }
 
-/// Parse a JPEG header to extract width, height, and number of components.
-///
-/// Looks for a SOF0 (0xFF 0xC0) or SOF2 (0xFF 0xC2) marker and reads the
-/// frame header fields.
-fn parse_jpeg_header(data: &[u8]) -> Result<(u32, u32, u8)> {
-    if data.len() < 2 || data[0] != 0xFF || data[1] != 0xD8 {
-        return Err(JustPdfError::StreamDecode {
-            filter: "DCTDecode".into(),
-            detail: "not a valid JPEG (missing SOI marker)".into(),
-        });
-    }
-
-    let mut pos = 2;
-    while pos + 1 < data.len() {
-        if data[pos] != 0xFF {
-            pos += 1;
-            continue;
-        }
-
-        let marker = data[pos + 1];
-        pos += 2;
-
-        // SOF0 or SOF2 (baseline or progressive)
-        if marker == 0xC0 || marker == 0xC2 {
-            if pos + 7 > data.len() {
-                break;
-            }
-            // Skip frame length (2 bytes) and precision (1 byte)
-            let height = ((data[pos + 3] as u32) << 8) | (data[pos + 4] as u32);
-            let width = ((data[pos + 5] as u32) << 8) | (data[pos + 6] as u32);
-            let components = data[pos + 7];
-            return Ok((width, height, components));
-        }
-
-        // Skip segment: read segment length
-        if pos + 1 >= data.len() {
-            break;
-        }
-        // Markers without payload
-        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
-            continue;
-        }
-        let seg_len = ((data[pos] as usize) << 8) | (data[pos + 1] as usize);
-        if seg_len < 2 {
-            break;
-        }
-        pos += seg_len;
-    }
-
-    Err(JustPdfError::StreamDecode {
-        filter: "DCTDecode".into(),
-        detail: "could not find SOF marker in JPEG data".into(),
-    })
+fn named(image: EmbeddedImage) -> (String, IndirectRef) {
+    (image.resource_name(), image.xobject)
 }
 
 /// Generate a ToUnicode CMap string mapping byte codes to Unicode values.
@@ -517,110 +441,16 @@ fn generate_tounicode_cmap(entries: &[(u8, u16)]) -> String {
     cmap
 }
 
-/// Embed a PNG image into the document.
+/// Embed a PNG image of any colour type and bit depth as 8-bit gray or RGB.
 ///
-/// Decodes the PNG, extracts RGB data (with optional alpha as SMask),
-/// and creates an Image XObject.
+/// Transparency, an alpha channel or a `tRNS` chunk, becomes an `/SMask`, and
+/// 16-bit samples keep their high byte. An orientation in an `eXIf` chunk is
+/// not applied. `JustPdfError::InvalidImage` for a PNG that cannot be read to
+/// its last pixel.
 ///
 /// Returns `(resource_name, indirect_ref)` for the image.
 pub fn embed_png(doc: &mut DocumentBuilder, png_data: &[u8]) -> Result<(String, IndirectRef)> {
-    use crate::writer::encode::encode_flate;
-
-    let decoder = png::Decoder::new(png_data);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| JustPdfError::StreamDecode {
-            filter: "PNG".into(),
-            detail: format!("failed to decode PNG: {}", e),
-        })?;
-
-    let info = reader.info().clone();
-    let width = info.width;
-    let height = info.height;
-    let color_type = info.color_type;
-
-    // Read all pixel data
-    let mut img_data = vec![0u8; reader.output_buffer_size()];
-    let output_info = reader
-        .next_frame(&mut img_data)
-        .map_err(|e| JustPdfError::StreamDecode {
-            filter: "PNG".into(),
-            detail: format!("failed to read PNG frame: {}", e),
-        })?;
-    img_data.truncate(output_info.buffer_size());
-
-    let (rgb_data, alpha_data) = match color_type {
-        png::ColorType::Rgb => (img_data, None),
-        png::ColorType::Rgba => {
-            // Split into RGB and Alpha channels
-            let pixel_count = (width * height) as usize;
-            let mut rgb = Vec::with_capacity(pixel_count * 3);
-            let mut alpha = Vec::with_capacity(pixel_count);
-            for chunk in img_data.chunks(4) {
-                if chunk.len() == 4 {
-                    rgb.extend_from_slice(&chunk[..3]);
-                    alpha.push(chunk[3]);
-                }
-            }
-            (rgb, Some(alpha))
-        }
-        png::ColorType::Grayscale => {
-            // Convert grayscale to RGB
-            let mut rgb = Vec::with_capacity(img_data.len() * 3);
-            for &g in &img_data {
-                rgb.push(g);
-                rgb.push(g);
-                rgb.push(g);
-            }
-            (rgb, None)
-        }
-        png::ColorType::GrayscaleAlpha => {
-            let pixel_count = (width * height) as usize;
-            let mut rgb = Vec::with_capacity(pixel_count * 3);
-            let mut alpha = Vec::with_capacity(pixel_count);
-            for chunk in img_data.chunks(2) {
-                if chunk.len() == 2 {
-                    rgb.push(chunk[0]);
-                    rgb.push(chunk[0]);
-                    rgb.push(chunk[0]);
-                    alpha.push(chunk[1]);
-                }
-            }
-            (rgb, Some(alpha))
-        }
-        _ => {
-            return Err(JustPdfError::StreamDecode {
-                filter: "PNG".into(),
-                detail: format!("unsupported PNG color type: {:?}", color_type),
-            });
-        }
-    };
-
-    // Create SMask if alpha channel exists
-    let smask_ref = if let Some(alpha) = alpha_data {
-        let compressed_alpha = encode_flate(&alpha)?;
-        let mut smask_dict = PdfDict::new();
-        smask_dict.insert(b"Type".to_vec(), PdfObject::Name(b"XObject".to_vec()));
-        smask_dict.insert(b"Subtype".to_vec(), PdfObject::Name(b"Image".to_vec()));
-        smask_dict.insert(b"Width".to_vec(), PdfObject::Integer(width as i64));
-        smask_dict.insert(b"Height".to_vec(), PdfObject::Integer(height as i64));
-        smask_dict.insert(
-            b"ColorSpace".to_vec(),
-            PdfObject::Name(b"DeviceGray".to_vec()),
-        );
-        smask_dict.insert(b"BitsPerComponent".to_vec(), PdfObject::Integer(8));
-        smask_dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
-
-        let r = doc.writer.add_object(PdfObject::Stream {
-            dict: smask_dict,
-            data: compressed_alpha,
-        });
-        Some(r)
-    } else {
-        None
-    };
-
-    add_rgb_image(doc, width, height, &rgb_data, smask_ref)
+    image::png(&mut doc.writer, png_data).map(named)
 }
 
 /// Embed 8-bit RGB pixels (three bytes per pixel, rows from the top) as a
@@ -641,42 +471,7 @@ pub fn embed_rgb(
             ),
         });
     }
-    add_rgb_image(doc, width, height, rgb, None)
-}
-
-/// Add a Flate-compressed 8-bit DeviceRGB image XObject.
-fn add_rgb_image(
-    doc: &mut DocumentBuilder,
-    width: u32,
-    height: u32,
-    rgb: &[u8],
-    smask_ref: Option<IndirectRef>,
-) -> Result<(String, IndirectRef)> {
-    let compressed_rgb = crate::writer::encode::encode_flate(rgb)?;
-
-    // Create Image XObject
-    let mut img_dict = PdfDict::new();
-    img_dict.insert(b"Type".to_vec(), PdfObject::Name(b"XObject".to_vec()));
-    img_dict.insert(b"Subtype".to_vec(), PdfObject::Name(b"Image".to_vec()));
-    img_dict.insert(b"Width".to_vec(), PdfObject::Integer(width as i64));
-    img_dict.insert(b"Height".to_vec(), PdfObject::Integer(height as i64));
-    img_dict.insert(
-        b"ColorSpace".to_vec(),
-        PdfObject::Name(b"DeviceRGB".to_vec()),
-    );
-    img_dict.insert(b"BitsPerComponent".to_vec(), PdfObject::Integer(8));
-    img_dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
-    if let Some(ref smask) = smask_ref {
-        img_dict.insert(b"SMask".to_vec(), PdfObject::Reference(smask.clone()));
-    }
-
-    let image_ref = doc.writer.add_object(PdfObject::Stream {
-        dict: img_dict,
-        data: compressed_rgb,
-    });
-
-    let res_name = format!("Im{}", image_ref.obj_num);
-    Ok((res_name, image_ref))
+    image::flate(&mut doc.writer, (width, height), b"DeviceRGB", rgb, None).map(named)
 }
 
 /// The dictionary of a standard Type1 font, declared `/WinAnsiEncoding` except
@@ -1013,38 +808,6 @@ mod tests {
         assert!(cmap.contains("<41> <0041>"));
         assert!(cmap.contains("<42> <0042>"));
         assert!(cmap.contains("endbfchar"));
-    }
-
-    #[test]
-    fn test_parse_jpeg_header() {
-        // Minimal JPEG with SOI, SOF0 marker
-        // SOI: FF D8
-        // APP0: FF E0 00 02
-        // SOF0: FF C0 00 0B 08 00 64 00 C8 03 ...
-        //   precision=8, height=100, width=200, components=3
-        let jpeg_fixed = vec![
-            0xFF, 0xD8, // SOI
-            0xFF, 0xE0, 0x00, 0x02, // APP0 segment, length=2 (just the length bytes)
-            0xFF, 0xC0, // SOF0 marker
-            0x00, 0x0B, // frame header length = 11
-            0x08, // precision = 8 bits
-            0x00, 0x64, // height = 100
-            0x00, 0xC8, // width = 200
-            0x03, // components = 3
-                  // component specs would follow but we don't need them
-        ];
-
-        // After SOI: pos=2
-        // FF E0: marker, pos=4. seg_len=2, pos=4+2=6
-        // FF C0: pos=8 (after consuming marker bytes at [6],[7])
-        // data[8+3]=data[11]=0x00, data[8+4]=data[12]=0x64 => height=100
-        // data[8+5]=data[13]=0x00, data[8+6]=data[14]=0xC8 => width=200
-        // data[8+7]=data[15]=0x03 => components=3
-
-        let (w, h, c) = parse_jpeg_header(&jpeg_fixed).unwrap();
-        assert_eq!(w, 200);
-        assert_eq!(h, 100);
-        assert_eq!(c, 3);
     }
 
     // --- Negative Tests ---
