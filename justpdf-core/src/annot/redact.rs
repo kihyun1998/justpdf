@@ -802,7 +802,7 @@ fn with_new_resources(
     if has_new_images {
         new.add_images(modifier, images);
     }
-    if new.replaced.is_empty() && new.erased.is_empty() && !has_new_images {
+    if new.replaced.is_empty() && !has_new_images {
         return (ops, None);
     }
     new.replaced.extend(resources.cloned());
