@@ -18,3 +18,6 @@ justpdf-render = { version = "0.1.2", path = "../justpdf-render" }
 wasm-bindgen = "0.2"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["console"] }
+getrandom = { version = "0.2", features = ["js"] }
+
+[workspace]

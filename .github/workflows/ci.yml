@@ -19,6 +19,47 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
 
+  check-python:
+    name: Check (Python binding)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: justpdf-python
+      - run: cargo check --locked
+        working-directory: justpdf-python
+
+  check-node:
+    name: Check (Node binding)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: justpdf-node
+      - run: cargo check --locked
+        working-directory: justpdf-node
+
+  check-wasm:
+    name: Check (WASM binding)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: justpdf-wasm
+      - run: cargo check --locked --target wasm32-unknown-unknown
+        working-directory: justpdf-wasm
+
   test:
     name: Test
     runs-on: ubuntu-latest

@@ -1,4 +1,7 @@
 /target
+/justpdf-python/target
+/justpdf-node/target
+/justpdf-wasm/target
 /vendor
 **/*.rs.bk
 *.pdb

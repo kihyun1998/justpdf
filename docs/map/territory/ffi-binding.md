@@ -4,7 +4,7 @@
 C ABI functions (`justpdf_open` … `justpdf_page_size`, 15 in all) and a hand-written header `include/justpdf.h`. Results come back through out-parameters; the return value is an `int` status code (`JUSTPDF_OK` = 0, `JUSTPDF_ERR_*` = −1 … −7). Published on crates.io as `justpdf-ffi` 0.1.2 (measured 2026-10-30).
 
 ## Governing decisions
-- [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — decides it should be outside the workspace with its own empty `[workspace]`; in fact it is in the root `members` and has no `[workspace]` block (re-checked 2026-10-30, [aggregate](language-bindings.md#where-adr-0002-and-the-manifests-disagree)).
+- [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — a general binding that needs no build tool of its own, so it is inside the workspace ([aggregate](language-bindings.md#which-side-of-the-workspace-each-is-on)).
 
 ## Design model
 Status: only from reading the source and the crate's tests.
@@ -37,4 +37,3 @@ Status: only from reading the source and the crate's tests.
 - A NUL byte in extracted text yields an empty string with `JUSTPDF_OK` (above).
 - No rotation accessor; decided in #263 to add `justpdf_page_rotation`. Tracked: #263
 - `justpdf_page_count` and `justpdf_extract_all_text` map every error to `JUSTPDF_ERR_PARSE`; to go through `page_error_code`, with `LimitExceeded` and `CircularReference` staying `JUSTPDF_ERR_PARSE` as file damage. Tracked: #147
-- Workspace membership disagrees with ADR-0002. Tracked: #36

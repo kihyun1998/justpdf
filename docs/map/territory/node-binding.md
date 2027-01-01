@@ -4,7 +4,7 @@
 Exposes `Document` (open from a path, from a Buffer, authenticate, page count, version, text, PNG render, page size, Title/Author) through napi-rs (crate `justpdf-node`, npm package name `justpdf` in `package.json`).
 
 ## Governing decisions
-- [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — kept separate as the ADR says: an empty `[workspace]` in `justpdf-node/Cargo.toml` and its own `Cargo.lock` (re-checked 2026-10-30).
+- [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — it needs napi-build, so it is outside the workspace ([aggregate](language-bindings.md#which-side-of-the-workspace-each-is-on)).
 
 ## Design model
 Status: only from reading the source; no test in the repo runs it.
@@ -27,14 +27,12 @@ Status: only from reading the source; no test in the repo runs it.
 - [Text string encoding](../invariant/text-string-encoding.md) — `get_info_string` reads `/Info` values as lossy UTF-8.
 
 ## Blast radius
-- [Document access](document-access.md), [Text extraction](text-extraction.md), [Render API](render-api.md) — wrapped directly; a signature change there breaks this crate with CI green, since nothing builds it.
+- [Document access](document-access.md), [Text extraction](text-extraction.md), [Render API](render-api.md) — wrapped directly; a signature change there breaks this crate, which only the `check-node` job sees ([CI](ci.md)).
 - [Language bindings](language-bindings.md) — the same calls wrapped separately in three other bindings.
 - [Published docs](published-docs.md) — the mdBook (`docs/src/bindings.md`) and crate README use the camelCase names and `npm install justpdf`.
 - [Crate publishing](crate-publishing.md) — the npm version in `package.json` is kept by hand apart from the crate version.
-- [CI](ci.md) — not built.
+- [CI](ci.md) — `check-node` type-checks it.
 
 ## Known holes / open
-- Its own `Cargo.lock` moves separately from the root one: on 2026-10-30 `cargo check` in `justpdf-node` passed, but only after cargo rewrote the committed lock for core 0.1.4 (measured; the change was reverted).
 - The README's `npm install justpdf` names a package that does not exist on npm (measured 2026-10-30).
 - No rotation accessor; decided in #263 to add one. Tracked: #263
-- Not built in CI. Tracked: #36

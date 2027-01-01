@@ -5,7 +5,7 @@ The structure that splits the workspace into external-dependency layers (core �
 
 ## Governing decisions
 - [ADR-0001](../../adr/0001-crates-split-by-dependency-layer.md) — the primary principle is layering by external dependency. Rejects the single crate + feature flags alternative.
-- [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — general bindings outside the workspace, compress-wasm inside. The manifests disagree for ffi and wasm ([aggregate](language-bindings.md#where-adr-0002-and-the-manifests-disagree)).
+- [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — general bindings that need their own build tool outside the workspace; ffi and compress-wasm inside.
 - [ADR-0003](../../adr/0003-cli-is-end-product-not-a-dependency-layer.md) — the CLI is not subject to this principle.
 
 ## Design model
