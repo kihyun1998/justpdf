@@ -40,17 +40,20 @@ impl SortedAnnotations {
         annotations: &[ListedAnnotation],
         areas: &[&Area],
     ) -> Result<Self> {
-        let mut is_in_area = Vec::with_capacity(annotations.len());
+        let goes_itself = annotations
+            .iter()
+            .map(|annotation| {
+                Ok(annotation.has_subtype(b"Redact")
+                    || meets_an_area(doc, &annotation.dict, areas)?)
+            })
+            .collect::<Result<Vec<bool>>>()?;
         let mut parents = HashSet::new();
         let mut popups = HashSet::new();
-        for annotation in annotations {
-            let goes =
-                annotation.has_subtype(b"Redact") || meets_an_area(doc, &annotation.dict, areas)?;
-            if goes {
+        for (annotation, &goes_itself) in annotations.iter().zip(&goes_itself) {
+            if goes_itself {
                 parents.extend(annotation.entry.as_reference());
                 popups.extend(annotation.dict.get_ref(b"Popup"));
             }
-            is_in_area.push(goes);
         }
         let is_popup_of_removed = |annotation: &ListedAnnotation| {
             let (entry, parent) = (&annotation.entry, annotation.dict.get_ref(b"Parent"));
@@ -62,8 +65,8 @@ impl SortedAnnotations {
             kept: Vec::new(),
             removed: Vec::new(),
         };
-        for (annotation, is_in_area) in annotations.iter().zip(is_in_area) {
-            let entries = if is_in_area || is_popup_of_removed(annotation) {
+        for (annotation, goes_itself) in annotations.iter().zip(goes_itself) {
+            let entries = if goes_itself || is_popup_of_removed(annotation) {
                 &mut sorted.removed
             } else {
                 &mut sorted.kept
