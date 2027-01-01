@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::color::{Color, ColorSpace, cmyk_to_rgb, rgb_to_cmyk};
+use crate::color::{Color, ColorSpace, cmyk_to_rgb, rgb_to_cmyk, rgb_to_lab};
 use crate::content::interpret::{ContentResources, Matrix};
 use crate::content::path::Point;
 use crate::content::{ContentOp, Operand, content_op};
@@ -604,28 +604,4 @@ fn nearest_samples(space: &ColorSpace, limits: &[[f64; 2]], max: u32, rgb: [f64;
         }
     }
     nearest
-}
-
-// IEC 61966-2-1 and ISO 32000-1 §8.6.5.4
-fn rgb_to_lab(rgb: [f64; 3]) -> [f64; 3] {
-    let [r, g, b] = rgb.map(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let of_white = |weights: [f64; 3]| {
-        let value = weights[0] * r + weights[1] * g + weights[2] * b;
-        let value = value / weights.iter().sum::<f64>();
-        if value > (6.0_f64 / 29.0).powi(3) {
-            value.cbrt()
-        } else {
-            value * 841.0 / 108.0 + 4.0 / 29.0
-        }
-    };
-    let x = of_white([0.4124, 0.3576, 0.1805]);
-    let y = of_white([0.2126, 0.7152, 0.0722]);
-    let z = of_white([0.0193, 0.1192, 0.9505]);
-    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
 }

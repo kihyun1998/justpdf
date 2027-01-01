@@ -120,7 +120,7 @@ Applies a page's Redact annotations (`apply_redactions`): filters the page conte
 ## Code
 - `justpdf-core/src/annot/redact.rs` — `apply_redactions`, `RedactInfo`, `filter_content_ops`, `FilteredContent`, `Erasure`, `ErasureFinder`, `ErasedShow`, `ErasedGlyph`, `rewrite_show`, `is_whole_show`, `ShowBuilder`, `without_section_replacement_text`, `with_new_resources`, `NewResources`, `RepeatedImages`, `form_names`, `names_used`, `operand_f64`, `isolated`, `Area`, `redaction_areas`, `convex_hull`, `is_flat`, `resolve_entry`, `get_page_content`
 - `justpdf-core/src/content/path.rs` — `Path`, `Path::fill_box`, `Path::stroke_box`, `Path::rectangle`, `StrokeStyle`, `Clip` (filled in by the [Content interpreter](content-interpreter.md))
-- `justpdf-core/src/annot/redact/image.rs` — `OverwrittenImage`, `overwritten_inline_image`, `own_mask`, `colour_key_mask`, `decoded`, `stored`, `overwrite`, `covered_pixels`, `Pixel`, `pixel_samples`, `nearest_samples`, `rgb_to_lab`, `unit_square`
+- `justpdf-core/src/annot/redact/image.rs` — `OverwrittenImage`, `overwritten_inline_image`, `own_mask`, `colour_key_mask`, `decoded`, `stored`, `overwrite`, `covered_pixels`, `Pixel`, `pixel_samples`, `nearest_samples`, `unit_square`
 - `justpdf-core/tests/redaction_images.rs` — the image rules, at `apply_redactions` → `build` → the decoded samples and masks
 - `justpdf-core/tests/redaction_paths.rs` — the path, shading and area rules, at `apply_redactions` → `build` → the page content
 - `justpdf-render/tests/render_redaction.rs` — where the cover is painted, read from the raster renderer's pixels
