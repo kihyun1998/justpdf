@@ -33,7 +33,7 @@ Measured: the 20 tests in `tests/unicode_font.rs` and `render_embedded_font.rs` 
 ## Code
 - `justpdf-core/src/font/program.rs` — `FontProgram`, `FontProgram::parse`, `collection_face`, `FontProgram::glyph_id`, `FontProgram::advance`, `FontProgram::glyph_advance`, `FontProgram::postscript_name`, `font_hash`
 - `justpdf-core/src/font/handle.rs` — `Font`, `Font::with_fallback`, `Font::advance`, `Font::encode`, `FontEmbedding`, `FontEntry`, `FontEntry::encode_char`, `FontEntry::write`, `FontKind`, `StandardEncoding`, `EmbeddedObjects`, `Usage`, `descriptor`, `subset_tag`, `FontRegistry`, `FontRegistry::add_standard`, `FontRegistry::add_embedded`, `FontRegistry::owns`, `FontRegistry::write`, `FontRegistry::missing_chars`
-- `justpdf-core/src/font/cjk.rs` — `CIDSystemInfo`, `CJKOrdering`, `detect_ordering`, `generate_to_unicode_cmap`, `build_w_array`
+- `justpdf-core/src/font/cjk.rs` — `CIDSystemInfo`, `CJKOrdering` (its reading half, `from_system_info` and `cid_to_unicode`, is in [CID fonts](cid-fonts.md)), `detect_ordering`, `generate_to_unicode_cmap`, `build_w_array`
 - `justpdf-core/src/writer/page.rs` — `PageBuilder::set_font`, `PageBuilder::set_font_name`, `PageBuilder::show_text`, `PageBuilder::font_entries`
 - `justpdf-core/src/writer/document.rs` — `DocumentBuilder::add_font`, `DocumentBuilder::add_font_with`, `DocumentBuilder::add_standard_font`, `DocumentBuilder::missing_chars`, `standard_font_dict`
 - `justpdf-core/src/writer/modify.rs` — `DocumentModifier::add_font`, `DocumentModifier::add_font_with`, `DocumentModifier::add_standard_font`, `DocumentModifier::missing_chars`, `write_fonts`

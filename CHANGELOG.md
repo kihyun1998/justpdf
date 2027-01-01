@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `font::cjk::CJKOrdering::cid_to_unicode(cid)` — the character a CID stands for in Adobe-Japan1, -GB1, -CNS1, -Korea1 or -KR, `None` for a CID without one, for `Identity`, and without the `predefined-cmaps` feature; and `CJKOrdering::from_system_info(dict)` — the ordering a `/CIDSystemInfo` dictionary names (#328)
+
+### Changed
+- **`font::cjk::CJKOrdering` has a new variant, `KR`** (breaking), for Adobe-KR; a `match` on it without a wildcard needs the arm (#328)
+- `font::resolve_font_entries` also resolves `/CIDSystemInfo` and its `/Registry` and `/Ordering` (#328)
+
+### Fixed
+- **Text in a Chinese, Japanese or Korean font without ToUnicode was extracted as its raw bytes** — where the font's `/CIDSystemInfo` names Adobe-Japan1, -GB1, -CNS1, -Korea1 or -KR, a code without a ToUnicode entry is now the character its CID stands for there: `<04B004B104B2>` in an Adobe-Japan1 font under `Identity-H` gives `一壱溢`. ToUnicode still wins, and a CID without a character there is extracted as before. In such a font a one-byte `\`, `|` or `~` can now be the character Adobe gives its CID, `¥`, `¦` and `˜` under `90msp-RKSJ-H`. Needs `justpdf-core`'s `predefined-cmaps` feature, on by default (#328)
+
 ## [0.2.0] - 2027-01-01 (justpdf, justpdf-core, justpdf-render, justpdf-formats, justpdf-special, justpdf-cli, justpdf-ffi)
 
 ### Added

@@ -2,10 +2,15 @@
 //! §9.7.5, §9.7.6).
 
 #[cfg(feature = "predefined-cmaps")]
+mod cid_to_unicode;
+#[cfg(feature = "predefined-cmaps")]
 mod predefined;
 
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+
+#[cfg(feature = "predefined-cmaps")]
+pub(super) use cid_to_unicode::cid_to_unicode;
 
 use crate::content::{Operand, parse_past_deep_operands};
 use crate::object::{IndirectRef, PdfDict, PdfObject};

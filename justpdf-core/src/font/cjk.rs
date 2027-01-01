@@ -1,5 +1,6 @@
-//! CID font material for writing: CID system info and orderings, ToUnicode
-//! CMaps and `/W` arrays, used by the Type0 fonts embedded fonts are written as.
+//! CID font material: the system info and Adobe orderings of CID fonts, with
+//! the characters their CIDs stand for, and, for writing, the ToUnicode CMaps
+//! and `/W` arrays of the Type0 fonts embedded fonts are written as.
 
 use std::fmt::Write as FmtWrite;
 
@@ -41,38 +42,47 @@ pub enum CJKOrdering {
     CNS1,
     /// Adobe-Korea1 (Korean)
     Korea1,
+    /// Adobe-KR (Korean)
+    KR,
     /// Adobe-Identity (generic)
     Identity,
 }
 
+const REGISTRY: &str = "Adobe";
+
 impl CJKOrdering {
+    const ALL: [Self; 6] = [
+        Self::Japan1,
+        Self::GB1,
+        Self::CNS1,
+        Self::Korea1,
+        Self::KR,
+        Self::Identity,
+    ];
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Japan1 => "Japan1",
+            Self::GB1 => "GB1",
+            Self::CNS1 => "CNS1",
+            Self::Korea1 => "Korea1",
+            Self::KR => "KR",
+            Self::Identity => "Identity",
+        }
+    }
+
     /// Get the CIDSystemInfo for this ordering.
     pub fn system_info(&self) -> CIDSystemInfo {
-        match self {
-            Self::Japan1 => CIDSystemInfo {
-                registry: "Adobe".into(),
-                ordering: "Japan1".into(),
-                supplement: 7,
-            },
-            Self::GB1 => CIDSystemInfo {
-                registry: "Adobe".into(),
-                ordering: "GB1".into(),
-                supplement: 5,
-            },
-            Self::CNS1 => CIDSystemInfo {
-                registry: "Adobe".into(),
-                ordering: "CNS1".into(),
-                supplement: 7,
-            },
-            Self::Korea1 => CIDSystemInfo {
-                registry: "Adobe".into(),
-                ordering: "Korea1".into(),
-                supplement: 9,
-            },
-            Self::Identity => CIDSystemInfo {
-                registry: "Adobe".into(),
-                ordering: "Identity".into(),
-                supplement: 0,
+        CIDSystemInfo {
+            registry: REGISTRY.into(),
+            ordering: self.name().into(),
+            supplement: match self {
+                Self::Japan1 => 7,
+                Self::GB1 => 5,
+                Self::CNS1 => 7,
+                Self::Korea1 => 9,
+                Self::KR => 9,
+                Self::Identity => 0,
             },
         }
     }
@@ -84,7 +94,37 @@ impl CJKOrdering {
             Self::GB1 => "UniGB-UTF16-H",
             Self::CNS1 => "UniCNS-UTF16-H",
             Self::Korea1 => "UniKS-UTF16-H",
+            Self::KR => "UniAKR-UTF16-H",
             Self::Identity => "Identity-H",
+        }
+    }
+
+    /// The ordering a `/CIDSystemInfo` dictionary names; `None` for a registry
+    /// other than Adobe, another ordering, or an entry that is missing or
+    /// indirect. [`resolve_font_entries`](super::resolve_font_entries)
+    /// resolves a CID font's `/CIDSystemInfo` and its entries beforehand.
+    pub fn from_system_info(system_info: &PdfDict) -> Option<Self> {
+        if system_info.get_string(b"Registry")? != REGISTRY.as_bytes() {
+            return None;
+        }
+        let name = system_info.get_string(b"Ordering")?;
+        Self::ALL.into_iter().find(|o| o.name().as_bytes() == name)
+    }
+
+    /// The character `cid` stands for in this collection. `None` for a CID the
+    /// collection gives no Unicode, for [`Identity`](Self::Identity), and
+    /// without the `predefined-cmaps` feature.
+    ///
+    /// Of several code points, one outside the radicals, the compatibility
+    /// ideographs, U+2329 and U+232A comes first, a Private Use one last, and
+    /// then the lowest.
+    pub fn cid_to_unicode(&self, cid: u32) -> Option<char> {
+        #[cfg(feature = "predefined-cmaps")]
+        return super::encoding_cmap::cid_to_unicode(*self, cid);
+        #[cfg(not(feature = "predefined-cmaps"))]
+        {
+            let _ = cid;
+            None
         }
     }
 }
@@ -308,6 +348,129 @@ mod tests {
     #[test]
     fn test_cmap_name_identity() {
         assert_eq!(CJKOrdering::Identity.cmap_name(), "Identity-H");
+    }
+
+    #[test]
+    fn an_ordering_is_found_from_the_system_info_it_writes() {
+        for ordering in CJKOrdering::ALL {
+            let written = ordering.system_info().to_pdf_dict();
+            assert_eq!(CJKOrdering::from_system_info(&written), Some(ordering));
+        }
+    }
+
+    #[test]
+    fn a_system_info_names_an_ordering_only_of_an_adobe_collection() {
+        let found = |entries: &[(&[u8], &[u8])]| {
+            let mut dict = PdfDict::new();
+            for (key, value) in entries {
+                dict.insert(key.to_vec(), PdfObject::String(value.to_vec()));
+            }
+            CJKOrdering::from_system_info(&dict)
+        };
+        assert_eq!(
+            found(&[(b"Registry", b"Adobe"), (b"Ordering", b"Japan1")]),
+            Some(CJKOrdering::Japan1)
+        );
+        assert_eq!(
+            found(&[(b"Registry", b"Adobe"), (b"Ordering", b"KR")]),
+            Some(CJKOrdering::KR)
+        );
+        assert_eq!(
+            found(&[(b"Registry", b"Other"), (b"Ordering", b"Japan1")]),
+            None
+        );
+        assert_eq!(
+            found(&[(b"Registry", b"Adobe"), (b"Ordering", b"Japan2")]),
+            None
+        );
+        assert_eq!(found(&[(b"Registry", b"Adobe")]), None);
+        assert_eq!(found(&[(b"Ordering", b"Japan1")]), None);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    fn assert_characters(cases: &[(CJKOrdering, u32, char)]) {
+        for (ordering, cid, expected) in cases {
+            let found = ordering.cid_to_unicode(*cid);
+            assert_eq!(found, Some(*expected), "{ordering:?} CID {cid}");
+        }
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    fn assert_chosen(cases: &[(CJKOrdering, u32, char, char)]) {
+        for (ordering, cid, chosen, other) in cases {
+            let found = ordering.cid_to_unicode(*cid);
+            assert_eq!(
+                found,
+                Some(*chosen),
+                "{ordering:?} CID {cid}, also U+{:04X}",
+                u32::from(*other)
+            );
+        }
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn each_adobe_collection_gives_a_cid_its_character() {
+        assert_characters(&[
+            (CJKOrdering::Japan1, 1201, '壱'),
+            (CJKOrdering::GB1, 4162, '一'),
+            (CJKOrdering::CNS1, 595, '一'),
+            (CJKOrdering::CNS1, 14002, '\u{2008A}'),
+            (CJKOrdering::Korea1, 1086, '가'),
+            (CJKOrdering::KR, 221, '가'),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn of_several_code_points_the_ordinary_character_is_taken() {
+        assert_chosen(&[
+            (CJKOrdering::Japan1, 1, ' ', '\u{A0}'),
+            (CJKOrdering::Japan1, 1200, '一', '\u{2F00}'),
+            (CJKOrdering::Japan1, 1323, '黄', '\u{2EE9}'),
+            (CJKOrdering::Japan1, 682, '\u{3008}', '\u{2329}'),
+            (CJKOrdering::Japan1, 683, '\u{3009}', '\u{232A}'),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_radical_and_a_compatibility_ideograph_rank_the_same() {
+        assert_chosen(&[(CJKOrdering::Japan1, 14198, '\u{2EBF}', '\u{FA5E}')]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_private_use_code_point_is_taken_only_when_alone() {
+        assert_chosen(&[
+            (CJKOrdering::CNS1, 13758, '\u{FF3B}', '\u{F6F4}'),
+            (CJKOrdering::CNS1, 14270, '\u{2F994}', '\u{E3AC}'),
+        ]);
+        assert_characters(&[(CJKOrdering::Japan1, 15444, '\u{F860}')]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_cid_the_horizontal_cmap_leaves_out_is_filled_from_the_next_one() {
+        assert_characters(&[
+            (CJKOrdering::Japan1, 7891, 'ー'),
+            (CJKOrdering::GB1, 7704, '～'),
+            (CJKOrdering::Korea1, 8056, '、'),
+            (CJKOrdering::Japan1, 7635, '溢'),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_character_of_the_horizontal_cmap_stays_over_a_lower_one_of_the_vertical() {
+        assert_chosen(&[(CJKOrdering::Japan1, 736, '→', '↑')]);
+    }
+
+    #[test]
+    fn a_cid_outside_the_collection_has_no_character() {
+        assert_eq!(CJKOrdering::Japan1.cid_to_unicode(0), None);
+        assert_eq!(CJKOrdering::Japan1.cid_to_unicode(u32::MAX), None);
+        assert_eq!(CJKOrdering::Identity.cid_to_unicode(1200), None);
     }
 
     // --- detect_ordering tests ---

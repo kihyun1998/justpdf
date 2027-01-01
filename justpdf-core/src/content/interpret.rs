@@ -12,8 +12,8 @@ use std::rc::Rc;
 use crate::content::path::{Clip, Path, PathEnd, StrokeStyle, is_construction};
 use crate::content::{ContentOp, Operand, parse_content_stream};
 use crate::font::{
-    Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, descendant_font,
-    parse_font_info, resolve_font_entries, type0_encoding_cmap, type3,
+    Encoding, EncodingCMap, FontInfo, ToUnicodeCMap, VerticalMetrics, cjk::CJKOrdering,
+    descendant_font, parse_font_info, resolve_font_entries, type0_encoding_cmap, type3,
 };
 use crate::image::resolved_without_data;
 use crate::object::{IndirectRef, PdfDict, PdfObject};
@@ -110,6 +110,7 @@ pub(crate) struct ResolvedFont {
     pub(crate) cmap: Option<ToUnicodeCMap>,
     /// A Type0 font's encoding CMap, codes to CIDs.
     pub(crate) encoding: Option<EncodingCMap>,
+    pub(crate) ordering: Option<CJKOrdering>,
     pub(crate) vertical: Option<VerticalMetrics>,
     pub(crate) bbox: Rect,
 }
@@ -157,6 +158,7 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
     }
 
     let mut encoding = None;
+    let mut ordering = None;
     let mut vertical = None;
     if font_dict.get_name(b"Subtype") == Some(b"Type0") {
         let descendant = resolve_type0_descendant(doc, &font_dict, &mut info);
@@ -169,6 +171,9 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
             vertical = Some(VerticalMetrics::parse(&descendant));
         }
         encoding = Some(cmap);
+        ordering = descendant
+            .get_dict(b"CIDSystemInfo")
+            .and_then(CJKOrdering::from_system_info);
     }
 
     let descriptor_bbox = info.descriptor.as_ref().and_then(|d| d.font_b_box);
@@ -187,6 +192,7 @@ pub(crate) fn load_font(doc: &PdfDocument, font_dict: &PdfDict) -> ResolvedFont 
         info,
         cmap,
         encoding,
+        ordering,
         vertical,
         bbox,
     }
@@ -1355,6 +1361,7 @@ mod tests {
             },
             cmap: None,
             encoding: None,
+            ordering: None,
             vertical: None,
             bbox: descriptor_height(bbox),
         })

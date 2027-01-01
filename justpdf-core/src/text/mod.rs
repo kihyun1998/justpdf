@@ -220,6 +220,8 @@ impl<R: ContentResources> TextInterpreter<R> {
     }
 }
 
+const HALF_WIDTH_SPACE: char = '\u{2002}';
+
 struct CharCollector {
     chars: Vec<TextChar>,
     include_hidden: bool,
@@ -230,17 +232,18 @@ impl ContentVisitor for CharCollector {
         if glyph.hidden && !self.include_hidden {
             return;
         }
-        // Unicode: ToUnicode, then the font's encoding.
         let unicode = match glyph.font {
             Some(f) => {
+                let to_unicode = || f.cmap.as_ref()?.lookup(glyph.code);
+                let collection = || match f.ordering?.cid_to_unicode(glyph.cid)? {
+                    HALF_WIDTH_SPACE => Some(" ".to_string()),
+                    c => Some(c.to_string()),
+                };
                 let decode = || match glyph.bytes {
                     [byte] => f.info.decode_simple_code(*byte),
                     bytes => decode_text(bytes, f.info.encoding),
                 };
-                match f.cmap.as_ref().and_then(|cmap| cmap.lookup(glyph.code)) {
-                    Some(text) => text,
-                    None => decode(),
-                }
+                to_unicode().or_else(collection).unwrap_or_else(decode)
             }
             None => String::from_utf8_lossy(glyph.bytes).into_owned(),
         };
@@ -706,6 +709,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                ordering: None,
                 vertical: None,
                 bbox: DEFAULT_GLYPH_BBOX,
             },
@@ -767,6 +771,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                ordering: None,
                 vertical: None,
                 bbox: DEFAULT_GLYPH_BBOX,
             },
@@ -887,6 +892,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                ordering: None,
                 vertical: None,
                 bbox: DEFAULT_GLYPH_BBOX,
             },
@@ -993,6 +999,7 @@ mod tests {
                 },
                 cmap: None,
                 encoding: None,
+                ordering: None,
                 vertical: None,
                 bbox: DEFAULT_GLYPH_BBOX,
             },

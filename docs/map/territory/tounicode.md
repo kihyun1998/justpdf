@@ -41,4 +41,3 @@ Status: from reading the source; no record.
 - `codespacerange` is not parsed, so CMaps with variable-length codes cannot be told apart (inferred).
 - A `bfrange` whose destination is a surrogate pair or several characters maps nothing (inferred).
 - A `bfrange` array starting at code `0xFFFFFFFF` with two or more elements overflows `code += 1` (a panic in a debug build, wrap-around in release; inferred, not run).
-- A Type0 font without ToUnicode extracts raw bytes; there is no CID → Unicode step through the character collection. Tracked: #328.

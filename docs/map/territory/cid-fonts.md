@@ -1,10 +1,11 @@
 # CID fonts (reading Type0)
 
 ## What it is
-The path that reads Type0 composite fonts and their descendant CIDFont: the encoding CMap (codes to CIDs and the writing mode), the `/W` and `/DW` widths, the `/W2` and `/DW2` vertical metrics, and `/CIDToGIDMap`. The CMap, the widths and the vertical metrics are read in core; `/CIDToGIDMap` is still read by each consumer that needs it.
+The path that reads Type0 composite fonts and their descendant CIDFont: the encoding CMap (codes to CIDs and the writing mode), the `/W` and `/DW` widths, the `/W2` and `/DW2` vertical metrics, and `/CIDToGIDMap`. The CMap, the widths and the vertical metrics are read in core; `/CIDToGIDMap` is still read by each consumer that needs it. From the descendant's `/CIDSystemInfo` core also gives a CID its Unicode, where that names one of Adobe's character collections.
 
 ## Governing decisions
 - [ADR 0008](../../adr/0008-predefined-cmaps-are-bundled-in-core.md) — Adobe's predefined CMaps are bundled in core behind the default feature `predefined-cmaps`.
+- No record: the tie-break and the data of CID → Unicode were the maintainer's on #328 (2026-10-22 and 2027-01-01) and are written under the design model.
 - No record: the spec-over-MuPDF call for CMap decoding was the maintainer's on #303 (2026-10-08) and is written under the design model.
 
 ## Design model
@@ -28,6 +29,19 @@ Status: from reading the source and the tests, plus the maintainer's judgement o
 - **Strings are split and mapped as ISO 32000 §9.7.6.2–9.7.6.3 says** (`EncodingCMap::next_code`; read in ISO 32000-1:2008 on 2026-10-08, ISO 32000-2 assumed the same and not read, #303): the shortest whole code matching a codespace range, compared **byte by byte** (each byte between the corresponding bytes of the bounds, `Codespace::matches`); a valid code with no mapping takes its notdef mapping, else CID 0; bytes matching no range take the length of the best partial match (the shortest range length when the first byte begins none; else the range with the longest partial match, the shortest such range on a tie; `invalid_code_len`) and their notdef mapping, else CID 0.
   - **Following the spec over MuPDF is the maintainer's judgement** (2026-10-08, #303), made on this comparison: MuPDF (`pdf_decode_cmap`, `pdf_lookup_cmap` in `source/pdf/pdf-cmap.c`, call site in `pdf-op-run.c`, read raw 2026-10-08) compares a code to a range as one number, skips the glyph of a code with no mapping (no advance), does not parse notdef mappings, and takes one byte as code 0 for bytes matching no range. #303's triage brief said "shortest range length, CID 0, as MuPDF does", which matches neither.
   - One behaviour moved for Identity-H: an odd byte left at the end of a string used to be read as a one-byte code; it is now an invalid code (CID 0, its width), as the spec says (#303).
+- **CIDs become Unicode through Adobe's character collections** (#328). `CJKOrdering::from_system_info` finds the collection a `/CIDSystemInfo` names (Adobe-Japan1, -GB1, -CNS1, -Korea1, -KR; Adobe-Identity has no characters), and `CJKOrdering::cid_to_unicode(cid)` gives the character. Text extraction asks it after ToUnicode and before the bytes ([Text extraction](text-extraction.md)); #293 is its other intended caller.
+  - **Data** (maintainer decision, #328): no file of its own. Adobe's `Uni*-UTF16` CMaps map Unicode to CIDs and are inverted (`cid_to_unicode.rs`): the `-H` CMap first; a CID it leaves out is filled from the `-V` CMap, where there is one, and in Adobe-Japan1 then from `UniJIS2004-UTF16-H`. With `predefined-cmaps` off every CID gives `None`.
+  - **Tie-break** (maintainer decision, #328) among the code points one CMap maps to a CID: a Private Use one last; before it the radicals (U+2E80–2EFF, U+2F00–2FDF), the compatibility ideographs (U+F900–FAFF, U+2F800–2FA1F), U+2329 and U+232A; any other first; then the lowest. CID 1200 of Adobe-Japan1 is U+4E00, not U+2F00. By lowest code point alone with the radicals and compatibility ideographs behind, a Private Use code point won for 1,687 CIDs of Adobe-CNS1 and 29 of Adobe-GB1 that have another (*measured* 2027-01-01). In the bundled files the ranges U+2F800–2FA1F and planes 15 and 16 change no result (*measured*, by taking each out).
+  - *Measured* 2027-01-01 for every CID of the five collections: the table is what the rule gives on the UTF-32 columns of `cid2code.txt` (`cmap-resources` at the bundled commit), worked out by a separate script.
+
+    | Collection | CIDs in `cid2code.txt` | with a character |
+    |---|---|---|
+    | Japan1 | 23,060 | 15,918 |
+    | GB1 | 30,572 | 30,178 |
+    | CNS1 | 19,179 | 18,681 |
+    | Korea1 | 18,352 | 17,097 |
+    | KR | 22,897 | 21,145 |
+  - Each collection is inverted on first use and kept for the process (*measured*, `a_collection_is_inverted_once`): 3.6 ms (Korea1) to 11.7 ms (Japan1) for the first CID, its CMaps' inflating and parsing included, and 4–5 ns for each later one (*measured* 2027-01-01, release, macOS aarch64, one run on a busy machine).
 - **Consumers.** Text extraction (`show_string`), the raster renderer and the SVG renderer (`render_text_string`) read Type0 strings through the CMap and look up widths by CID. The raster renderer also selects the glyph by CID (`/CIDToGIDMap`, or a CID-keyed CFF's charset through `cff_cid_to_gid`); a CID past 65535 draws `.notdef` (GID 0) rather than a CID cut to 16 bits (`u16::try_from(cid)` in `render_text_string`). ToUnicode, and the code-32 test for word spacing, stay keyed by the **code**. Each consumer holds the CMap in its own resolved-font struct (`ResolvedFont::encoding` in core, `cid_encoding` in render); `FontInfo` does not carry it, to keep that public struct unchanged (#303). `FontEncoder` reads it too, to write codes at a whole-code length ([Font encodings](font-encodings.md)).
 - **Vertical metrics** (#313): `VerticalMetrics::parse` reads `/W2` and `/DW2` of the descendant after `resolve_font_entries` ([Font loading](font-loading.md)) has resolved them, and `VerticalMetrics::get(cid, w0)` gives a glyph's `w1y`, `v_x` and `v_y`. A CID `/W2` does not list gets `/DW2`, `[880 −1000]` without one, and `v_x` = `w0` / 2 (ISO 32000-1 §9.7.4.3). A value that is missing or not a number is 0, and the entries after it stay in place (*measured*, `tests/vertical_writing.rs`). A CID written as a real is rounded, as in `/W` (#516); one outside `u32` is taken as the nearest `u32`, where `/W` wraps it (`a_w2_range_ending_outside_the_cids_covers_those_inside`). Of overlapping entries the first wins, as for `/W` (inferred).
   - They are a type of their own because the public `FontInfo` and `FontWidths` keep their fields, as `EncodingCMap` is (#303), and public so that `justpdf-render` can use them (#324).
@@ -44,16 +58,18 @@ Status: from reading the source and the tests, plus the maintainer's judgement o
 
 ## Code
 - `justpdf-core/src/font/encoding_cmap.rs` — `EncodingCMap`, `EncodingCMap::identity`, `EncodingCMap::next_code`, `EncodingCMap::decode`, `EncodingCMap::is_whole_code`, `EncodingCMap::wmode`, `invalid_code_len`, `CMapCode`, `Codespace`, `CidRange`, `Ranges`, `Ranges::from_definitions`, `type0_encoding_cmap`, `embedded_cmap`, `named_cmap`, `MAX_USE_CMAP_DEPTH`
+- `justpdf-core/src/font/encoding_cmap/cid_to_unicode.rs` — `cid_to_unicode`, `characters`, `invert`, `Rank`
+- `justpdf-core/src/font/cjk.rs` — `CJKOrdering::from_system_info`, `CJKOrdering::cid_to_unicode`, `CJKOrdering::cmap_name`; their tests take the expected characters from `cid2code.txt`
 - `justpdf-core/src/font/encoding_cmap/predefined.rs` — `BUNDLED`, `find`, `read`; tests `every_cmap_beside_the_source_is_bundled_and_read` (every file is in the table, has a codespace and as many mappings as it declares), and the two above
 - `justpdf-core/cmaps/adobe/` — the CMap files, Adobe's `LICENSE.md`, and a `README.md` naming the source commit; written by `scripts/pack-cmaps.py`
 - `justpdf-core/src/font/vertical_metrics.rs` — `VerticalMetrics`, `VerticalMetrics::parse`, `VerticalMetrics::get`, `VerticalMetric`
 - `justpdf-core/src/font/mod.rs` — `descendant_font`, `parse_cid_widths`, `resolve_font_entries`, `CIDWidthEntry`
 - `justpdf-core/src/content/interpret.rs` — `resolve_type0_descendant`, `load_font`, `show_string`
 - `justpdf-render/src/interpreter.rs` — `parse_cid_to_gid_map`, `parse_cid_gid_stream`, `render_text_string`
-- `justpdf-core/tests/cid_cmap.rs` — `a_code_advances_by_the_width_of_the_cid_the_cmap_maps_it_to`, `mixed_one_and_two_byte_codes_split_by_the_codespace`, `an_operand_nested_too_deep_costs_the_cmap_nothing_else`, `identity_h_is_unchanged`, `a_predefined_cmap_splits_one_and_two_byte_codes`, `a_code_advances_by_the_width_of_the_cid_a_predefined_cmap_maps_it_to`
+- `justpdf-core/tests/cid_cmap.rs` — `a_code_advances_by_the_width_of_the_cid_the_cmap_maps_it_to`, `mixed_one_and_two_byte_codes_split_by_the_codespace`, `an_operand_nested_too_deep_costs_the_cmap_nothing_else`, `identity_h_is_unchanged`, `a_predefined_cmap_splits_one_and_two_byte_codes`, `a_code_advances_by_the_width_of_the_cid_a_predefined_cmap_maps_it_to`; for CID → Unicode `without_to_unicode_a_cid_is_the_character_of_its_adobe_collection`, `a_collection_is_read_by_cid_whatever_cmap_gives_it`, `to_unicode_wins_over_the_collection_code_by_code`, `an_indirect_system_info_and_its_indirect_entries_are_read`, `a_half_width_space_of_a_collection_parts_words`, `without_a_known_collection_the_bytes_are_extracted`, `without_the_bundled_cmaps_a_known_collection_extracts_the_bytes`
 - `justpdf-core/tests/cid_widths.rs` — `both_w_forms_place_the_glyphs`, `an_indirect_width_inside_a_w_list_is_read`, `a_non_number_in_a_w_list_keeps_the_widths_after_it_in_place`, `a_direct_descendant_font_is_read`
 - `justpdf-core/tests/vertical_writing.rs` — both `/W2` forms, `/DW2`, `/WMode` in an embedded CMap, spacing and `TJ`, at text extraction, against coordinates worked out by hand
-- `justpdf-core/tests/common/type0.rs` — `type0_page`, `cid_font`, `stream`, `round`: the one-page Type0 document the Type0 extraction tests read; `common/to_unicode.rs` adds a ToUnicode CMap to it, and `common/vertical.rs` sets it in vertical writing
+- `justpdf-core/tests/common/type0.rs` — `type0_page`, `cid_font`, `cid_font_without_system_info`, `stream`, `round`: the one-page Type0 document the Type0 extraction tests read; `common/to_unicode.rs` adds a ToUnicode CMap to it, and `common/vertical.rs` sets it in vertical writing
 - `justpdf-render/tests/render_cid_cmap.rs` — `a_raster_box_is_as_wide_as_the_mapped_cids_width`, `an_svg_placeholder_is_as_wide_as_the_mapped_cids_width`, `the_raster_glyph_comes_from_cid_to_gid_map_at_the_mapped_cid` (the two width tests through an embedded and a predefined CMap)
 - `justpdf-render/tests/render_cid_widths.rs` — `a_raster_box_is_as_wide_as_w`, `raster_glyphs_advance_by_both_w_forms`, `an_svg_placeholder_is_as_wide_as_w`
 - `scripts/make-cid-cff-fixture.py` — builds the CID-keyed CFF fixtures (`cid-test.cff`, `cid-test-half.cff`) that test CID → GID through a CFF charset ([CFF parser](cff.md))
@@ -66,10 +82,13 @@ Measured: the tests in `cid_cmap.rs`, `cid_widths.rs`, `render_cid_cmap.rs` and 
 - MuPDF `source/pdf/pdf-font.c` `pdf_array_get_int`, read raw 2026-10-08 (#222) — a non-number in a `/W` list is 0.
 - MuPDF `source/pdf/pdf-font.c` (`load_cid_font`'s `/W2` and `/DW2` loop), read raw 2026-12-22 (#313) — a non-number or a missing value is 0, in `/DW2` too.
 - ISO 32000-1:2008 §9.7.6.2–9.7.6.3, read 2026-10-08 (#303), and §9.7.4.3, read 2026-12-22 (#313). ISO 32000-2 §9.7 not compared.
+- ISO 32000-1:2008 §9.10.2, read 2027-01-01 (#328) — after ToUnicode, a composite font with a predefined CMap other than Identity, or a descendant in Adobe-GB1, -CNS1, -Japan1 or -Korea1, maps its CID through the CMap `<registry>-<ordering>-UCS2`. justpdf inverts the bundled `Uni*-UTF16` CMaps instead, covers Adobe-KR too, and takes the collection from the descendant only, never from the predefined CMap. ISO 32000-2 not read.
+- Adobe `mapping-resources-pdf` at 2dd5e53 (`pdf2unicode/Adobe-*-UCS2`, the CMaps that clause names), compared 2027-01-01 (#328) — see the hole below.
 
 ## Cross-cutting invariants
 - [Font resolution](../invariant/font-resolution.md) — the CMap and widths are shared since #303 and #222; GID mapping is still read per consumer.
 - [Integers written as reals](../invariant/integers-written-as-reals.md) — the CIDs in `/W` and `/W2`.
+- [Indirect dictionary values](../invariant/indirect-dictionary-values.md) — `/CIDSystemInfo` and its entries, through `resolve_font_entries`.
 
 ## Blast radius
 - [Content interpreter](content-interpreter.md), [Text extraction](text-extraction.md), [Glyph rendering](glyph-rendering.md), [SVG renderer](svg-renderer.md) — all split strings with `next_code` and advance by CID widths; a change in either moves glyphs on every path at once, and a consumer that splits on its own would drift.
@@ -81,7 +100,8 @@ Measured: the tests in `cid_cmap.rs`, `cid_widths.rs`, `render_cid_cmap.rs` and 
 
 ## Known holes / open
 - `predefined-cmaps` cannot be turned off from a crate above core ([Crate layering](crate-layering.md)).
-- A Type0 font without ToUnicode extracts raw bytes; there is no CID → Unicode step through the character collection. Tracked: #328.
+- CIDs without a character still extract as bytes. Adobe's `Adobe-*-UCS2` CMaps, not bundled, give one to 7,141 more CIDs of Japan1, 393 of GB1, 299 of CNS1, 978 of Korea1 and 1,751 of KR (*measured* 2027-01-01), among them the half-width Latin letters, which the `Uni*-UTF16` CMaps leave out. Under `90ms-RKSJ-H`, `GBK-EUC-H` and the like these are one-byte ASCII codes, so the bytes read right; under `Identity-H`, and under the two-byte `UniJIS-UCS2-HW-H`, they do not. A font outside the five collections, Adobe-Manga1 among them, extracts as bytes too.
+- The tie-break gives some common punctuation an uncommon character: CID 138 of Japan1 is U+0336 where `Adobe-Japan1-UCS2` has U+2014, CID 96 U+02BC (U+2019), CID 633 U+2003 (U+3000), and the vertical 、。， are U+FE11, U+FE12 and U+FE10; a search for the common one finds nothing. Seven CIDs of Japan1 (7665, 7695, 7750, 7754, 7809, 7810, 7817) are a compatibility ideograph where `UniJIS2004-UTF16-H` has the ordinary one, since that CMap only fills what the first two leave out. Without variation selectors, 143 CIDs of Japan1, 33 of GB1, 27 of CNS1 and 40 of Korea1 differ from the UCS2 CMaps (*measured* 2027-01-01). poppler 26.06.0 gives the same as justpdf for 138, 96 and the vertical punctuation, and the ordinary ideograph for the seven (*measured*).
 - What is left of vertical writing is under the holes of [Text extraction](text-extraction.md), [Render interpreter](render-interpreter.md) and [SVG renderer](svg-renderer.md).
 - Word spacing (Tw) is added to any code 32, also a two-byte one. Tracked: #324.
 - A malformed range entry in `/W` drops every entry after it (inferred).

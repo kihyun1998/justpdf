@@ -27,4 +27,4 @@ Measured 2027-01-01, `cmap-resources` at `f5cf3bca7fdfeaceb77aa82847e974f2306c20
 ## Consequences
 
 - The crates above core depend on it with default features, so the feature is on in each of them, the bindings included. Turning it off there needs a feature of their own, which this decision does not add.
-- The data gives codes → CIDs only. Text of a font without `/ToUnicode` still needs CIDs → Unicode (#328), and a CJK font that is not embedded still needs a substitute (#293).
+- The data gives codes → CIDs. CIDs → Unicode, for text of a font without `/ToUnicode`, comes from it too, by inverting the `Uni*-UTF16` CMaps (#328). A CJK font that is not embedded still needs a substitute (#293).

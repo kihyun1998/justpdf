@@ -272,8 +272,9 @@ fn base_font_name(dict: &PdfDict) -> &[u8] {
 /// `/FirstChar`, `/LastChar`, `/Encoding` (and the `/BaseEncoding` and
 /// `/Differences` inside it, with the elements of the latter), `/CharProcs`,
 /// `/FontDescriptor` (and the `/MissingWidth` inside it), and a CID font's `/W`
-/// and `/W2` (with the arrays and values inside them), `/DW` and `/DW2` (with
-/// its elements) are replaced by what `resolve` returns for them.
+/// and `/W2` (with the arrays and values inside them), `/DW`, `/DW2` (with its
+/// elements) and `/CIDSystemInfo` (and the `/Registry` and `/Ordering` inside
+/// it) are replaced by what `resolve` returns for them.
 /// A reference `resolve` returns `None` for is left as it is.
 pub fn resolve_font_entries(
     dict: &PdfDict,
@@ -294,10 +295,16 @@ pub fn resolve_font_entries(
             b"DW",
             b"W2",
             b"DW2",
+            b"CIDSystemInfo",
             b"FontDescriptor",
         ],
         &mut resolve,
     );
+    if let Some(PdfObject::Dict(system_info)) = resolved.get(b"CIDSystemInfo") {
+        let mut system_info = system_info.clone();
+        resolve_values(&mut system_info, &[b"Registry", b"Ordering"], &mut resolve);
+        resolved.insert(b"CIDSystemInfo".to_vec(), PdfObject::Dict(system_info));
+    }
     if let Some(PdfObject::Dict(descriptor)) = resolved.get(b"FontDescriptor") {
         let mut descriptor = descriptor.clone();
         resolve_values(&mut descriptor, &[b"MissingWidth"], &mut resolve);
