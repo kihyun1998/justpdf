@@ -12,7 +12,7 @@ Read from the source and the issues cited.
 
 - **One private `page_frame` sizes every entry point** (`render_page_info` and so `render_page` and the parallel variants, `render_page_to_pixmap`, `render_page_to_svg`): the visible box (CropBox, else MediaBox), its size after `/Rotate` and the transform. A box with no width or height is `RenderError::InvalidDimensions`. `render_to_device` holds the raster size check for both raster paths (re-verified, `render.rs`). Until #54 the three entry points each sized the output from the unrotated box.
 - **What bounds the input**: the caller's `dpi` is bounded only through the output size — `render_to_device` rejects a pixmap wider or taller than 16384 px (or 0) with `RenderError::InvalidDimensions`, so one page is at most 16384 × 16384 × 4 bytes before the clips, groups and soft masks it allocates at the same size (re-verified, `render_to_device`).
-- **`/Rotate` turns the page clockwise when displayed** (ISO 32000-2 §7.7.3.3). It is reduced with `rem_euclid(360)`, so `-90` is 270 and `450` is 90; a value that is not a multiple of 90 is treated as 0. For 90 and 270 the output is the visible box's height wide and its width tall. `compute_page_transform` maps the corner that ends up top-left to the origin; its 90 and 270 matrices have determinant −s², like 0 and 180 (they include the y flip) (re-verified, `compute_page_transform`). Until #54 they had +s² and reflected the page across a diagonal: a top-left marker landed bottom-right at 90 and top-left at 270 (measured, #54). `tests/render_rotation.rs` covers 0, 90, 180, 270, −90 and 450, the 600×200 size through pixmap, PNG and SVG `viewBox`, and an offset CropBox at 0 and 90.
+- **`/Rotate` turns the page clockwise when displayed** (ISO 32000-2 §7.7.3.3). Core's `normalize_rotation` reduces it ([Page tree](page-tree.md)). For 90 and 270 the output is the visible box's height wide and its width tall. `compute_page_transform` maps the corner that ends up top-left to the origin; its 90 and 270 matrices have determinant −s², like 0 and 180 (they include the y flip) (re-verified, `compute_page_transform`). Until #54 they had +s² and reflected the page across a diagonal: a top-left marker landed bottom-right at 90 and top-left at 270 (measured, #54). `tests/render_rotation.rs` covers 0, 90, 180, 270, −90, 450 and 45, the 600×200 size through pixmap, PNG and SVG `viewBox`, and an offset CropBox at 0 and 90.
 - **An index past the last page is `RenderError::Core(JustPdfError::PageOutOfRange { index, count })`** from `render_page`, `render_page_to_pixmap`, `render_page_to_svg` and `render_pages_parallel`; the error is `get_page`'s, so `count` is the root `/Count`, or the pages counted without one (#134, #133; pinned by `render_test.rs`, for `compute_page_bbox` too).
 - **`render_page`, `render_page_to_pixmap`, `render_page_to_svg` and `compute_page_bbox` find their page with `find_page`** ([Page tree](page-tree.md)), so each call collects the whole page tree (*measured*, `render_test.rs`, for a shared-node tree and a `/Count` that is too small; #133).
 - `render_page_to_file` writes whatever `options.format` produces, despite its local name `png_data` (re-verified).
@@ -22,7 +22,7 @@ Read from the source and the issues cited.
 - The per-document font program cache (`PdfDocument::font_program`, #240) is what parallel rendering shares between pages ([Glyph rendering](glyph-rendering.md)).
 
 ## Code
-- `justpdf-render/src/render.rs` — `render_page`, `render_page_info`, `render_page_to_file`, `render_page_to_pixmap`, `render_page_to_svg`, `render_pages_parallel`, `render_all_pages_parallel`, `compute_page_transform`, `normalize_rotation`, `page_frame`, `PageFrame`, `render_to_device`, `RenderOptions`, `OutputFormat`, `RenderedPixmap`
+- `justpdf-render/src/render.rs` — `render_page`, `render_page_info`, `render_page_to_file`, `render_page_to_pixmap`, `render_page_to_svg`, `render_pages_parallel`, `render_all_pages_parallel`, `compute_page_transform`, `page_frame`, `PageFrame`, `render_to_device`, `RenderOptions`, `OutputFormat`, `RenderedPixmap`
 - `justpdf-render/src/lib.rs` — the crate root's re-exports
 - `justpdf-render/src/error.rs` — `RenderError`, `Result`
 - `justpdf-render/tests/render_rotation.rs` — rotation and sizes
@@ -37,10 +37,9 @@ ISO 32000-2 §7.7.3.3 for `/Rotate` (#54). No output of these entry points has b
 
 ## Blast radius
 - Consumers — [Facade](facade.md), [CLI](cli.md), [plaintext](plaintext-input.md)/[mobi](mobi-input.md)/[fb2](fb2-input.md) previews, [epub](epub-input.md)/[office](office-input.md) (through plaintext), [OCR](ocr.md), [Language bindings](language-bindings.md). They call these functions and match on `RenderError`, so a changed signature, error kind or output size reaches all of them. Check them with a command: `rg -l 'justpdf_render::' --glob '*.rs' --glob '!target' .`.
-- [Language bindings](language-bindings.md) — report page width and height from the unrotated box while rendering returns the rotated size (#263); a change to how `page_frame` sizes pages widens or closes that gap.
+- [Language bindings](language-bindings.md) — document their page size and rotation by how the rendered image is sized; a change to how `page_frame` sizes pages leaves that wrong.
 - [Render interpreter](render-interpreter.md), [SVG renderer](svg-renderer.md) — take the page transform from `page_frame` as their only mapping to output space.
 - [Page tree](page-tree.md) — `PageInfo`'s boxes and `rotate` decide the output size; `find_page` decides which page an index means and the lookup's errors, `collect_pages` what `render_all_pages_parallel` renders.
 
 ## Known holes / open
 - `tests/render_test.rs` returns early and passes when the repo-tracked `testpdf.pdf` is missing (re-verified; it does not fire today, since the file is there).
-- The bindings' page size is the unrotated box while rendering uses the rotated size. Tracked: #263

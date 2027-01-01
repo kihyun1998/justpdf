@@ -40,7 +40,7 @@ with open("page0.png", "wb") as f:
 # Page info
 page = doc.page(0)
 print(f"Size: {page.width} x {page.height}")
-print(f"Rotation: {page.rotation}")
+print(f"Rotation: {page.rotation}")  # 0, 90, 180 or 270
 
 # Open from bytes
 with open("document.pdf", "rb") as f:
@@ -83,9 +83,11 @@ print(doc[-1])        # last page
 
 | Property | Description |
 |---|---|
-| `page.width` | Page width in points |
-| `page.height` | Page height in points |
-| `page.rotation` | Page rotation in degrees |
+| `page.width` | Page width in points, before rotation |
+| `page.height` | Page height in points, before rotation |
+| `page.rotation` | Rotation the page is rendered with, in degrees clockwise: 0, 90, 180 or 270 |
+
+`width` and `height` are those of the visible box (CropBox, else MediaBox) before rotation. Where `rotation` is 90 or 270, the rendered image is `height` wide and `width` tall: a 600 × 200 page with a rotation of 90 renders 200 × 600 at 72 dpi.
 
 ## Building
 

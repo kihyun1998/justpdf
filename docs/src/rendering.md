@@ -39,7 +39,7 @@ let data = page.render(&opts)?;
 
 With the `parallel` feature, `Document::render_all_png(dpi)` and `Document::render_all_parallel(&opts)` render every page on a thread pool.
 
-Pages with `/Rotate 90` or `270` currently render at the unrotated size (#54).
+A page with `/Rotate` is drawn turned clockwise by that angle. At 90 or 270 the image has the size of the visible box (CropBox, else MediaBox) with width and height swapped: a 600 × 200 point page renders 200 × 600 at 72 DPI.
 
 ## Supported Formats
 

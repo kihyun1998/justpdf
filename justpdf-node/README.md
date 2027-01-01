@@ -36,6 +36,7 @@ require('fs').writeFileSync('page0.png', png);
 // Page dimensions
 const width = doc.pageWidth(0);
 const height = doc.pageHeight(0);
+const rotation = doc.pageRotation(0); // 0, 90, 180 or 270
 
 // Open from Buffer
 const buf = require('fs').readFileSync('document.pdf');
@@ -60,8 +61,11 @@ doc2.authenticate('password');
 | `doc.text()` | Extract text from all pages |
 | `doc.pageText(index)` | Extract text from a specific page (0-based) |
 | `doc.renderPage(index, dpi?)` | Render a page to PNG (returns Buffer) |
-| `doc.pageWidth(index)` | Page width in points |
-| `doc.pageHeight(index)` | Page height in points |
+| `doc.pageWidth(index)` | Page width in points, before rotation |
+| `doc.pageHeight(index)` | Page height in points, before rotation |
+| `doc.pageRotation(index)` | Rotation the page is rendered with, in degrees clockwise: 0, 90, 180 or 270 |
+
+`pageWidth` and `pageHeight` are those of the visible box (CropBox, else MediaBox) before rotation. Where `pageRotation` gives 90 or 270, the rendered image is `pageHeight` wide and `pageWidth` tall: a 600 × 200 page with a rotation of 90 renders 200 × 600 at 72 dpi.
 
 ## Building
 

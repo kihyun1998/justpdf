@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use justpdf_core::PdfDocument;
-use justpdf_core::page::{PageInfo, find_page};
+use justpdf_core::page::{PageInfo, find_page, normalize_rotation};
 #[cfg(feature = "parallel")]
 use justpdf_core::page::{collect_pages, get_page};
 
@@ -222,11 +222,6 @@ pub fn render_all_pages_parallel(
 
     let indices: Vec<usize> = (0..pages.len()).collect();
     render_pages_parallel(doc, &indices, options)
-}
-
-/// `/Rotate` reduced to 0..360; negative values count counterclockwise.
-fn normalize_rotation(rotate: i64) -> i64 {
-    rotate.rem_euclid(360)
 }
 
 /// Compute the transform from PDF user space to device (pixel) space.

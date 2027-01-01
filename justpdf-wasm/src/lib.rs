@@ -70,7 +70,9 @@ impl WasmDocument {
             .map_err(|e| JsValue::from_str(&format!("{e}")))
     }
 
-    /// Get page width in points.
+    /// Get page width in points: the width of the visible box (CropBox, else
+    /// MediaBox) before rotation. Where `page_rotation` gives 90 or 270, the
+    /// rendered image is `page_height` wide and `page_width` tall.
     pub fn page_width(&self, index: usize) -> Result<f64, JsValue> {
         let info = justpdf_core::page::get_page(&self.inner, index)
             .map_err(|e| JsValue::from_str(&format!("{e}")))?;
@@ -78,12 +80,23 @@ impl WasmDocument {
         Ok(r.width())
     }
 
-    /// Get page height in points.
+    /// Get page height in points: the height of the visible box (CropBox, else
+    /// MediaBox) before rotation. Where `page_rotation` gives 90 or 270, the
+    /// rendered image is `page_height` wide and `page_width` tall.
     pub fn page_height(&self, index: usize) -> Result<f64, JsValue> {
         let info = justpdf_core::page::get_page(&self.inner, index)
             .map_err(|e| JsValue::from_str(&format!("{e}")))?;
         let r = info.crop_box.unwrap_or(info.media_box);
         Ok(r.height())
+    }
+
+    /// Get the rotation a page is rendered with, in degrees clockwise: 0, 90,
+    /// 180 or 270. A `/Rotate` of -90 gives 270; one that is not a multiple of
+    /// 90 gives 0.
+    pub fn page_rotation(&self, index: usize) -> Result<u32, JsValue> {
+        let info = justpdf_core::page::get_page(&self.inner, index)
+            .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        Ok(justpdf_core::page::normalize_rotation(info.rotate) as u32)
     }
 
     /// Get document title.

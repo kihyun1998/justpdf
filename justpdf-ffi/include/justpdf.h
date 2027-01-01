@@ -45,7 +45,15 @@ int justpdf_image_save(const JustPdfImage *img, const char *path);
 void justpdf_free_image(JustPdfImage *img);
 
 /* Page info */
+
+/* Page size in points: the visible box (CropBox, else MediaBox) before the
+ * page's rotation. Where justpdf_page_rotation gives 90 or 270, the rendered
+ * image is height wide and width tall. */
 int justpdf_page_size(const JustPdfDocument *doc, unsigned int page_index, double *width, double *height);
+
+/* The rotation a page is rendered with, in degrees clockwise: 0, 90, 180 or
+ * 270. A /Rotate of -90 gives 270; one that is not a multiple of 90 gives 0. */
+int justpdf_page_rotation(const JustPdfDocument *doc, unsigned int page_index, int *rotation);
 
 #ifdef __cplusplus
 }

@@ -98,13 +98,26 @@ pub struct PageInfo {
     pub trim_box: Option<Rect>,
     /// ArtBox (optional).
     pub art_box: Option<Rect>,
-    /// Page rotation in degrees (0, 90, 180, 270).
+    /// `/Rotate` as the file gives it, or 0 without one. [`normalize_rotation`]
+    /// turns it into the angle the page is displayed at.
     pub rotate: i64,
     /// Reference to the Contents (stream or array of streams).
     pub contents_ref: Option<PdfObject>,
     /// The page's own or inherited `/Resources`: a dictionary or a reference
     /// to one. Pages that inherit it from the same node share one value.
     pub resources_ref: Option<Arc<PdfObject>>,
+}
+
+/// The angle a page is displayed at, 0, 90, 180 or 270 degrees clockwise, for
+/// a `/Rotate` value such as [`PageInfo::rotate`].
+///
+/// The value is reduced to a full turn, so -90 is 270 and 450 is 90. One that
+/// is not a multiple of 90 is 0.
+pub fn normalize_rotation(rotate: i64) -> i64 {
+    match rotate.rem_euclid(360) {
+        quarter_turn @ (90 | 180 | 270) => quarter_turn,
+        _ => 0,
+    }
 }
 
 /// Walk the page tree and collect all pages in order.
@@ -607,6 +620,28 @@ mod tests {
         let dict = resources(page).as_dict().unwrap();
         assert_eq!(dict.len(), 1);
         dict.iter().next().unwrap().0
+    }
+
+    #[test]
+    fn a_rotation_is_reduced_to_a_quarter_turn() {
+        for (rotate, displayed) in [
+            (0, 0),
+            (90, 90),
+            (180, 180),
+            (270, 270),
+            (360, 0),
+            (450, 90),
+            (-90, 270),
+            (-180, 180),
+            (-450, 270),
+            (45, 0),
+            (-45, 0),
+            (91, 0),
+            (i64::MAX, 0),
+            (i64::MIN, 0),
+        ] {
+            assert_eq!(normalize_rotation(rotate), displayed, "/Rotate {rotate}");
+        }
     }
 
     #[test]

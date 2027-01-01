@@ -1,24 +1,25 @@
 # General-purpose WASM binding
 
 ## What it is
-Exposes `WasmDocument` (constructor from bytes, authenticate, page count, version, text, PNG render, page size, Title/Author) through wasm-bindgen (crate `justpdf-wasm`). A different crate from the compression-only [Compress WASM](compress-wasm.md), which is inside the workspace by ADR-0002's criterion.
+Exposes `WasmDocument` (constructor from bytes, authenticate, page count, version, text, PNG render, page size and rotation, Title/Author) through wasm-bindgen (crate `justpdf-wasm`). A different crate from the compression-only [Compress WASM](compress-wasm.md), which is inside the workspace by ADR-0002's criterion.
 
 ## Governing decisions
 - [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — a general binding that needs wasm-pack, so it is outside the workspace ([aggregate](language-bindings.md#which-side-of-the-workspace-each-is-on)).
 
 ## Design model
-Status: only from reading the source; no test in the repo runs it.
+Status: only from reading the source, except what is marked *measured*. The one test that runs the module covers page size and rotation ([how to run it](language-bindings.md#tests-of-the-bindings-outside-the-workspace)).
 - It type-checks for the host and for `wasm32-unknown-unknown` (*measured* 2027-01-01). The direct `getrandom` dependency is there only for its `js` feature ([Wasm randomness](../invariant/wasm-randomness.md)).
 - Its `Cargo.lock` was made from the root one, so the versions it shares with the workspace started out the same as those CI tests (#36).
 - There is no `js_name` rename, so the class name on the JS side is `WasmDocument` and method names stay snake_case (`page_text`, `render_page_png`, `page_width`) — the README and mdBook use those names.
 - Every error becomes `JsValue::from_str(format!("{e}"))`: callers get a string, with no way to tell an out-of-range index from a damaged file except by its text (inferred).
-- `page_width`/`page_height` are the CropBox (else MediaBox) before `/Rotate`; there is no rotation accessor ([aggregate](language-bindings.md#page-size-and-rotation)).
+- `page_width`/`page_height` are the CropBox (else MediaBox) before `/Rotate`, `page_rotation` the rendered rotation ([aggregate](language-bindings.md#page-size-and-rotation)).
 - `title`/`author` are read by the binding's own `get_info_string` as lossy UTF-8 — see [Text string encoding](../invariant/text-string-encoding.md).
 - Outside input: a byte slice from JS, copied (`data.to_vec()`); the binding adds no size bound and core's limits apply ([Document access](document-access.md)).
 
 ## Code
 - `justpdf-wasm/Cargo.toml` — `getrandom` (feature `js`)
-- `justpdf-wasm/src/lib.rs` — `WasmDocument`, `WasmDocument::new`, `page_count`, `version`, `is_encrypted`, `authenticate`, `text`, `page_text`, `render_page_png`, `page_width`, `page_height`, `title`, `author`, `get_info_string`
+- `justpdf-wasm/src/lib.rs` — `WasmDocument`, `WasmDocument::new`, `page_count`, `version`, `is_encrypted`, `authenticate`, `text`, `page_text`, `render_page_png`, `page_width`, `page_height`, `page_rotation`, `title`, `author`, `get_info_string`
+- `justpdf-wasm/tests/page_rotation.test.cjs` — page size, rotation and rendered size
 
 ## Reference behaviour
 **None.**
@@ -36,4 +37,3 @@ Status: only from reading the source; no test in the repo runs it.
 
 ## Known holes / open
 - Not on crates.io or npm (measured 2026-10-30); how it is meant to be published (`wasm-pack`, per its README) is not written down.
-- No rotation accessor; decided in #263 to add `page_rotation`. Tracked: #263

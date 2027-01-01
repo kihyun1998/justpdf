@@ -70,6 +70,7 @@ fn rotation_turns_the_page_clockwise() {
         (270, "bottom-left"),
         (-90, "bottom-left"),
         (450, "top-right"),
+        (45, "top-left"),
     ] {
         let doc = doc(
             &format!("/MediaBox [0 0 200 200] /Rotate {rotate}"),
@@ -106,8 +107,15 @@ fn rotated_page_takes_the_rotated_size() {
         &svg[..svg.len().min(300)]
     );
 
-    let unrotated = doc_size("/MediaBox [0 0 600 200] /Rotate 180");
-    assert_eq!(unrotated, (600, 200));
+    for (rotate, size) in [
+        (180, (600, 200)),
+        (45, (600, 200)),
+        (-90, (200, 600)),
+        (450, (200, 600)),
+    ] {
+        let page = format!("/MediaBox [0 0 600 200] /Rotate {rotate}");
+        assert_eq!(doc_size(&page), size, "/Rotate {rotate}");
+    }
 }
 
 fn doc_size(page_entries: &str) -> (u32, u32) {

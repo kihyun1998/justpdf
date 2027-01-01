@@ -3,6 +3,9 @@
 use std::io::Write;
 use std::path::Path;
 
+#[path = "common/pdf.rs"]
+mod numbered;
+
 fn fixtures_dir() -> &'static Path {
     Path::new("tests/fixtures")
 }
@@ -15,6 +18,13 @@ fn generate_all_fixtures() {
 
     write_fixture(dir, "minimal.pdf", &build_minimal());
     write_fixture(dir, "two_pages.pdf", &build_two_pages());
+    let (rotated_pages, rotations_and_image_sizes) = build_rotated_pages();
+    write_fixture(dir, "rotated_pages.pdf", &rotated_pages);
+    write_fixture(
+        dir,
+        "rotated_pages.txt",
+        rotations_and_image_sizes.as_bytes(),
+    );
     write_fixture(dir, "with_text.pdf", &build_with_text());
     write_fixture(dir, "compressed_stream.pdf", &build_compressed_stream());
     write_fixture(dir, "ascii_hex_stream.pdf", &build_ascii_hex_stream());
@@ -90,6 +100,38 @@ fn build_two_pages() -> Vec<u8> {
         1,
     );
     pdf
+}
+
+fn build_rotated_pages() -> (Vec<u8>, String) {
+    let pages = [
+        ("/MediaBox [0 0 600 200] /Rotate 90", "90 200 600"),
+        ("/MediaBox [0 0 600 200] /Rotate -90", "270 200 600"),
+        ("/MediaBox [0 0 600 200] /Rotate 450", "90 200 600"),
+        ("/MediaBox [0 0 600 200] /Rotate 180", "180 600 200"),
+        ("/MediaBox [0 0 600 200] /Rotate 45", "0 600 200"),
+        (
+            "/MediaBox [0 0 700 300] /CropBox [50 50 650 250] /Rotate 270",
+            "270 200 600",
+        ),
+    ];
+    let first_page = 3;
+    let mut kids = String::new();
+    let mut page_objects = Vec::new();
+    let mut rotations_and_image_sizes = String::new();
+    for (num, (entries, expected)) in (first_page..).zip(pages) {
+        kids += &format!("{num} 0 R ");
+        page_objects.push((num, format!("<< /Type /Page /Parent 2 0 R {entries} >>")));
+        rotations_and_image_sizes += &format!("{expected}\n");
+    }
+    let mut objects = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (
+            2,
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
+        ),
+    ];
+    objects.extend(page_objects);
+    (numbered::pdf(&objects), rotations_and_image_sizes)
 }
 
 /// Page with text content stream.

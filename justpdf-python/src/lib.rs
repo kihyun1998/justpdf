@@ -177,24 +177,30 @@ struct Page {
 
 #[pymethods]
 impl Page {
-    /// Page width in points.
+    /// Page width in points: the width of the visible box (CropBox, else
+    /// MediaBox) before rotation. Where `rotation` is 90 or 270, the rendered
+    /// image is `height` wide and `width` tall.
     #[getter]
     fn width(&self) -> f64 {
         let r = self.info.crop_box.unwrap_or(self.info.media_box);
         r.width()
     }
 
-    /// Page height in points.
+    /// Page height in points: the height of the visible box (CropBox, else
+    /// MediaBox) before rotation. Where `rotation` is 90 or 270, the rendered
+    /// image is `height` wide and `width` tall.
     #[getter]
     fn height(&self) -> f64 {
         let r = self.info.crop_box.unwrap_or(self.info.media_box);
         r.height()
     }
 
-    /// Page rotation in degrees.
+    /// The rotation the page is rendered with, in degrees clockwise: 0, 90,
+    /// 180 or 270. A `/Rotate` of -90 gives 270; one that is not a multiple of
+    /// 90 gives 0.
     #[getter]
     fn rotation(&self) -> i64 {
-        self.info.rotate
+        page::normalize_rotation(self.info.rotate)
     }
 
     fn __repr__(&self) -> String {

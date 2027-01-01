@@ -10,7 +10,7 @@
 | napi-rs | [node-binding](node-binding.md) |
 
 ## Why they sit together
-All four wrap **the same narrow core+render subset** — open, authenticate, page count, text extraction, PNG render, page size, a few `/Info` strings — each on its own. They do not call each other and do not use the [Facade](facade.md): each `lib.rs` calls `PdfDocument`, `page::get_page`/`page_count`, `text::extract_*_string` and `justpdf_render::render_page` directly, and Python, Node and WASM each carry their own copy of `get_info_string` (inferred, read 2026-10-30). So a change to the core or render public API has to be fixed four times, and a fix to one binding's decoding or error mapping does not reach the others. [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) groups these four as general bindings. None of the four has a write path, so the refusal of a full rewrite of a signed file ([ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md)) does not reach them; their `JustPdfError` matches end in a wildcard arm (inferred, read 2026-12-03).
+All four wrap **the same narrow core+render subset** — open, authenticate, page count, text extraction, PNG render, page size and rotation, a few `/Info` strings — each on its own. They do not call each other and do not use the [Facade](facade.md): each `lib.rs` calls `PdfDocument`, `page::get_page`/`page_count`, `text::extract_*_string` and `justpdf_render::render_page` directly, and Python, Node and WASM each carry their own copy of `get_info_string` (inferred, read 2026-10-30). So a change to the core or render public API has to be fixed four times, and a fix to one binding's decoding or error mapping does not reach the others. [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) groups these four as general bindings. None of the four has a write path, so the refusal of a full rewrite of a signed file ([ADR 0007](../../adr/0007-a-full-rewrite-of-a-signed-file-is-refused-unless-opted-in.md)) does not reach them; their `JustPdfError` matches end in a wildcard arm (inferred, read 2026-12-03).
 
 ## Which side of the workspace each is on
 [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md)'s second criterion decides, and the manifests follow it: ffi inside, python, node and wasm outside (*measured* 2027-01-01). The maintainer decided it on #36 (2026-10-02).
@@ -21,4 +21,15 @@ Command to check: `grep -n members Cargo.toml; grep -c '^\[workspace\]' justpdf-
 ffi is compiled and tested by the `--workspace` jobs, on the Linux host only. Python, node and wasm have a job each; what those catch and leave out is in [CI](ci.md).
 
 ## Page size and rotation
-Every binding's page size is the visible box (CropBox, else MediaBox) before `/Rotate`, while rendered output applies the rotation since #54 (a 600×200 `/Rotate 90` page renders 200×600, CHANGELOG). Only Python exposes the rotation (`Page.rotation`, raw `/Rotate`); Node, WASM and FFI have none, so their callers cannot derive the displayed size (read 2026-10-30). Decided in #263 (maintainer, 2026-10-07): keep the stored size, add a rotation accessor to every binding returning the renderer's `normalize_rotation` value (0/90/180/270, Python's `rotation` normalised too), and document the relation. Tracked: #263
+Every binding's page size is the visible box (CropBox, else MediaBox) before `/Rotate`, while rendered output applies the rotation (#54), so at 90 or 270 the image is height × width. Each binding gives the rotation beside it, through core's `normalize_rotation`, the function the renderer uses ([Page tree](page-tree.md)): Python `Page.rotation`, Node `pageRotation`, WASM `page_rotation`, C `justpdf_page_rotation`. A 600 × 200 page with `/Rotate 90` gives 600, 200 and 90 and renders 200 × 600 at 72 dpi in all four (*measured* 2027-01-01). The maintainer's decision (#263, 2026-10-07): keep the stored size, as MuPDF's `mutool info` and the facade's boxes do, rather than switch to the displayed size or give both.
+
+## Tests of the bindings outside the workspace
+Python, Node and WASM each have one test file, which loads the built module in its own language and needs only that language's own test runner. No CI job runs these three, and `cargo test --workspace` does not reach them.
+
+They and the FFI crate's test read `justpdf-core/tests/fixtures/rotated_pages.pdf` and, for what each page gives, `rotated_pages.txt`: rotation, image width and image height at 72 dpi, one page a line. `build_rotated_pages` in `generate_fixtures.rs` holds each page beside its expected line and writes both files.
+
+Run in the binding's folder (*measured* 2027-01-01 with debug builds on macOS, Node 24.11.1, CPython 3.12):
+
+- `justpdf-python`: `maturin develop`, then `python tests/test_page_rotation.py`
+- `justpdf-node`: `npm install`, `npx napi build`, then `node --test test/*.test.js`
+- `justpdf-wasm`: `wasm-pack build --target nodejs`, then `node --test tests/*.test.cjs`

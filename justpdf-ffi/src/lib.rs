@@ -403,6 +403,10 @@ pub unsafe extern "C" fn justpdf_free_image(img: *mut JustPdfImage) {
 
 /// Get page dimensions (width and height in points).
 ///
+/// The size is the visible box (CropBox, else MediaBox) before the page's
+/// rotation. Where `justpdf_page_rotation` gives 90 or 270, the rendered image
+/// is `height` wide and `width` tall.
+///
 /// # Safety
 ///
 /// - `doc` must be null or a handle returned by `justpdf_open` or `justpdf_open_memory` that has not been passed to `justpdf_close`.
@@ -426,6 +430,34 @@ pub unsafe extern "C" fn justpdf_page_size(
                 *width = r.width();
                 *height = r.height();
             }
+            JUSTPDF_OK
+        }
+        Err(e) => page_error_code(&e),
+    }
+}
+
+/// Get the rotation a page is rendered with, in degrees clockwise: 0, 90, 180 or 270.
+///
+/// This is the page's `/Rotate` reduced to a full turn, so -90 gives 270; a
+/// value that is not a multiple of 90 gives 0.
+///
+/// # Safety
+///
+/// - `doc` must be null or a handle returned by `justpdf_open` or `justpdf_open_memory` that has not been passed to `justpdf_close`.
+/// - `rotation` must be null or valid for writing one `c_int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn justpdf_page_rotation(
+    doc: *const JustPdfDocument,
+    page_index: c_uint,
+    rotation: *mut c_int,
+) -> c_int {
+    if doc.is_null() || rotation.is_null() {
+        return JUSTPDF_ERR_NULL_PTR;
+    }
+    let doc = unsafe { &*doc };
+    match page::get_page(&doc.inner, page_index as usize) {
+        Ok(info) => {
+            unsafe { *rotation = page::normalize_rotation(info.rotate) as c_int };
             JUSTPDF_OK
         }
         Err(e) => page_error_code(&e),
@@ -511,11 +543,34 @@ mod tests {
             unsafe { justpdf_page_size(self.0, index, &mut w, &mut h) }
         }
 
+        fn page_rotation(&self, index: c_uint) -> (c_int, c_int) {
+            let mut rotation = -1;
+            let rc = unsafe { justpdf_page_rotation(self.0, index, &mut rotation) };
+            (rc, rotation)
+        }
+
         fn page_text(&self, index: c_uint) -> c_int {
             let mut s = std::ptr::null_mut();
             let rc = unsafe { justpdf_extract_page_text(self.0, index, &mut s) };
             unsafe { justpdf_free_string(s) };
             rc
+        }
+
+        fn png_size_at_72_dpi(&self, index: c_uint) -> (u32, u32) {
+            let mut img = std::ptr::null_mut();
+            let (mut data, mut len) = (std::ptr::null(), 0);
+            unsafe {
+                assert_eq!(
+                    justpdf_render_page_png(self.0, index, 72.0, &mut img),
+                    JUSTPDF_OK
+                );
+                assert_eq!(justpdf_image_data(img, &mut data, &mut len), JUSTPDF_OK);
+                let png = slice::from_raw_parts(data, len);
+                let be = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+                let size = (be(16), be(20));
+                justpdf_free_image(img);
+                size
+            }
         }
 
         fn render(&self, index: c_uint) -> c_int {
@@ -567,5 +622,63 @@ mod tests {
         assert_eq!(doc.render(1), JUSTPDF_ERR_OUT_OF_RANGE);
         assert_eq!(Doc::open(&cyclic_pages()).render(0), JUSTPDF_ERR_PARSE);
         assert_eq!(Doc::open(&encrypted()).render(0), JUSTPDF_ERR_ENCRYPTED);
+    }
+
+    fn rotated_pages() -> Vec<u8> {
+        include_bytes!("../../justpdf-core/tests/fixtures/rotated_pages.pdf").to_vec()
+    }
+
+    #[test]
+    fn page_rotation_is_the_rendered_one_and_page_size_is_before_it() {
+        let doc = Doc::open(&rotated_pages());
+        let expected = include_str!("../../justpdf-core/tests/fixtures/rotated_pages.txt");
+        let mut pages = 0;
+        assert_eq!(unsafe { justpdf_page_count(doc.0, &mut pages) }, JUSTPDF_OK);
+        assert_eq!(pages as usize, expected.lines().count());
+        for (index, line) in (0..).zip(expected.lines()) {
+            let mut fields = line.split(' ').map(|n| n.parse().unwrap());
+            let [rotation, width, height] = std::array::from_fn(|_| fields.next().unwrap());
+            let image = (width as u32, height as u32);
+            assert_eq!(
+                doc.page_rotation(index),
+                (JUSTPDF_OK, rotation),
+                "page {index}"
+            );
+            let (mut w, mut h) = (0.0, 0.0);
+            let rc = unsafe { justpdf_page_size(doc.0, index, &mut w, &mut h) };
+            assert_eq!((rc, w, h), (JUSTPDF_OK, 600.0, 200.0), "page {index}");
+            assert_eq!(doc.png_size_at_72_dpi(index), image, "page {index}");
+        }
+    }
+
+    #[test]
+    fn page_rotation_reports_errors_as_page_size_does() {
+        for bytes in [rotated_pages(), cyclic_pages(), encrypted()] {
+            let doc = Doc::open(&bytes);
+            for index in [6, 7] {
+                let rc = doc.page_size(index);
+                assert_ne!(rc, JUSTPDF_OK);
+                assert_eq!(doc.page_rotation(index), (rc, -1));
+            }
+        }
+        assert_eq!(
+            Doc::open(&rotated_pages()).page_rotation(6).0,
+            JUSTPDF_ERR_OUT_OF_RANGE
+        );
+    }
+
+    #[test]
+    fn page_rotation_reports_a_null_pointer() {
+        let doc = Doc::open(&one_page());
+        let mut rotation = -1;
+        let (no_doc, no_out) = unsafe {
+            (
+                justpdf_page_rotation(std::ptr::null(), 0, &mut rotation),
+                justpdf_page_rotation(doc.0, 0, std::ptr::null_mut()),
+            )
+        };
+        assert_eq!(no_doc, JUSTPDF_ERR_NULL_PTR);
+        assert_eq!(no_out, JUSTPDF_ERR_NULL_PTR);
+        assert_eq!(rotation, -1);
     }
 }
