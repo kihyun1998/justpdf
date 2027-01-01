@@ -13,7 +13,7 @@ mod type0;
 use justpdf_core::text::PageText;
 #[cfg(feature = "predefined-cmaps")]
 use to_unicode::{IDENTITY, to_unicode_page};
-use type0::{cid_font, cid_font_without_system_info, round, stream, type0_page};
+use type0::{cid_font, cid_font_with, round, stream, type0_page};
 
 fn placements(page: PageText) -> Vec<(String, f64, f64)> {
     page.chars
@@ -170,7 +170,7 @@ fn text_without_to_unicode(encoding: &str, system_info: &str, shown: &str) -> St
     let page = type0_page(
         &format!("/Encoding /{encoding} /DescendantFonts [6 0 R]"),
         &format!("10 100 Td <{shown}> Tj"),
-        &[cid_font_without_system_info(system_info)],
+        &[cid_font_with(system_info)],
     );
     page.chars.into_iter().map(|c| c.unicode).collect()
 }
@@ -199,7 +199,7 @@ fn a_half_width_space_of_a_collection_parts_words() {
     let page = type0_page(
         "/Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R]",
         "10 100 Td (ab cd) Tj",
-        &[cid_font_without_system_info(&format!("{JAPAN1} /DW 500"))],
+        &[cid_font_with(&format!("{JAPAN1} /DW 500"))],
     );
     let words: Vec<&str> = page.lines[0]
         .words
@@ -217,7 +217,7 @@ fn to_unicode_wins_over_the_collection_code_by_code() {
         "/Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R",
         "10 100 Td <04B004B104B2> Tj",
         &[
-            cid_font_without_system_info(JAPAN1),
+            cid_font_with(JAPAN1),
             stream("", "1 beginbfchar <04B0> <0058> endbfchar"),
         ],
     );
@@ -231,7 +231,7 @@ fn an_indirect_system_info_and_its_indirect_entries_are_read() {
         "/Encoding /Identity-H /DescendantFonts [6 0 R]",
         "10 100 Td <04B004B104B2> Tj",
         &[
-            cid_font_without_system_info("/CIDSystemInfo 7 0 R"),
+            cid_font_with("/CIDSystemInfo 7 0 R"),
             "<< /Registry 8 0 R /Ordering 9 0 R /Supplement 2 >>".to_string(),
             "(Adobe)".to_string(),
             "(Japan1)".to_string(),
