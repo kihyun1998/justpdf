@@ -815,9 +815,10 @@ fn each_reference(obj: &PdfObject, is_shown: bool, found: &mut impl FnMut(u32, b
 /// that the modifier no longer holds, other than an object stream that still
 /// holds an unchanged object or one that could not be read; its entry is
 /// `0000000000 65535 f`. With nothing changed or removed, the original bytes
-/// are returned unchanged. The trailer carries the original trailer's keys
-/// ([`incremental_trailer`]). When `doc` is encrypted, the appended objects
-/// are encrypted with its file key, so `doc` must be authenticated.
+/// are returned unchanged. The trailer carries the original trailer's keys,
+/// except `/XRefStm` and those of a cross-reference stream. When `doc` is
+/// encrypted, the appended objects are encrypted with its file key, so `doc`
+/// must be authenticated.
 ///
 /// Returns `RedactionsApplied`, and writes nothing, when `apply_redactions`
 /// applied a Redact annotation on `modifier`: the original bytes this save
