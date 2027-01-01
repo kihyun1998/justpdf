@@ -290,6 +290,10 @@ All notable changes to this project will be documented in this file.
 - **The WASM and Python bindings could not be built as their READMEs say** — cargo refused the `justpdf-wasm` manifest and, past that, `getrandom` refused wasm32, and `maturin develop` stopped for want of a version. Both now build (Python up to 3.13, the newest PyO3 0.23 accepts), and CI runs `cargo check --locked` on the Python, Node and WASM bindings, which no job compiled before (#36)
 - **Encryption round-trip** — binary strings with bytes ≥ 0x7F (e.g. `/O`, `/U`) were written as literal strings and corrupted, so some password pairs produced files that could not be opened. Such strings are now hex-encoded (#20)
 
+## [0.1.3] - 2027-01-01 (justpdf-wasm)
+
+Published from CI through npm trusted publishing, with a provenance attestation. The code is that of 0.1.2.
+
 ## [0.1.2] - 2027-01-01 (justpdf-wasm)
 
 First release on npm, as `@kihyun1998/justpdf-wasm`, built from core and render 0.2.0.
