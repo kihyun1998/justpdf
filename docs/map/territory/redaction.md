@@ -1,10 +1,10 @@
 # Redaction (applying redactions)
 
 ## What it is
-Applies a page's Redact annotations (`apply_redactions`): filters the page content inside each **redaction area** (GLOSSARY), appends filled cover rectangles, and removes the Redact annotations. The promise it is held to is an **applied redaction** (GLOSSARY, [ADR 0004](../../adr/0004-redaction-never-under-erases.md)): nothing that would paint inside an area can be recovered from the file. The code keeps it for page text where the content interpreter places the glyphs right (#209), for paths and shadings (#210) and for images (#211), within the holes below, and not yet for the rest.
+Applies a page's Redact annotations (`apply_redactions`): filters the page content inside each **redaction area** (GLOSSARY), appends filled cover rectangles, and removes the Redact annotations. The promise it is held to is an **applied redaction** (GLOSSARY, [ADR 0004](../../adr/0004-redaction-never-under-erases.md)): nothing that would paint inside an area can be recovered from the file. The code keeps part of it: [ADR 0004's rules against the code at HEAD](#adr-0004s-rules-against-the-code-at-head) says which rules are built.
 
 ## Governing decisions
-- [ADR 0004 — Redaction never under-erases](../../adr/0004-redaction-never-under-erases.md): the promise and the rules for text, paths, images, Form XObjects, optional content, other annotations and incremental save, and the shared interpreter. #203, which tracked the gaps, is closed and split: #39, #209, #210, #211 and #213 are built, #212, #214 and #215 are not.
+- [ADR 0004 — Redaction never under-erases](../../adr/0004-redaction-never-under-erases.md): the promise and the rules for text, paths, images, Form XObjects, optional content, other annotations and incremental save, and the shared interpreter. #203, which tracked the gaps, is closed and split; [the table below](#adr-0004s-rules-against-the-code-at-head) has the issue of each rule.
 - [ADR 0005 — Sanitizing removes unpainted text by category](../../adr/0005-sanitizing-removes-unpainted-text-by-category.md): what redaction leaves alone. **Unpainted text** (metadata, bookmarks, attachments, scripts, annotation text) has no position for an area to decide, so [Sanitize](sanitize.md) removes it by category and redaction does not.
 
 ## Design model
@@ -156,7 +156,7 @@ Applies a page's Redact annotations (`apply_redactions`): filters the page conte
 - [Sanitize](sanitize.md) — ADR 0005 divides the work: what has a position is redaction's, the rest sanitize's; sanitize's unseen-content categories filter page content through the same interpreter, and both are to share the incremental-save refusal (#213 built it for redaction). Not built: #310, #321.
 
 ## Known holes / open
-- Every "Not built" row in the table above. Tracked: #214 Form XObjects, #212 other annotations and `/Thumb`, #215 structure tree.
+- Every row of [the table above](#adr-0004s-rules-against-the-code-at-head) that is not built or not held, and its structure tree row.
 - **The pattern of a removed fill stays in `/Resources`**, and so in the file, since the kept `scn` still names it (*measured* 2027-01-01). The maintainer decided on 2026-12-28 that such an entry goes too; #211 built that for XObjects and shadings only. The same goes for the group of a soft mask, which the kept `gs` still names (inferred).
 - **The original of an overwritten image stays in the file while anything reachable refers to it, drawn or not**: a `/Resources` inherited from a `/Pages` node or shared with a page that does not draw the image (the page gets its own copy), or an `/OBJR` of the structure tree (*measured* 2027-01-01). It is the hole *Replacement text in an inherited or shared `/Resources`* below, for images.
 - **The outline of a clip path inside an area stays** (maintainer decision, 2026-12-28, #210), so a shape painted by filling through it can be read from the file, though nothing paints it any more (inferred).
