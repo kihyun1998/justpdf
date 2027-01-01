@@ -310,9 +310,10 @@ fn build_pdf_with_placeholder(
 
     // Write subsections
     offsets.sort_by_key(|(obj_num, _, _)| *obj_num);
+    let origin = doc.xref.origin;
     for (obj_num, gen_num, offset) in &offsets {
         writeln!(buf, "{} 1", obj_num)?;
-        writeln!(buf, "{:010} {:05} n ", offset, gen_num)?;
+        writeln!(buf, "{:010} {:05} n ", offset - origin, gen_num)?;
     }
 
     // Trailer
@@ -326,7 +327,7 @@ fn build_pdf_with_placeholder(
     );
     writeln!(buf, "trailer")?;
     crate::writer::serialize::serialize_dict(&mut buf, &trailer)?;
-    write!(buf, "\nstartxref\n{}\n%%EOF\n", xref_offset)?;
+    write!(buf, "\nstartxref\n{}\n%%EOF\n", xref_offset - origin)?;
 
     Ok(Placeholder {
         pdf: buf,

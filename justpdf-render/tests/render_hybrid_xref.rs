@@ -4,10 +4,13 @@
 mod common;
 #[path = "../../justpdf-core/tests/common/hybrid.rs"]
 mod hybrid;
+#[path = "../../justpdf-core/tests/common/sections.rs"]
+mod sections;
 
 use common::{RED, rgb};
-use hybrid::{Free, hidden_page};
+use hybrid::hidden_page;
 use justpdf_core::PdfDocument;
+use sections::Free;
 
 #[test]
 fn a_page_only_in_the_hidden_stream_is_drawn() {

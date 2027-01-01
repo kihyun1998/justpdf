@@ -3,13 +3,16 @@
 
 #[path = "common/hybrid.rs"]
 mod hybrid;
+#[path = "common/sections.rs"]
+mod sections;
 #[path = "common/timeout.rs"]
 mod timeout;
 
-use hybrid::{Entry, File, Free, InUse, PAGE, hidden_page};
+use hybrid::{PAGE, hidden_page};
 use justpdf_core::page::collect_pages;
 use justpdf_core::writer::modify::{DocumentModifier, incremental_save};
 use justpdf_core::{IndirectRef, PdfDocument, PdfObject};
+use sections::{Entry, File, Free, InUse};
 use timeout::within_10s;
 
 const PROBE: u32 = 10;

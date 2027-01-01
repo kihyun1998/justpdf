@@ -37,6 +37,10 @@ impl XrefEntry {
 pub struct Xref {
     pub entries: HashMap<u32, XrefEntry>,
     pub trailer: PdfDict,
+    /// The byte of the file that its offsets count from: those in `entries`,
+    /// `startxref`, `/Prev` and `/XRefStm`. It is 0, or the position of the
+    /// `%PDF-` header where bytes come before it.
+    pub origin: usize,
 }
 
 impl Default for Xref {
@@ -50,6 +54,7 @@ impl Xref {
         Self {
             entries: HashMap::new(),
             trailer: PdfDict::new(),
+            origin: 0,
         }
     }
 

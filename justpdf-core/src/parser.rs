@@ -796,12 +796,16 @@ impl PdfDocument {
         }
     }
 
+    fn data_from_origin(&self) -> &[u8] {
+        self.raw_data().get(self.xref.origin..).unwrap_or_default()
+    }
+
     fn object_with_header_at(
         &self,
         offset: usize,
         obj_num: u32,
     ) -> Result<Option<(PdfObject, u16)>> {
-        let mut tokenizer = Tokenizer::new_at(self.data.as_bytes(), offset);
+        let mut tokenizer = Tokenizer::new_at(self.data_from_origin(), offset);
         match object::parse_indirect_header(&mut tokenizer) {
             Ok((found, gen_num)) if found == i64::from(obj_num) => {
                 let iref = IndirectRef { obj_num, gen_num };
@@ -816,7 +820,7 @@ impl PdfDocument {
         let headers = self.header_index.get_or_init(|| {
             #[cfg(test)]
             HEADER_INDEX_BUILDS.with(|c| c.set(c.get() + 1));
-            repair::scan_object_headers(self.data.as_bytes())
+            repair::scan_object_headers(self.data_from_origin())
         });
         let Some(&(offset, _)) = headers.get(&obj_num) else {
             return Ok(None);
@@ -1054,7 +1058,8 @@ impl PdfDocument {
         stream::with_direct_filters(dict, |r| missing_unless_over_limit(self.resolve(r)))
     }
 
-    /// Get the raw file data.
+    /// Get the raw file data, with any bytes before its `%PDF-` header.
+    /// The offsets in [`Self::xref`] count from [`Xref::origin`] in it.
     pub fn raw_data(&self) -> &[u8] {
         self.data.as_bytes()
     }
@@ -1072,23 +1077,9 @@ impl PdfDocument {
 
 /// Parse PDF version from the header line.
 fn parse_version(data: &[u8]) -> Result<(u8, u8)> {
-    // Look for %PDF-X.Y in the first 1024 bytes
-    let search_len = data.len().min(1024);
-    let needle = b"%PDF-";
-
-    for i in 0..search_len.saturating_sub(needle.len() + 3) {
-        if &data[i..i + needle.len()] == needle {
-            let major = data.get(i + 5).copied().unwrap_or(0);
-            let dot = data.get(i + 6).copied().unwrap_or(0);
-            let minor = data.get(i + 7).copied().unwrap_or(0);
-
-            if major.is_ascii_digit() && dot == b'.' && minor.is_ascii_digit() {
-                return Ok((major - b'0', minor - b'0'));
-            }
-        }
-    }
-
-    Err(JustPdfError::NotPdf)
+    xref::find_header(data)
+        .map(|(_, version)| version)
+        .ok_or(JustPdfError::NotPdf)
 }
 
 #[cfg(test)]
@@ -1900,7 +1891,15 @@ mod tests {
     }
 
     fn build_pdf_with_xref_at(objects: &[(&str, &str)], entries: &[&str]) -> Vec<u8> {
-        let mut pdf = b"%PDF-1.4\n".to_vec();
+        build_pdf_counted_from_byte_0(b"", objects, entries)
+    }
+
+    fn build_pdf_counted_from_byte_0(
+        leading: &[u8],
+        objects: &[(&str, &str)],
+        entries: &[&str],
+    ) -> Vec<u8> {
+        let mut pdf = [leading, b"%PDF-1.4\n"].concat();
         for (header, body) in objects {
             pdf.extend_from_slice(format!("{header} obj\n{body}\nendobj\n").as_bytes());
         }
@@ -1943,6 +1942,49 @@ mod tests {
         );
     }
 
+    fn saved_and_signed(data: &[u8]) -> [Vec<u8>; 2] {
+        use crate::sign::{SigningOptions, sign_pdf};
+        use crate::writer::modify::{DocumentModifier, incremental_save};
+
+        let doc = PdfDocument::from_bytes(data.to_vec()).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        modifier.set_info(b"Title", "saved");
+        let saved = incremental_save(&doc, modifier).unwrap();
+        let key = include_bytes!("../tests/fixtures/sign_test_key.der");
+        let cert = include_bytes!("../tests/fixtures/sign_test_cert.der");
+        let options = SigningOptions {
+            visible: true,
+            ..Default::default()
+        };
+        let signed = sign_pdf(&saved, key, &[cert], &options).unwrap();
+        [saved, signed]
+    }
+
+    #[test]
+    fn the_entries_of_a_file_with_leading_bytes_and_of_its_updates_need_no_header_search() {
+        let objects = [CATALOG, PAGES, PAGE];
+        let entries = ["1 0 obj", "2 0 obj", "3 0 obj"];
+        for length in [0, 1, 100, 1000] {
+            let leading = vec![b' '; length];
+            let from_header =
+                [leading.clone(), build_pdf_with_xref_at(&objects, &entries)].concat();
+            let from_byte_0 = build_pdf_counted_from_byte_0(&leading, &objects, &entries);
+            for (data, origin) in [(from_header, length), (from_byte_0, 0)] {
+                let [saved, signed] = saved_and_signed(&data);
+                for (step, file) in [("opened", data), ("saved", saved), ("signed", signed)] {
+                    let builds = header_index_builds(|| {
+                        let doc = PdfDocument::from_bytes(file).unwrap();
+                        assert_eq!(doc.xref.origin, origin, "{length}, {step}");
+                        for iref in doc.object_refs() {
+                            doc.resolve_held(&iref).unwrap();
+                        }
+                    });
+                    assert_eq!(builds, 0, "{length} bytes, origin {origin}, {step}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_an_object_whose_xref_offset_is_wrong_is_found_by_its_header() {
         for (header, entry) in [
@@ -1959,6 +2001,24 @@ mod tests {
                 resolve_plain(&doc, 4).unwrap(),
                 PdfObject::String(b"this is object four".to_vec()),
                 "header {header}, entry at {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_object_is_found_by_its_header_in_a_file_with_leading_bytes() {
+        let objects = [CATALOG, PAGES, PAGE, ("4 0", "(this is object four)")];
+        let entries = ["1 0 obj", "2 0 obj", "3 0 obj", "/Kids"];
+        let leading = b"some bytes\n";
+        let from_header = [leading.to_vec(), build_pdf_with_xref_at(&objects, &entries)].concat();
+        let from_byte_0 = build_pdf_counted_from_byte_0(leading, &objects, &entries);
+        for (data, origin) in [(from_header, leading.len()), (from_byte_0, 0)] {
+            let doc = PdfDocument::from_bytes(data).unwrap();
+            assert_eq!(doc.xref.origin, origin);
+            assert_eq!(
+                resolve_plain(&doc, 4).unwrap(),
+                PdfObject::String(b"this is object four".to_vec()),
+                "origin {origin}"
             );
         }
     }

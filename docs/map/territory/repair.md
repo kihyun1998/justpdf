@@ -14,6 +14,7 @@ Rules read from the code (*inferred* unless marked).
 - **Trailer:** `find_trailer_dict` takes the last `trailer` keyword in the last 4 KiB whose following object parses as a dictionary. Without one, `synthesise_trailer` takes the first object, in `HashMap` order, whose dictionary has `/Type /Catalog`, and builds `/Root` and `/Size`. `/Size` is added when missing.
 - If no version header is found in the first 1024 bytes, the version is 1.4 (`parse_version_tolerant`).
 - `from_bytes_with_repair` and `repair_document` both try `PdfDocument::from_bytes` first and repair only when it fails; each clones the whole input for that first try.
+- The scan for a rebuild covers the whole file from byte 0, bytes before the header included, so `Xref::origin` stays 0 in a repaired document.
 - The repaired document is built with `PdfDocument::from_raw_parts`, which sets `security: None` and does no encryption detection.
 - **Input bound:** one linear pass over the file. The entry map is bounded by the headers present; nothing else is bounded here. `synthesise_trailer` may parse every scanned object while looking for the catalog.
 
@@ -25,7 +26,7 @@ Rules read from the code (*inferred* unless marked).
 **None.** Not compared with another reader's reconstruction.
 
 ## Cross-cutting invariants
-**None.**
+- [File offset origin](../invariant/file-offset-origin.md) — not subject (Design model).
 
 ## Blast radius
 - [Xref](xref.md) — builds the same `Xref` shape. A field or variant added there must be produced here, or a repaired document lacks it.

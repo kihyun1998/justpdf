@@ -959,7 +959,7 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
 
     let original_data = doc.raw_data();
     let old_startxref = crate::xref::find_startxref(original_data)?;
-    let previous_trailer = crate::xref::load_xref(original_data)?.trailer;
+    let previous = crate::xref::load_xref(original_data)?;
 
     let security = match doc.security_state() {
         Some(state) if state.file_key.is_none() => {
@@ -1063,7 +1063,7 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
             Some(offset) => writeln!(
                 buf,
                 "{:010} {:05} n ",
-                offset,
+                offset - previous.origin,
                 modifier.writer.generation(*obj_num)
             )?,
             None => writeln!(buf, "{:010} {:05} f ", 0, 65535)?,
@@ -1072,7 +1072,7 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
 
     let max_obj_num = entries.last().map(|(n, _)| *n).unwrap_or(0);
     let trailer = incremental_trailer(
-        &previous_trailer,
+        &previous.trailer,
         max_obj_num + 1,
         &modifier.catalog_ref(),
         modifier
@@ -1083,7 +1083,11 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
     );
     writeln!(buf, "trailer")?;
     crate::writer::serialize::serialize_dict(&mut buf, &trailer)?;
-    write!(buf, "\nstartxref\n{}\n%%EOF\n", new_xref_offset)?;
+    write!(
+        buf,
+        "\nstartxref\n{}\n%%EOF\n",
+        new_xref_offset - previous.origin
+    )?;
 
     Ok(buf)
 }

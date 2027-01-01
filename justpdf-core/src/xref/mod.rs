@@ -8,9 +8,24 @@ use crate::error::{JustPdfError, Result};
 use crate::object::{self, PdfDict, PdfObject};
 use crate::stream;
 use crate::tokenizer::Tokenizer;
-use crate::tokenizer::reader::PdfReader;
+use crate::tokenizer::reader::{PdfReader, is_pdf_regular};
 
-/// Find the startxref offset by scanning backward from EOF.
+pub(crate) fn find_header(data: &[u8]) -> Option<(usize, (u8, u8))> {
+    let search_len = data.len().min(1024);
+    let needle = b"%PDF-";
+
+    (0..search_len.saturating_sub(needle.len() + 3)).find_map(|i| {
+        match data[i..].strip_prefix(needle)? {
+            [major, b'.', minor, ..] if major.is_ascii_digit() && minor.is_ascii_digit() => {
+                Some((i, (major - b'0', minor - b'0')))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Find the startxref offset by scanning backward from EOF. It is the number
+/// as written, which counts from [`Xref::origin`].
 pub fn find_startxref(data: &[u8]) -> Result<usize> {
     // Search backward for "startxref"
     let needle = b"startxref";
@@ -46,9 +61,32 @@ pub fn find_startxref(data: &[u8]) -> Result<usize> {
 
 /// Load the complete xref (following the /Prev chain, and /XRefStm in
 /// hybrid-reference files) and merged trailer.
+///
+/// `data` is the whole file. Where it has bytes in front of its `%PDF-`
+/// header, its offsets count from the header if `startxref` lands on an xref
+/// section counted from there, and from byte 0 otherwise; [`Xref::origin`]
+/// says which. An offset in an error counts from there too.
 pub fn load_xref(data: &[u8]) -> Result<Xref> {
     let startxref = find_startxref(data)?;
-    load_xref_at(data, startxref)
+    let origin = find_header(data)
+        .map(|(header, _)| header)
+        .filter(|&header| section_starts_at(&data[header..], startxref))
+        .unwrap_or(0);
+    let mut xref = load_xref_at(&data[origin..], startxref)?;
+    xref.origin = origin;
+    Ok(xref)
+}
+
+fn section_starts_at(data: &[u8], offset: usize) -> bool {
+    let inside_a_word = offset
+        .checked_sub(1)
+        .and_then(|before| data.get(before))
+        .is_some_and(|&b| is_pdf_regular(b));
+    let Some(section) = data.get(offset..).filter(|_| !inside_a_word) else {
+        return false;
+    };
+    section.starts_with(b"xref")
+        || object::parse_indirect_header(&mut Tokenizer::new(section)).is_ok()
 }
 
 /// Load xref starting from a specific offset, following /Prev chain.
@@ -314,6 +352,52 @@ mod tests {
         ] {
             let refusal = |value| numbers_read(&format!("/Prev {value}")).unwrap_err();
             assert_eq!(refusal(real).to_string(), refusal(integer).to_string());
+        }
+    }
+
+    fn counted_from_byte_0(leading: usize, section: &str) -> String {
+        let before = format!("{}%PDF-1.7\n", " ".repeat(leading));
+        format!("{before}{section}startxref\n{}\n%%EOF\n", before.len())
+    }
+
+    const ONE_ENTRY: &str = "xref\n1 1\n0000000009 00000 n \ntrailer\n<< /Size 2 >>\n";
+
+    #[test]
+    fn a_landing_inside_an_object_number_is_not_a_section() {
+        let section = "15 0 obj\n<< /Type /XRef /W [1 1 1] /Size 1 /Length 3 >>\n\
+                       stream\nabc\nendstream\nendobj\n";
+        let file = counted_from_byte_0(1, section);
+        assert!(file[1..].contains("\n15 0 obj"));
+        assert_eq!(load_xref(file.as_bytes()).unwrap().origin, 0);
+    }
+
+    #[test]
+    fn a_landing_inside_the_word_startxref_is_not_a_section() {
+        let leading = ONE_ENTRY.len() + "start".len();
+        let file = counted_from_byte_0(leading, ONE_ENTRY);
+        let startxref = find_startxref(file.as_bytes()).unwrap();
+        assert!(file[..leading + startxref].ends_with("\nstart"));
+        assert!(file[leading + startxref..].starts_with("xref"));
+        assert_eq!(load_xref(file.as_bytes()).unwrap().origin, 0);
+    }
+
+    #[test]
+    fn a_landing_on_a_reference_is_not_a_section() {
+        let section = ONE_ENTRY.replace("/Size 2", "/Size 2 /Root 1 0 R");
+        let leading = section.find("1 0 R").unwrap();
+        let file = counted_from_byte_0(leading, &section);
+        let startxref = find_startxref(file.as_bytes()).unwrap();
+        assert!(file[leading + startxref..].starts_with("1 0 R"));
+        assert_eq!(load_xref(file.as_bytes()).unwrap().origin, 0);
+    }
+
+    #[test]
+    fn a_startxref_at_no_section_from_either_origin_is_refused_as_one_from_byte_0() {
+        for offset in [20, 100_000] {
+            let file = format!("  %PDF-1.7\n{ONE_ENTRY}startxref\n{offset}\n%%EOF\n");
+            let refusal = load_xref(file.as_bytes()).unwrap_err().to_string();
+            let from_byte_0 = load_xref_at(file.as_bytes(), offset).unwrap_err();
+            assert_eq!(refusal, from_byte_0.to_string(), "{offset}");
         }
     }
 

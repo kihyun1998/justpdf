@@ -1,13 +1,19 @@
 # Xref and the incremental update chain
 
 ## What it is
-Finds `startxref`, follows the `/Prev` chain, and merges every section, classic xref table (with the hidden xref stream of a hybrid-reference file) or xref stream, into one `Xref { entries, trailer }`. It is the only source of the mapping from object number to file offset, or to an index inside an object stream.
+Finds `startxref`, follows the `/Prev` chain, and merges every section, classic xref table (with the hidden xref stream of a hybrid-reference file) or xref stream, into one `Xref { entries, trailer, origin }`. It is the only source of the mapping from object number to file offset, or to an index inside an object stream.
 
 ## Governing decisions
-**None.** The trailer rule (#26) and the hybrid precedence (#53) below were decided on issues, not in a record.
+**None.** The trailer rule (#26), the hybrid precedence (#53) and the origin of the offsets (#545) below were decided on issues, not in a record.
 
 ## Design model
 Rules read from the code (*inferred* unless marked).
+- **Where offsets count from** (`load_xref`, `Xref::origin`; maintainer decision, 2027-01-01, #545). One origin holds for the whole file: the `%PDF-X.Y` header (`find_header`, the first 1024 bytes) where `startxref` lands on a section counted from it, otherwise byte 0. Shown with it: counting from the header only, which would refuse files counted from byte 0 that open today; the header plus an automatic rebuild, which loses objects in object streams; and refusing with a clearer error.
+  - A landing (`section_starts_at`) is the word `xref` or a whole `N G obj` header, after whitespace if any. The byte before the offset must not be a regular character: one byte off, `15 0 obj` reads as `5 0 obj`, and `startxref` holds the word `xref` (*measured*, `a_landing_inside_an_object_number_is_not_a_section`, `a_landing_inside_the_word_startxref_is_not_a_section`). So a `startxref` at the line break before an xref stream, which opens with no bytes in front, is refused with some (*measured* 2027-01-01).
+  - The object is not read, so a landing from the header on an object that is no xref stream is taken for a section. Of files counted from byte 0 with an object after the last section, tried with 1 to 999 bytes in front, one length was refused with an xref stream and two with a table; byte 0 alone opens them all (*measured* 2027-01-01). One counted from byte 0 with one byte in front, whose `startxref` is at the line break before the section, is read one byte off: its objects are found by their headers, and of two under one number the unlisted one can be taken (*measured* 2027-01-01).
+  - Where neither origin gives a section, the file is refused with the error it has from byte 0 (*measured*, `a_startxref_at_no_section_from_either_origin_is_refused_as_one_from_byte_0`).
+  - `find_startxref` returns the number as written. The offset in an error counts from the origin.
+  - *Measured* 2027-01-01 (`tests/leading_bytes.rs`): a table, an xref stream with an object stream, either with `/Prev`, and a hybrid file, each counted from either origin with 0, 1, 100 and 1000 bytes in front, open. Of real files, qpdf's `leading-junk.pdf` (14 bytes in front) opens; how common each origin is in real files is not known.
 - **The newest section wins.** Sections are read newest first, and an entry from an earlier section does not overwrite a number already present (`merged.entries.entry(obj_num).or_insert`). This includes a free entry in the newer section.
 - **Only the newest trailer is kept** (`if merged.trailer.is_empty()`). Keys from earlier trailers are not merged. This matches pdf.js and MuPDF, and not merging was the maintainer's decision on #26. So an incremental write must carry the keys over itself — [Incremental trailer](../invariant/incremental-trailer.md).
 - **Hybrid-reference files** (#53; *measured* 2026-12-24 by `tests/hybrid_xref.rs` unless marked). A classic table whose trailer has a number as `/XRefStm` is one section with the hidden xref stream it points at. On an xref stream's own dictionary the key is ignored.
@@ -24,18 +30,22 @@ Rules read from the code (*inferred* unless marked).
 - **Input bound:** the entry count of a table subsection or an xref-stream `/Index` pair is bounded by the bytes present: a table entry at EOF fails on its type byte, and a stream loop stops at the end of the decoded data. The decoded data is bounded by the decoded-size limit ([Stream filters](stream-filters.md), #161). The number of sections is bounded by the visited-offset set, and each hidden stream is read once. A `/W` width that is negative, or widths whose sum overflows, are `InvalidXref` (maintainer decision, 2026-12-23, #158 check-it: such a file opened to nothing useful, hung or panicked). MuPDF `pdf_read_new_xref` (`pdf-xref.c`) warns, clamps each width to 0..8 and reads on. `/W [0 -1 5]` did not end in 15 s in a release build before (*measured* 2026-12-23; `test_xref_stream_widths_that_are_negative_or_overflow_are_an_error`).
 
 ## Code
-- `justpdf-core/src/xref/mod.rs` — `find_startxref`, `load_xref`, `load_xref_at`, `parse_hidden_stream`, `parse_xref_stream`, `xref_stream_entry`, `read_field`, `test_xref_stream_widths_that_are_negative_or_overflow_are_an_error`, `test_an_xref_stream_field_at_the_limit_of_its_type_is_kept`, `test_an_in_use_xref_stream_entry_at_offset_0_is_free`, `test_an_xref_stream_entry_with_a_field_that_does_not_fit_is_skipped`, `test_an_xref_stream_entry_whose_object_number_does_not_fit_is_skipped`, `a_prev_of_zero_or_less_ends_the_chain`, `a_prev_written_as_an_integer_or_a_real_is_followed`, `a_real_prev_at_no_section_is_refused_as_the_integer_is`
+- `justpdf-core/src/xref/mod.rs` — `find_header`, `find_startxref`, `load_xref`, `section_starts_at`, `load_xref_at`, `parse_hidden_stream`, `parse_xref_stream`, `xref_stream_entry`, `read_field`, `test_xref_stream_widths_that_are_negative_or_overflow_are_an_error`, `test_an_xref_stream_field_at_the_limit_of_its_type_is_kept`, `test_an_in_use_xref_stream_entry_at_offset_0_is_free`, `test_an_xref_stream_entry_with_a_field_that_does_not_fit_is_skipped`, `test_an_xref_stream_entry_whose_object_number_does_not_fit_is_skipped`, `a_prev_of_zero_or_less_ends_the_chain`, `a_prev_written_as_an_integer_or_a_real_is_followed`, `a_real_prev_at_no_section_is_refused_as_the_integer_is`, `a_landing_inside_an_object_number_is_not_a_section`, `a_landing_inside_the_word_startxref_is_not_a_section`, `a_landing_on_a_reference_is_not_a_section`, `a_startxref_at_no_section_from_either_origin_is_refused_as_one_from_byte_0`
+- `justpdf-core/tests/leading_bytes.rs` — `a_file_opens_whether_it_counts_from_its_header_or_from_byte_0`, `an_encrypted_file_with_leading_bytes_opens_and_decrypts`
 - `justpdf-core/tests/hybrid_xref.rs`, `justpdf-core/tests/common/hybrid.rs`, `justpdf-render/tests/render_hybrid_xref.rs` — hybrid-reference files
-- `justpdf-core/src/xref/table.rs` — `Xref`, `Xref::get`, `XrefEntry`, `XrefEntry::defined_generation`, `parse_xref_table`, `read_ascii_number`, `test_an_in_use_entry_at_offset_0_is_free`, `test_an_entry_whose_object_number_does_not_fit_is_skipped`
+- `justpdf-core/tests/common/sections.rs` — the files with xref sections that these tests build
+- `justpdf-core/src/xref/table.rs` — `Xref`, `Xref::origin`, `Xref::get`, `XrefEntry`, `XrefEntry::defined_generation`, `parse_xref_table`, `read_ascii_number`, `test_an_in_use_entry_at_offset_0_is_free`, `test_an_entry_whose_object_number_does_not_fit_is_skipped`
 
 ## Reference behaviour
 - Trailer merging: pdf.js and MuPDF keep only the newest trailer (#26, as the maintainer was shown it).
 - Type-2 index width: pdf.js keeps the index unbounded and rewrites it from the object stream's header numbers (#158, 2026-10-07).
 - Hybrid files (read raw at master, 2026-12-24): MuPDF `read_xref_section` (`pdf-xref.c`) reads `/XRefStm` before `/Prev` and throws its trailer away; a negative offset is an error there. pdf.js `readXRef` (`xref.js`) queues it before `/Prev` and reads each once; its first entry wins even when free (#53).
 - `/Prev` (read 2026-12-28 by the review of #516's options): MuPDF ignores one that is not an integer (`pdf-xref.c` @ `b487eef`), PDFium ends a table's chain at 0 or less, pdf.js goes on past a section it cannot read.
+- Bytes before the header (read in source 2027-01-01, #545): MuPDF `1b9ef91b`, PDFium `eb6d9f29`, pdf.js `b6729ec2` and qpdf `f09fc683` count from the header once one is found and never try byte 0. They rebuild the xref of a file that counts from byte 0; qpdf fails on one with an xref stream and `/Prev` and on a hybrid one. ISO 32000-2 §7.5.2, as quoted in pdf-association/pdf-issues #101, has offsets "calculated from the PERCENT SIGN (25h)"; the standard itself was not read.
 - Not compared otherwise. Clauses to compare against: ISO 32000-2 §7.5.4 (xref table), §7.5.5 (trailer), §7.5.6 (incremental updates), §7.5.8 (xref streams). These clause numbers were not checked against the spec text; §7.5.8.4 (hybrid files) was.
 
 ## Cross-cutting invariants
+- [File offset origin](../invariant/file-offset-origin.md) — the origin is chosen here.
 - [Incremental trailer](../invariant/incremental-trailer.md) — the read side is here: only the newest trailer survives.
 - [Integers written as reals](../invariant/integers-written-as-reals.md) — `/Prev`, `/XRefStm` and the numbers of an xref stream's dictionary.
 
@@ -43,7 +53,7 @@ Rules read from the code (*inferred* unless marked).
 - [Document access](document-access.md) — every object lookup goes through `Xref::get`, and `defines` trusts the entry's generation. An entry at a wrong generation makes `resolve` return `Null`; one at a wrong place makes it look the object up by number.
 - [Object streams](object-streams.md) — a type-2 entry's `index_within` indexes the ObjStm's pairs.
 - [File serialization](file-serialization.md) — writes the tables and streams this code reads. A layout change on either side must stay readable by the other.
-- [Incremental save](incremental-save.md), [Signing](signing.md) — call `find_startxref` (and `load_xref` for the previous trailer in `incremental_save`) to chain a new section by `/Prev`. A change to which trailer survives changes which keys they must carry.
+- [Incremental save](incremental-save.md), [Signing](signing.md) — call `find_startxref` (and `load_xref` for the previous trailer and the origin in `incremental_save`) to chain a new section by `/Prev`, and write their offsets from `Xref::origin`. A change to how the origin is chosen must still choose the same one for the file they wrote. A change to which trailer survives changes which keys they must carry.
 - [Repair](repair.md) — builds the same `Xref` shape from a scan. A field added to `Xref` or `XrefEntry` must be filled there too.
 
 ## Known holes / open
