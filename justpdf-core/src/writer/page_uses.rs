@@ -15,7 +15,7 @@ use crate::page::contents::read_page_content;
 
 use super::compress::{decode_following_references, load_object};
 use super::modify::{DocumentModifier, collect_references};
-use super::page_tree::Objects;
+use super::page_tree::{MovedResources, Objects};
 
 const MAX_REFERENCE_CHAIN: usize = 8;
 
@@ -48,6 +48,17 @@ impl Place {
         Self {
             object: self.object,
             path,
+        }
+    }
+
+    pub(crate) fn after_the_move_of(self, resources: &MovedResources) -> Self {
+        let inside = self.path.strip_prefix(&[b"Resources".to_vec()]);
+        match (resources.get(&self.object), inside) {
+            (Some(&object), Some(path)) => Self {
+                object,
+                path: path.to_vec(),
+            },
+            _ => self,
         }
     }
 }

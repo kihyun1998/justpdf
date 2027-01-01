@@ -12,8 +12,9 @@ use file::{assert_not_in_file, stream};
 use justpdf_core::annot::redact::apply_redactions;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::object::PdfObject;
-use justpdf_core::writer::{DocumentModifier, incremental_save};
+use justpdf_core::writer::{DocumentModifier, PageBuilder, incremental_save};
 use justpdf_core::{PdfDocument, Result};
+use pdf::pdf;
 use redact::{document, with_redactions_applied};
 
 const ERASED: &str = "ERASED-7.125";
@@ -915,5 +916,165 @@ fn a_page_that_runs_a_stream_too_often_to_tell_says_so() {
             assert!(error.contains("page 1"), "{error}");
             assert!(error.contains("object 12 is run too often"), "{error}");
         }
+    }
+}
+
+fn written_in_place() -> [(&'static str, String, &'static str); 3] {
+    let shading = format!(
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function \
+         << /FunctionType 2 /Domain [0 1] /N 1 >> /Note ({ERASED}) >>"
+    );
+    let gradient = format!("<< /Type /Pattern /PatternType 2 /Shading {shading} >>");
+    [
+        (
+            "property list",
+            format!("/Resources << /Properties << /P1 {} >> >>", list()),
+            TAGGED,
+        ),
+        (
+            "shading",
+            format!("/Resources << /Shading << /Sh {shading} >> >>"),
+            "/Sh sh",
+        ),
+        (
+            "pattern",
+            format!("/Resources << /Pattern << /P {gradient} >> >>"),
+            "/Pattern cs /P scn 0 0 200 200 re f",
+        ),
+    ]
+}
+
+fn below_the_root_with(resources: &str, content: &str) -> Vec<u8> {
+    let pages = [
+        format!("/Contents 4 0 R {REDACTED}"),
+        format!("/Contents 5 0 R {ALSO_REDACTED}"),
+    ];
+    let objects = [(4, stream("", content)), (5, stream("", content))];
+    source("", resources, &[&pages[0], &pages[1], ""], &objects)
+}
+
+const ONE_NODE: &str = "[3 0 R]";
+const A_NODE_LISTED_TWICE: &str = "[3 0 R 3 0 R]";
+
+fn below_a_node_with(resources: &str, content: &str, nodes: &str) -> Vec<u8> {
+    let page = |entries: &str| format!("<< /Type /Page /Parent 3 0 R {entries} >>");
+    let redact = "<< /Type /Annot /Subtype /Redact /Rect [0 0 200 200] >>";
+    pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (
+            2,
+            format!("<< /Type /Pages /Kids {nodes} /MediaBox [0 0 200 200] >>"),
+        ),
+        (
+            3,
+            format!("<< /Type /Pages /Parent 2 0 R /Kids [20 0 R 21 0 R 22 0 R] {resources} >>"),
+        ),
+        (4, stream("", content)),
+        (5, stream("", content)),
+        (6, redact.to_string()),
+        (7, redact.to_string()),
+        (20, page(&format!("/Contents 4 0 R {REDACTED}"))),
+        (21, page(&format!("/Contents 5 0 R {ALSO_REDACTED}"))),
+        (22, page("")),
+    ])
+}
+
+type Edit = fn(&mut DocumentModifier) -> Result<()>;
+
+const REBUILT: [(&str, Edit); 2] = [
+    ("reorder", |modifier| modifier.reorder_pages(&[2, 1, 0])),
+    ("select", |modifier| modifier.select_pages(&[2, 1, 0])),
+];
+
+#[test]
+fn a_value_written_in_place_goes_when_the_last_page_that_used_it_goes_after_a_page_edit() {
+    for (case, resources, content) in written_in_place() {
+        for source in [
+            below_the_root_with(&resources, content),
+            below_a_node_with(&resources, content, ONE_NODE),
+        ] {
+            for (edit, rebuild) in REBUILT {
+                println!("{case}, {edit}");
+                let (_, mut modifier) = with_redactions_applied(&source);
+                rebuild(&mut modifier).unwrap();
+                modifier.delete_page(1).unwrap();
+                assert_not_in_file(&modifier.build().unwrap(), ERASED.as_bytes());
+            }
+            println!("{case}, left out");
+            let (_, mut modifier) = with_redactions_applied(&source);
+            modifier.select_pages(&[0, 2]).unwrap();
+            assert_not_in_file(&modifier.build().unwrap(), ERASED.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn a_value_written_in_place_stays_for_the_page_that_uses_it_after_a_page_edit() {
+    for (case, resources, content) in written_in_place() {
+        let source = below_a_node_with(&resources, content, ONE_NODE);
+        for (edit, rebuild) in REBUILT {
+            println!("{case}, {edit}");
+            let (_, mut modifier) = with_redactions_applied(&source);
+            rebuild(&mut modifier).unwrap();
+            let output = PdfDocument::from_bytes(modifier.build().unwrap()).unwrap();
+            let category = resources
+                .split('/')
+                .nth(2)
+                .unwrap()
+                .trim_end_matches(" << ");
+            let used = at(&output, 21, &["Resources", category]);
+            assert!(format!("{used}").contains(ERASED), "{used}");
+        }
+    }
+}
+
+#[test]
+fn a_value_written_in_place_goes_with_redactions_before_and_after_a_page_edit() {
+    for (case, resources, content) in written_in_place() {
+        let source = below_a_node_with(&resources, content, ONE_NODE);
+        let doc = PdfDocument::from_bytes(source).unwrap();
+        for (edit, rebuild) in REBUILT {
+            for edited_after in 0..=2 {
+                println!("{case}, {edit} after {edited_after} redactions");
+                let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+                for page in 0..2 {
+                    if page == edited_after {
+                        rebuild(&mut modifier).unwrap();
+                    }
+                    apply_redactions(&mut modifier, &doc, page).unwrap();
+                }
+                if edited_after == 2 {
+                    rebuild(&mut modifier).unwrap();
+                }
+                assert_not_in_file(&modifier.build().unwrap(), ERASED.as_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_written_in_place_in_a_node_listed_twice_goes_after_a_page_edit() {
+    for (case, resources, content) in written_in_place() {
+        let source = below_a_node_with(&resources, content, A_NODE_LISTED_TWICE);
+        println!("{case}");
+        let (_, mut modifier) = with_redactions_applied(&source);
+        modifier.delete_page(1).unwrap();
+        modifier.delete_page(3).unwrap();
+        assert_not_in_file(&modifier.build().unwrap(), ERASED.as_bytes());
+
+        let (_, mut modifier) = with_redactions_applied(&source);
+        let blank = PageBuilder::new(200.0, 200.0);
+        modifier.insert_page(0, blank).unwrap();
+        modifier.delete_page(2).unwrap();
+        modifier.delete_page(4).unwrap();
+        assert_not_in_file(&modifier.build().unwrap(), ERASED.as_bytes());
+
+        let doc = PdfDocument::from_bytes(source).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        modifier.delete_page(2).unwrap();
+        for page in 0..2 {
+            apply_redactions(&mut modifier, &doc, page).unwrap();
+        }
+        assert_not_in_file(&modifier.build().unwrap(), ERASED.as_bytes());
     }
 }

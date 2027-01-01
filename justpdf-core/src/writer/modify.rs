@@ -12,7 +12,7 @@ use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
 use crate::writer::originals::{ErasedOriginals, OriginalRemoval, PageChange};
 use crate::writer::page::PageBuilder;
-use crate::writer::page_tree::{Objects, PageTree, positions};
+use crate::writer::page_tree::{MovedResources, Objects, PageTree, positions};
 use crate::writer::page_uses::{ListedPage, PageUses, Place, listed_pages};
 
 /// Modifier for existing PDF documents.
@@ -251,7 +251,9 @@ impl DocumentModifier {
     /// pages found, the unreadable one counted as one page.
     pub fn delete_page(&mut self, page_index: usize) -> Result<()> {
         let tree = self.page_tree()?;
-        tree.delete(&mut self.writer, page_index)
+        let moved = tree.delete(&mut self.writer, page_index)?;
+        self.follow_moved_resources(&moved);
+        Ok(())
     }
 
     /// Insert a new page before the page at `page_index`, in the same node of
@@ -274,7 +276,9 @@ impl DocumentModifier {
             });
         }
         let tree = self.page_tree()?;
-        tree.insert(&mut self.writer, page_index, page)
+        let moved = tree.insert(&mut self.writer, page_index, page)?;
+        self.follow_moved_resources(&moved);
+        Ok(())
     }
 
     /// Reorder pages. `order` names every page once, by its 0-based index in
@@ -292,6 +296,7 @@ impl DocumentModifier {
         let tree = self.page_tree()?;
         let rebuilt = tree.reorder(&mut self.writer, order)?;
         self.page_was_copied |= rebuilt.copied_a_page;
+        self.follow_moved_resources(&rebuilt.moved_resources);
         Ok(())
     }
 
@@ -314,6 +319,7 @@ impl DocumentModifier {
         let tree = self.page_tree()?;
         let rebuilt = tree.select(&mut self.writer, pages)?;
         self.page_was_copied |= rebuilt.copied_a_page;
+        self.follow_moved_resources(&rebuilt.moved_resources);
         let left_out = rebuilt.left_out;
         let catalog_num = self.catalog_num;
         self.writer
@@ -423,6 +429,11 @@ impl DocumentModifier {
         self.record_replaced_content(&[], &originals.erased);
         originals.apply(&mut self.writer);
         self.kept_originals.extend(originals.kept);
+    }
+
+    fn follow_moved_resources(&mut self, moved: &MovedResources) {
+        let kept = std::mem::take(&mut self.kept_originals).into_iter();
+        self.kept_originals = kept.map(|place| place.after_the_move_of(moved)).collect();
     }
 
     fn remove_originals_no_longer_used(&mut self) -> Result<()> {
