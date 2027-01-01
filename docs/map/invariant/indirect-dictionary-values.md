@@ -15,7 +15,7 @@ Outside the fact: what a reader needs before it can resolve anything, such as a 
 - [Stream filters](../territory/stream-filters.md) — `with_direct_filters`: `/Filter`, `/DecodeParms` and the elements of their arrays (#443).
 - [Content interpreter](../territory/content-interpreter.md) — a form's `/Matrix` and its elements, through `image::resolved_without_data`.
 - [Font loading](../territory/font-loading.md) — `resolve_font_entries`, which replaces a font dictionary's references before it is parsed.
-- [Redaction](../territory/redaction.md) — `resolve_entry`.
+- [Redaction](../territory/redaction.md) — `resolve_entry`; through `image::resolved_without_data`, an XObject's `/Subtype` and the elements of a colour-key `/Mask` (#211).
 - [Document modifier](../territory/document-modifier.md) — `Objects::resolved` in `writer/page_tree.rs`: the boxes, their corners and `/Rotate` that page edits push into a page, and the root `/Count` they check (#80).
 - [Render transparency](../territory/render-transparency.md) — `dict_entry`: `/SMask` and `/Group` (#129).
 

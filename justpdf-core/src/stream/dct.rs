@@ -1,10 +1,11 @@
 use crate::error::{JustPdfError, Result};
 
 /// Decode DCTDecode (JPEG) data.
-/// Returns raw pixel data (RGB or Grayscale).
+/// Returns raw pixel data: gray, RGB, or CMYK as the file stores it, 255 the
+/// full ink.
 pub fn decode(data: &[u8]) -> Result<DecodedImage> {
     let mut decoder = jpeg_decoder::Decoder::new(data);
-    let pixels = decoder.decode().map_err(|e| JustPdfError::StreamDecode {
+    let mut pixels = decoder.decode().map_err(|e| JustPdfError::StreamDecode {
         filter: "DCTDecode".into(),
         detail: format!("JPEG decode error: {e}"),
     })?;
@@ -20,6 +21,13 @@ pub fn decode(data: &[u8]) -> Result<DecodedImage> {
         jpeg_decoder::PixelFormat::CMYK32 => ColorType::Cmyk,
         jpeg_decoder::PixelFormat::L16 => ColorType::Gray,
     };
+
+    // jpeg-decoder returns CMYK samples inverted
+    if color_type == ColorType::Cmyk {
+        for sample in &mut pixels {
+            *sample = 255 - *sample;
+        }
+    }
 
     Ok(DecodedImage {
         width: info.width as u32,

@@ -1,23 +1,27 @@
+mod image;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
 
 use crate::content::interpret::{
     ContentResources, ContentVisitor, DocResources, Glyph, GraphicsState, InterpretOptions, Matrix,
-    PaintedPath, Show, TextState, interpret,
+    PaintedPath, RepeatBudget, Show, TextState, interpret,
 };
 use crate::content::path::{Clip, PathEnd, Point, is_construction};
 use crate::content::{ContentOp, Operand, content_op, parse_content_stream, write_content};
 use crate::error::{JustPdfError, Result};
-use crate::object::{Number, PdfDict, PdfObject};
+use crate::image::resolved_without_data;
+use crate::object::{IndirectRef, Number, PdfDict, PdfObject};
 use crate::page::contents::read_page_content;
 use crate::page::{Rect, listed_page};
 use crate::parser::PdfDocument;
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
 
+use self::image::{OverwrittenImage, overwritten_inline_image, unit_square};
 use super::types::AnnotColor;
 
 /// Apply all redaction annotations on a given page.
@@ -29,15 +33,20 @@ use super::types::AnnotColor;
 ///    and the `/Rect` are both areas
 /// 2. Removes each glyph whose box overlaps an area, keeping the
 ///    positions of the others, and `/ActualText`, `/Alt` and `/E` from the
-///    marked content around a removed glyph; removes images and forms that
-///    overlap an area
-/// 3. Removes each painted path whose box, stroke included, overlaps an area,
+///    marked content around a removed glyph
+/// 3. Overwrites the pixels of each image that overlap an area with the colour
+///    of step 5, in the image's colour space, and makes its mask opaque there.
+///    The page then draws a new image, stored with `FlateDecode`; the original
+///    stays where something else in the file refers to it, such as a
+///    `/Resources` the page inherits or shares with another page. An image
+///    that cannot be decoded is removed. Marked content around either loses the entries step 2 names
+/// 4. Removes each painted path whose box, stroke included, overlaps an area,
 ///    and each shading (`sh`) whose clip does. A path that also clips keeps
 ///    the clip. A single filled rectangle that covers a whole area in one
-///    colour stays
-/// 4. Paints the areas over the page (black by default, or IC color)
-/// 5. Removes the Redact annotations
-/// 6. Removes the objects of the page's old `/Contents`, and those of its
+///    colour stays. Removes a form that overlaps an area
+/// 5. Paints the areas over the page (black by default, or IC color)
+/// 6. Removes the Redact annotations
+/// 7. Removes the objects of the page's old `/Contents`, and those of its
 ///    `/Resources` it replaced, from `modifier`, except those still reachable from the catalog or the document info
 ///    dictionary, such as a stream another page shares. What is kept is
 ///    checked again when `modifier` is written or packed, and removed if it
@@ -175,15 +184,18 @@ pub fn apply_redactions(
         detail: format!("failed to parse content stream: {e}"),
     })?;
     let mut resources = DocResources::page(doc, page.resources_ref.as_deref());
-    let filtered = filter_content_ops(&ops, &redactions, &page.media_box, &mut resources);
-    let new_resources = resources_without_replacement_text(
-        modifier,
-        page.resources_ref.as_deref(),
-        &filtered.property_list_names,
-    );
+    let filtered = filter_content_ops(doc, &ops, &redactions, &page.media_box, &mut resources);
     modifier.mark_redactions_applied();
 
-    let mut new_content = write_content(&isolated(filtered.ops));
+    let held_page = modifier.find_referenced(&page.page_ref);
+    let held_page = held_page.and_then(PdfObject::as_dict);
+    let is_held = held_page.is_some();
+    let mut updated_page = held_page.unwrap_or(&page_dict).clone();
+
+    let resources = updated_page.get(b"Resources");
+    let resources = resources.or(page.resources_ref.as_deref());
+    let (new_ops, new_resources) = with_new_resources(modifier, resources, &ops, filtered);
+    let mut new_content = write_content(&isolated(new_ops));
 
     let mut overlay = String::from("q\n");
     for info in &redactions {
@@ -223,16 +235,14 @@ pub fn apply_redactions(
         data: stream_data,
     });
 
-    let held_page = modifier.find_referenced(&page.page_ref);
-    let held_page = held_page.and_then(PdfObject::as_dict);
-    let is_held = held_page.is_some();
-    let mut updated_page = held_page.unwrap_or(&page_dict).clone();
     updated_page.insert(b"Contents".to_vec(), PdfObject::Reference(content_ref));
 
     let mut replaced: Vec<PdfObject> = page_dict.get(b"Contents").cloned().into_iter().collect();
+    let mut erased = Vec::new();
     if let Some(resources) = new_resources {
         updated_page.insert(b"Resources".to_vec(), PdfObject::Dict(resources.dict));
         replaced.extend(resources.replaced);
+        erased = resources.erased;
     }
 
     // Update annotations (remove redact annots)
@@ -245,7 +255,7 @@ pub fn apply_redactions(
     if is_held {
         modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
     }
-    modifier.remove_replaced_content(&replaced);
+    modifier.remove_replaced_content(&replaced, &erased);
 
     Ok(())
 }
@@ -260,20 +270,80 @@ struct RedactInfo {
 struct FilteredContent {
     ops: Vec<ContentOp>,
     property_list_names: BTreeSet<Vec<u8>>,
+    images: Vec<(usize, OverwrittenImage)>,
+}
+
+const MAX_REPEATED_IMAGE_COST: usize = 1 << 27;
+
+struct RepeatedImages {
+    costs: HashMap<IndirectRef, Option<usize>>,
+    repeats: RepeatBudget,
+}
+
+impl RepeatedImages {
+    fn overwrite(
+        &mut self,
+        doc: &PdfDocument,
+        entry: &IndirectRef,
+        placement: &Matrix,
+        redactions: &[RedactInfo],
+    ) -> Option<OverwrittenImage> {
+        let known_cost = match self.costs.get(entry) {
+            Some(cost) => (*cost)?,
+            None => 0,
+        };
+        if !self.repeats.admits(entry, known_cost) {
+            return None;
+        }
+        let image = OverwrittenImage::of_xobject(doc, entry, placement, redactions);
+        let cost = image.as_ref().map(|image| image.cost);
+        self.costs.insert(entry.clone(), cost);
+        image
+    }
+}
+
+fn form_names(
+    doc: &PdfDocument,
+    ops: &[ContentOp],
+    resources: &dyn ContentResources,
+) -> BTreeSet<Vec<u8>> {
+    let mut names = names_used(ops, b"Do");
+    names.retain(|name| {
+        let xobject = resolved_without_data(resources.resource(b"XObject", name).as_ref(), doc);
+        let PdfObject::Stream { dict, .. } = xobject else {
+            return false;
+        };
+        resolved_without_data(dict.get(b"Subtype"), doc).as_name() == Some(b"Form")
+    });
+    names
+}
+
+fn names_used(ops: &[ContentOp], operator: &[u8]) -> BTreeSet<Vec<u8>> {
+    ops.iter()
+        .filter(|op| op.operator == operator)
+        .filter_map(|op| op.operands.first()?.as_name())
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 fn filter_content_ops(
+    doc: &PdfDocument,
     ops: &[ContentOp],
     redactions: &[RedactInfo],
     page_box: &Rect,
     resources: &mut dyn ContentResources,
 ) -> FilteredContent {
     let areas: Vec<&Area> = redactions.iter().flat_map(|info| &info.areas).collect();
-    let erasure = Erasure::of(ops, &areas, page_box, resources);
+    let forms = form_names(doc, ops, resources);
+    let erasure = Erasure::of(ops, &areas, &forms, page_box, resources);
+    let mut images = Vec::new();
+    let mut repeated = RepeatedImages {
+        costs: HashMap::new(),
+        repeats: RepeatBudget::new(MAX_REPEATED_IMAGE_COST),
+    };
     let mut result: Vec<ContentOp> = Vec::new();
     let mut property_list_names = BTreeSet::new();
     let mut emptied_bt: Option<usize> = None;
-    // Track CTM for image positioning
     let mut ctm_e: f64 = 0.0;
     let mut ctm_f: f64 = 0.0;
     let mut ctm_a: f64 = 1.0;
@@ -313,7 +383,6 @@ fn filter_content_ops(
                 continue;
             }
             b"cm" => {
-                // Track CTM for image positioning
                 if op.operands.len() >= 6 {
                     ctm_a = operand_f64(&op.operands[0]);
                     ctm_d = operand_f64(&op.operands[3]);
@@ -321,17 +390,30 @@ fn filter_content_ops(
                     ctm_f = operand_f64(&op.operands[5]);
                 }
             }
-            // Check image Do operations and inline images
-            b"Do" | b"BI" => {
-                let image = Rect {
+            b"BI" if let Some(placement) = erasure.images.get(&index) => {
+                let image = overwritten_inline_image(doc, op, placement, redactions, resources);
+                result.extend(image);
+                continue;
+            }
+            b"Do" if let Some(placement) = erasure.images.get(&index) => {
+                let image = drawn_xobject(op, resources)
+                    .and_then(|entry| repeated.overwrite(doc, &entry, placement, redactions));
+                if let Some(image) = image {
+                    images.push((result.len(), image));
+                    result.push(op.clone());
+                }
+                continue;
+            }
+            b"Do" if draws_form(op, &forms) => {
+                let form = Rect {
                     llx: ctm_e,
                     lly: ctm_f,
                     urx: ctm_e + ctm_a,
                     ury: ctm_f + ctm_d,
                 }
                 .normalized();
-                if areas.iter().any(|area| area.overlaps(&corners(&image))) {
-                    continue; // Skip this image
+                if areas.iter().any(|area| area.overlaps(&corners(&form))) {
+                    continue;
                 }
             }
             _ => {}
@@ -343,7 +425,18 @@ fn filter_content_ops(
     FilteredContent {
         ops: result,
         property_list_names,
+        images,
     }
+}
+
+fn draws_form(op: &ContentOp, forms: &BTreeSet<Vec<u8>>) -> bool {
+    let name = op.operands.first().and_then(Operand::as_name);
+    op.operator == b"Do" && name.is_some_and(|name| forms.contains(name))
+}
+
+fn drawn_xobject(op: &ContentOp, resources: &dyn ContentResources) -> Option<IndirectRef> {
+    let entry = resources.resource(b"XObject", op.operands.first()?.as_name()?)?;
+    entry.as_reference().cloned()
 }
 
 struct ErasedGlyph {
@@ -362,6 +455,7 @@ struct Erasure {
     unpainted: HashSet<usize>,
     shows: HashMap<usize, ErasedShow>,
     sections: HashSet<usize>,
+    images: HashMap<usize, Matrix>,
     emptied_text_objects: HashSet<usize>,
 }
 
@@ -369,16 +463,19 @@ impl Erasure {
     fn of(
         ops: &[ContentOp],
         areas: &[&Area],
+        forms: &BTreeSet<Vec<u8>>,
         page_box: &Rect,
         resources: &mut dyn ContentResources,
     ) -> Self {
         let mut finder = ErasureFinder {
             areas,
+            forms,
             page_box,
             dropped: HashSet::new(),
             unpainted: HashSet::new(),
             shows: HashMap::new(),
             sections: HashSet::new(),
+            images: HashMap::new(),
             open_sections: Vec::new(),
             text_object: None,
             text_objects_with_erased_glyphs: HashSet::new(),
@@ -397,6 +494,7 @@ impl Erasure {
             unpainted: finder.unpainted,
             shows: finder.shows,
             sections: finder.sections,
+            images: finder.images,
             emptied_text_objects: &finder.text_objects_with_erased_glyphs
                 - &finder.text_objects_with_kept_glyphs,
         }
@@ -405,16 +503,28 @@ impl Erasure {
 
 struct ErasureFinder<'a> {
     areas: &'a [&'a Area],
+    forms: &'a BTreeSet<Vec<u8>>,
     page_box: &'a Rect,
     dropped: HashSet<usize>,
     unpainted: HashSet<usize>,
     shows: HashMap<usize, ErasedShow>,
     sections: HashSet<usize>,
+    images: HashMap<usize, Matrix>,
     open_sections: Vec<usize>,
     text_object: Option<usize>,
     text_objects_with_erased_glyphs: HashSet<usize>,
     text_objects_with_kept_glyphs: HashSet<usize>,
     previous_erased: bool,
+}
+
+impl ErasureFinder<'_> {
+    fn erase_in_open_sections(&mut self) {
+        for &section in self.open_sections.iter().rev() {
+            if !self.sections.insert(section) {
+                break;
+            }
+        }
+    }
 }
 
 impl ContentVisitor for ErasureFinder<'_> {
@@ -433,6 +543,13 @@ impl ContentVisitor for ErasureFinder<'_> {
                     .any(|area| area.shows_through(&state.clip, self.page_box)) =>
             {
                 self.dropped.insert(index);
+            }
+            b"Do" | b"BI" if !draws_form(op, self.forms) => {
+                let image = unit_square(&state.ctm);
+                if self.areas.iter().any(|area| area.meets(&image)) {
+                    self.images.insert(index, state.ctm);
+                    self.erase_in_open_sections();
+                }
             }
             _ => {}
         }
@@ -482,11 +599,7 @@ impl ContentVisitor for ErasureFinder<'_> {
         }
         self.text_objects_with_erased_glyphs
             .extend(self.text_object);
-        for &section in self.open_sections.iter().rev() {
-            if !self.sections.insert(section) {
-                break;
-            }
-        }
+        self.erase_in_open_sections();
         self.shows
             .entry(glyph.op_index)
             .or_insert_with(|| ErasedShow {
@@ -651,54 +764,139 @@ fn without_section_replacement_text(op: &ContentOp) -> ContentOp {
 struct NewResources {
     dict: PdfDict,
     replaced: Vec<PdfObject>,
+    erased: Vec<PdfObject>,
 }
 
-fn resources_without_replacement_text(
-    modifier: &DocumentModifier,
+fn with_new_resources(
+    modifier: &mut DocumentModifier,
     resources: Option<&PdfObject>,
-    names: &BTreeSet<Vec<u8>>,
-) -> Option<NewResources> {
-    if names.is_empty() {
-        return None;
+    old_ops: &[ContentOp],
+    filtered: FilteredContent,
+) -> (Vec<ContentOp>, Option<NewResources>) {
+    let mut ops = filtered.ops;
+    let mut new = NewResources {
+        dict: resources
+            .and_then(|entry| current_dict(modifier, entry))
+            .unwrap_or_default(),
+        replaced: Vec::new(),
+        erased: Vec::new(),
+    };
+    let mut taken = names_used(old_ops, b"Do");
+    taken.extend(new.category(modifier, b"XObject").keys().cloned());
+    let has_new_images = !filtered.images.is_empty();
+    let mut images = BTreeMap::new();
+    for (number, (index, image)) in filtered.images.into_iter().enumerate() {
+        let mut name = format!("Redacted{}", number + 1).into_bytes();
+        while taken.contains(&name) {
+            name.push(b'x');
+        }
+        ops[index].operands = vec![Operand::Name(name.clone())];
+        images.insert(name, image.add_to(modifier));
     }
-    let current_dict = |entry: &PdfObject| match entry {
+
+    new.remove_replacement_text(modifier, &filtered.property_list_names);
+    for (category, operator) in [(&b"XObject"[..], &b"Do"[..]), (b"Shading", b"sh")] {
+        let used = names_used(&ops, operator);
+        new.remove_undrawn(modifier, category, &names_used(old_ops, operator), &used);
+    }
+    if has_new_images {
+        new.add_images(modifier, images);
+    }
+    if new.replaced.is_empty() && new.erased.is_empty() && !has_new_images {
+        return (ops, None);
+    }
+    new.replaced.extend(resources.cloned());
+    (ops, Some(new))
+}
+
+fn current_dict(modifier: &DocumentModifier, entry: &PdfObject) -> Option<PdfDict> {
+    match entry {
         PdfObject::Reference(r) => modifier.find_object_pub(r.obj_num)?.as_dict().cloned(),
         direct => direct.as_dict().cloned(),
-    };
-    let mut dict = current_dict(resources?)?;
-    let properties_entry = dict.get(b"Properties")?.clone();
-    let mut properties = current_dict(&properties_entry)?;
+    }
+}
 
-    let named: Vec<&PdfObject> = names.iter().filter_map(|n| properties.get(n)).collect();
-    let affected: Vec<(Vec<u8>, PdfObject)> = properties
-        .iter()
-        .filter(|(name, entry)| {
-            names.contains(*name) || (entry.is_reference() && named.contains(entry))
-        })
-        .map(|(name, entry)| (name.clone(), entry.clone()))
-        .collect();
-    let mut replaced = Vec::new();
-    for (name, entry) in affected {
-        let Some(mut list) = current_dict(&entry) else {
-            continue;
-        };
-        let removed: Vec<PdfObject> = REPLACEMENT_TEXT
-            .iter()
-            .filter_map(|key| list.remove(key))
+impl NewResources {
+    fn category(&self, modifier: &DocumentModifier, category: &[u8]) -> PdfDict {
+        self.dict
+            .get(category)
+            .and_then(|entry| current_dict(modifier, entry))
+            .unwrap_or_default()
+    }
+
+    fn replace_category(&mut self, category: &[u8], entries: PdfDict) {
+        self.replaced.extend(self.dict.remove(category));
+        self.dict
+            .insert(category.to_vec(), PdfObject::Dict(entries));
+    }
+
+    fn add_images(&mut self, modifier: &DocumentModifier, images: BTreeMap<Vec<u8>, IndirectRef>) {
+        let mut xobjects = self.category(modifier, b"XObject");
+        for (name, image) in images {
+            xobjects.insert(name, PdfObject::Reference(image));
+        }
+        self.replace_category(b"XObject", xobjects);
+    }
+
+    fn remove_undrawn(
+        &mut self,
+        modifier: &DocumentModifier,
+        category: &[u8],
+        before: &BTreeSet<Vec<u8>>,
+        after: &BTreeSet<Vec<u8>>,
+    ) {
+        let mut entries = self.category(modifier, category);
+        let undrawn: Vec<PdfObject> = before
+            .difference(after)
+            .filter_map(|name| entries.remove(name))
             .collect();
-        if !removed.is_empty() {
-            replaced.push(entry);
-            replaced.extend(removed);
-            properties.insert(name, PdfObject::Dict(list));
+        if undrawn.is_empty() {
+            return;
+        }
+        let other_names: Vec<Vec<u8>> = entries
+            .iter()
+            .filter(|(name, entry)| {
+                entry.is_reference() && undrawn.contains(entry) && !after.contains(*name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in other_names {
+            entries.remove(&name);
+        }
+        self.erased.extend(undrawn);
+        self.replace_category(category, entries);
+    }
+
+    fn remove_replacement_text(&mut self, modifier: &DocumentModifier, names: &BTreeSet<Vec<u8>>) {
+        let mut properties = self.category(modifier, b"Properties");
+        let named: Vec<&PdfObject> = names.iter().filter_map(|n| properties.get(n)).collect();
+        let affected: Vec<(Vec<u8>, PdfObject)> = properties
+            .iter()
+            .filter(|(name, entry)| {
+                names.contains(*name) || (entry.is_reference() && named.contains(entry))
+            })
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect();
+        let mut is_changed = false;
+        for (name, entry) in affected {
+            let Some(mut list) = current_dict(modifier, &entry) else {
+                continue;
+            };
+            let removed: Vec<PdfObject> = REPLACEMENT_TEXT
+                .iter()
+                .filter_map(|key| list.remove(key))
+                .collect();
+            if !removed.is_empty() {
+                self.replaced.push(entry);
+                self.replaced.extend(removed);
+                properties.insert(name, PdfObject::Dict(list));
+                is_changed = true;
+            }
+        }
+        if is_changed {
+            self.replace_category(b"Properties", properties);
         }
     }
-    if replaced.is_empty() {
-        return None;
-    }
-    replaced.extend(resources.cloned());
-    replaced.push(properties_entry);
-    dict.insert(b"Properties".to_vec(), PdfObject::Dict(properties));
-    Some(NewResources { dict, replaced })
 }
 
 fn operand_f64(op: &Operand) -> f64 {
@@ -941,6 +1139,7 @@ mod tests {
     use super::*;
     use crate::content::content_op as op;
     use crate::content::interpret::MapResources;
+    use crate::writer::DocumentBuilder;
 
     fn redact_at(corners: [i64; 4]) -> Vec<RedactInfo> {
         let rect = Rect::from_pdf_array(&corners.map(PdfObject::Integer)).unwrap();
@@ -958,7 +1157,15 @@ mod tests {
             urx: 612.0,
             ury: 792.0,
         };
-        filter_content_ops(ops, redactions, &page_box, &mut MapResources::default()).ops
+        let doc = PdfDocument::from_bytes(DocumentBuilder::new().build().unwrap()).unwrap();
+        filter_content_ops(
+            &doc,
+            ops,
+            redactions,
+            &page_box,
+            &mut MapResources::default(),
+        )
+        .ops
     }
 
     #[test]

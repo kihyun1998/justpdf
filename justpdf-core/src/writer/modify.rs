@@ -331,9 +331,13 @@ impl DocumentModifier {
             .retain(|(num, _)| reachable.contains(num));
     }
 
-    pub(crate) fn remove_replaced_content(&mut self, replaced: &[PdfObject]) {
-        let mut numbers = HashSet::new();
+    pub(crate) fn remove_replaced_content(&mut self, replaced: &[PdfObject], erased: &[PdfObject]) {
+        let mut named = Vec::new();
+        for entry in erased {
+            collect_references(entry, &mut named);
+        }
         let objects = self.objects_by_number();
+        let mut numbers = reachable_from(&objects, named);
         let mut pending: Vec<&PdfObject> = replaced.iter().collect();
         while let Some(item) = pending.pop() {
             match item {
@@ -369,18 +373,9 @@ impl DocumentModifier {
     }
 
     fn reachable_objects(&self) -> HashSet<u32> {
-        let objects = self.objects_by_number();
-        let mut reachable = HashSet::new();
-        let mut pending = vec![self.catalog_num];
-        pending.extend(self.info_num);
-        while let Some(num) = pending.pop() {
-            if reachable.insert(num)
-                && let Some(obj) = objects.get(&num)
-            {
-                collect_references(obj, &mut pending);
-            }
-        }
-        reachable
+        let mut roots = vec![self.catalog_num];
+        roots.extend(self.info_num);
+        reachable_from(&self.objects_by_number(), roots)
     }
 
     /// Encrypt the document written by `build` with `config`.
@@ -635,6 +630,18 @@ fn object_stream_numbers(objects: &[(u32, PdfObject)]) -> impl Iterator<Item = u
         PdfObject::Stream { dict, .. } if dict.get_name(b"Type") == Some(b"ObjStm") => Some(*num),
         _ => None,
     })
+}
+
+fn reachable_from(objects: &HashMap<u32, &PdfObject>, mut pending: Vec<u32>) -> HashSet<u32> {
+    let mut reachable = HashSet::new();
+    while let Some(num) = pending.pop() {
+        if reachable.insert(num)
+            && let Some(obj) = objects.get(&num)
+        {
+            collect_references(obj, &mut pending);
+        }
+    }
+    reachable
 }
 
 /// Collect all indirect reference object numbers from a PdfObject recursively.

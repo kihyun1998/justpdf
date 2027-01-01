@@ -280,6 +280,8 @@ pub(crate) trait ContentResources {
     /// is hidden under the default configuration; `false` when there is no
     /// configuration or `name` does not resolve.
     fn properties_hidden(&mut self, name: &[u8]) -> bool;
+
+    fn resource(&self, category: &[u8], name: &[u8]) -> Option<PdfObject>;
 }
 
 struct LoadedForm {
@@ -506,6 +508,10 @@ impl ContentResources for DocResources<'_> {
         self.lookup(b"Properties", name)
             .is_some_and(|oc| self.oc_hidden(&oc))
     }
+
+    fn resource(&self, category: &[u8], name: &[u8]) -> Option<PdfObject> {
+        self.lookup(category, name)
+    }
 }
 
 fn resolve_dict(doc: &PdfDocument, obj: &PdfObject) -> Option<PdfDict> {
@@ -723,18 +729,26 @@ fn repeat_cost(ops: &[ContentOp]) -> usize {
     cost.max(1)
 }
 
-#[derive(Default)]
-struct RepeatBudget {
+pub(crate) struct RepeatBudget {
     entered: HashSet<IndirectRef>,
     spent: usize,
+    limit: usize,
 }
 
 impl RepeatBudget {
-    fn admits(&mut self, form: &IndirectRef, repeat_cost: usize) -> bool {
-        if self.entered.insert(form.clone()) {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            entered: HashSet::new(),
+            spent: 0,
+            limit,
+        }
+    }
+
+    pub(crate) fn admits(&mut self, xobject: &IndirectRef, repeat_cost: usize) -> bool {
+        if self.entered.insert(xobject.clone()) {
             return true;
         }
-        if self.spent >= MAX_REPEATED_FORM_COST {
+        if self.spent >= self.limit {
             return false;
         }
         self.spent = self.spent.saturating_add(repeat_cost);
@@ -792,7 +806,7 @@ pub(crate) fn interpret(
         is_path_clip: false,
         options,
         active_forms: Vec::new(),
-        repeats: RepeatBudget::default(),
+        repeats: RepeatBudget::new(MAX_REPEATED_FORM_COST),
         marked_depth: 0,
         hidden_at: None,
         hidden_outside: false,
@@ -1298,6 +1312,10 @@ impl ContentResources for MapResources {
 
     fn properties_hidden(&mut self, name: &[u8]) -> bool {
         self.hidden_properties.iter().any(|n| n == name)
+    }
+
+    fn resource(&self, _category: &[u8], _name: &[u8]) -> Option<PdfObject> {
+        None
     }
 }
 
@@ -1876,7 +1894,7 @@ mod tests {
 
     #[test]
     fn a_first_run_is_free_however_large_the_form() {
-        let mut repeats = RepeatBudget::default();
+        let mut repeats = RepeatBudget::new(MAX_REPEATED_FORM_COST);
         assert!(repeats.admits(&form_id(1), MAX_REPEATED_FORM_COST + 1));
         assert!(repeats.admits(&form_id(2), 1));
         assert!(repeats.admits(&form_id(2), 1));
@@ -1884,7 +1902,7 @@ mod tests {
 
     #[test]
     fn a_repeat_is_admitted_until_the_limit_is_spent() {
-        let mut repeats = RepeatBudget::default();
+        let mut repeats = RepeatBudget::new(MAX_REPEATED_FORM_COST);
         repeats.admits(&form_id(1), 1);
         repeats.admits(&form_id(2), 1);
         assert!(repeats.admits(&form_id(1), MAX_REPEATED_FORM_COST - 1));

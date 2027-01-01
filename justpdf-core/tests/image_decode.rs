@@ -359,6 +359,76 @@ fn a_jpeg_takes_its_size_from_the_codec_not_a_bad_dictionary_size() {
     assert_eq!((decoded.width, decoded.height), (8, 8));
 }
 
+fn flat_cmyk_jpeg(samples: [u8; 4], adobe_transform: Option<u8>) -> Vec<u8> {
+    let segment = |marker: u8, body: &[u8]| {
+        let length = (body.len() as u16 + 2).to_be_bytes();
+        [&[0xFF, marker][..], &length, body].concat()
+    };
+    let one_code = |class: u8, symbol: u8| {
+        let mut table = vec![class << 4, 1];
+        table.resize(17, 0);
+        table.push(symbol);
+        segment(0xC4, &table)
+    };
+    let components = |tail: &[u8]| -> Vec<u8> {
+        (1..=4)
+            .flat_map(|id| [&[id][..], tail].concat())
+            .collect::<Vec<u8>>()
+    };
+    let mut bits = String::new();
+    for sample in samples {
+        let dc = i32::from(sample) - 128;
+        assert!((64..128).contains(&dc.abs()));
+        let code = if dc < 0 { dc + 127 } else { dc };
+        bits += &format!("0{code:07b}0");
+    }
+    while !bits.len().is_multiple_of(8) {
+        bits.push('1');
+    }
+    let scan: Vec<u8> = (0..bits.len())
+        .step_by(8)
+        .map(|at| u8::from_str_radix(&bits[at..at + 8], 2).unwrap())
+        .collect();
+    let adobe = adobe_transform.map_or(Vec::new(), |transform| {
+        segment(0xEE, &[&b"Adobe\0\x64\0\0\0\0"[..], &[transform]].concat())
+    });
+    [
+        vec![0xFF, 0xD8],
+        adobe,
+        segment(0xDB, &[&[0][..], &[8; 64]].concat()),
+        segment(
+            0xC0,
+            &[&[8, 0, 8, 0, 8, 4][..], &components(&[0x11, 0])].concat(),
+        ),
+        one_code(0, 7),
+        one_code(1, 0),
+        segment(0xDA, &[&[4][..], &components(&[0]), &[0, 63, 0]].concat()),
+        scan,
+        vec![0xFF, 0xD9],
+    ]
+    .concat()
+}
+
+#[test]
+fn a_cmyk_jpeg_decodes_to_the_samples_it_stores() {
+    let stored = [228, 28, 198, 58];
+    for adobe_transform in [None, Some(0)] {
+        let jpeg = flat_cmyk_jpeg(stored, adobe_transform);
+        let dict = image_dict(8, 8, b"DeviceCMYK", name(b"DCTDecode"));
+        let decoded = decode_within_10s(&jpeg, dict).unwrap();
+        assert_eq!(decoded.components, 4);
+        assert_eq!(decoded.data, stored.repeat(64), "{adobe_transform:?}");
+    }
+}
+
+#[test]
+fn a_ycck_jpeg_decodes_to_cmyk() {
+    let jpeg = flat_cmyk_jpeg([228, 198, 58, 28], Some(2));
+    let dict = image_dict(8, 8, b"DeviceCMYK", name(b"DCTDecode"));
+    let decoded = decode_within_10s(&jpeg, dict).unwrap();
+    assert_eq!(decoded.data, [125, 1, 0, 28].repeat(64));
+}
+
 #[test]
 fn rgba_len_is_the_rgba_byte_length_up_to_i32_max() {
     use justpdf_core::image::rgba_len;

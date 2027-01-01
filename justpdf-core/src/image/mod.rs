@@ -3,6 +3,7 @@ use crate::error::{JustPdfError, Result};
 use crate::object::{PdfDict, PdfObject};
 use crate::parser::PdfDocument;
 use crate::stream;
+use crate::stream::ccitt::CcittParams;
 use crate::stream::{ChainLimit, DecodeLimit, dct};
 
 /// Information about a PDF image XObject.
@@ -218,7 +219,7 @@ impl DecodedImage {
     /// The space the samples convert from: the colour space (through its
     /// substitute for ICCBased), or the device space with `n` components
     /// when the counts differ.
-    fn sample_space(&self, n: usize) -> ColorSpace {
+    pub(crate) fn sample_space(&self, n: usize) -> ColorSpace {
         let space = self
             .color_space
             .substitute()
@@ -234,12 +235,14 @@ impl DecodedImage {
     }
 
     /// `/Decode` as `[min, max]` per component, else the default: `[0, max]`
-    /// for an Indexed index, `[0, 1]` otherwise.
-    fn decode_ranges(&self, space: &ColorSpace, n: usize, max: f64) -> Vec<f64> {
+    /// for an Indexed index, `[0, 100]` and its `/Range` for Lab, `[0, 1]`
+    /// otherwise.
+    pub(crate) fn decode_ranges(&self, space: &ColorSpace, n: usize, max: f64) -> Vec<f64> {
         match &self.decode {
             Some(d) if d.len() >= 2 * n => d[..2 * n].to_vec(),
             _ => match space {
                 ColorSpace::Indexed { .. } => vec![0.0, max],
+                ColorSpace::Lab { range, .. } => [&[0.0, 100.0], &range[..]].concat(),
                 _ => [0.0, 1.0].repeat(n),
             },
         }
@@ -248,7 +251,7 @@ impl DecodedImage {
 
 /// The `bpc`-bit sample starting at bit `bit` of `data`, most significant bit
 /// first; 0 past the end.
-fn read_sample(data: &[u8], bit: usize, bpc: u32) -> u32 {
+pub(crate) fn read_sample(data: &[u8], bit: usize, bpc: u32) -> u32 {
     let byte = bit / 8;
     match bpc {
         8 => data.get(byte).copied().unwrap_or(0) as u32,
@@ -736,6 +739,12 @@ fn filter_parms(dict: &PdfDict, names: &[&[u8]]) -> Option<PdfDict> {
         .into_iter()
         .nth(index)
         .flatten()
+}
+
+pub(crate) fn ccitt_columns(dict: &PdfDict, doc: &PdfDocument) -> Option<u32> {
+    let dict = doc.with_direct_filters(dict).ok()?;
+    let parms = filter_parms(&dict, &[b"CCITTFaxDecode", b"CCF"]);
+    Some(CcittParams::from_dict(parms.as_ref()).columns)
 }
 
 /// The decoded `/JBIG2Globals` stream named by the `JBIG2Decode` filter's
