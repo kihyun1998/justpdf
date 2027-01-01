@@ -4,6 +4,7 @@
 #[cfg(feature = "predefined-cmaps")]
 mod predefined;
 
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use crate::content::{Operand, parse_past_deep_operands};
@@ -60,6 +61,14 @@ struct CidRange {
 }
 
 impl CidRange {
+    fn start(&self) -> u64 {
+        (self.len as u64) << 32 | u64::from(self.low)
+    }
+
+    fn end(&self) -> u64 {
+        (self.len as u64) << 32 | u64::from(self.high)
+    }
+
     /// The CID of `code`, which lies in this range; 0 past the CID limit.
     fn cid_of(&self, code: u32) -> u32 {
         let cid = if self.offset {
@@ -91,27 +100,37 @@ impl CidRange {
 struct Ranges(Vec<CidRange>);
 
 impl Ranges {
-    /// Add `new`, which replaces whatever earlier ranges map of its codes.
-    fn insert(&mut self, new: CidRange) {
-        let ranges = &mut self.0;
-        let start = ranges.partition_point(|r| (r.len, r.high) < (new.len, new.low));
-        let mut end = start;
-        while end < ranges.len() && ranges[end].len == new.len && ranges[end].low <= new.high {
-            end += 1;
-        }
-        let mut replacement = Vec::with_capacity(3);
-        let mut tail = None;
-        for r in &ranges[start..end] {
-            if r.low < new.low {
-                replacement.push(r.slice(r.low, new.low - 1));
+    fn from_definitions(defined: &[CidRange]) -> Self {
+        let mut by_start: Vec<usize> = (0..defined.len()).collect();
+        by_start.sort_by_key(|&i| defined[i].start());
+        let mut waiting = by_start.into_iter().peekable();
+        let mut open = BinaryHeap::new();
+        let mut ranges = Vec::with_capacity(defined.len());
+        let mut at = 0;
+        loop {
+            while let Some(i) = waiting.next_if(|&i| defined[i].start() <= at) {
+                open.push(i);
             }
-            if r.high > new.high {
-                tail = Some(r.slice(new.high + 1, r.high));
+            while open.peek().is_some_and(|&i| defined[i].end() < at) {
+                open.pop();
             }
+            let Some(&latest) = open.peek() else {
+                let Some(&next) = waiting.peek() else {
+                    return Ranges(ranges);
+                };
+                at = defined[next].start();
+                continue;
+            };
+            let mut end = defined[latest].end();
+            while let Some(i) = waiting.next_if(|&i| i < latest && defined[i].start() <= end) {
+                open.push(i);
+            }
+            if let Some(&next) = waiting.peek() {
+                end = end.min(defined[next].start() - 1);
+            }
+            ranges.push(defined[latest].slice(at as u32, end as u32));
+            at = end + 1;
         }
-        replacement.push(new);
-        replacement.extend(tail);
-        ranges.splice(start..end, replacement);
     }
 
     /// The range holding the `len`-byte `code`.
@@ -153,14 +172,16 @@ impl EncodingCMap {
     /// `Identity-H` (`wmode` 0) or `Identity-V` (`wmode` 1): two-byte codes,
     /// each its own CID.
     pub fn identity(wmode: u8) -> Self {
-        let mut layer = Mappings::default();
-        layer.cids.insert(CidRange {
-            len: 2,
-            low: 0,
-            high: 0xFFFF,
-            cid: 0,
-            offset: true,
-        });
+        let layer = Mappings {
+            cids: Ranges(vec![CidRange {
+                len: 2,
+                low: 0,
+                high: 0xFFFF,
+                cid: 0,
+                offset: true,
+            }]),
+            notdefs: Ranges::default(),
+        };
         EncodingCMap {
             codespace: vec![Codespace::new(&[0, 0], &[0xFF, 0xFF]).unwrap()],
             layers: vec![Arc::new(layer)],
@@ -261,7 +282,8 @@ impl EncodingCMap {
     fn parse(data: &[u8]) -> Parsed {
         let ops = parse_past_deep_operands(data);
         let mut codespace = Vec::new();
-        let mut layer = Mappings::default();
+        let mut cids = Vec::new();
+        let mut notdefs = Vec::new();
         let mut wmode = None;
         let mut use_cmap = None;
 
@@ -295,10 +317,10 @@ impl EncodingCMap {
         for op in &ops {
             let operands = op.operands.as_slice();
             let (target, chunk, offset) = match op.operator.as_slice() {
-                b"endcidrange" => (&mut layer.cids, 3, true),
-                b"endcidchar" => (&mut layer.cids, 2, true),
-                b"endnotdefrange" => (&mut layer.notdefs, 3, false),
-                b"endnotdefchar" => (&mut layer.notdefs, 2, false),
+                b"endcidrange" => (&mut cids, 3, true),
+                b"endcidchar" => (&mut cids, 2, true),
+                b"endnotdefrange" => (&mut notdefs, 3, false),
+                b"endnotdefchar" => (&mut notdefs, 2, false),
                 b"endcodespacerange" => {
                     for pair in operands.chunks_exact(2) {
                         if let (Some(low), Some(high)) = (pair[0].as_str(), pair[1].as_str())
@@ -332,11 +354,15 @@ impl EncodingCMap {
                     single(entry, offset)
                 };
                 if let Some(r) = parsed {
-                    target.insert(r);
+                    target.push(r);
                 }
             }
         }
 
+        let layer = Mappings {
+            cids: Ranges::from_definitions(&cids),
+            notdefs: Ranges::from_definitions(&notdefs),
+        };
         Parsed {
             cmap: EncodingCMap {
                 codespace,
