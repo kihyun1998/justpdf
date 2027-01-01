@@ -1,7 +1,7 @@
 # C FFI binding
 
 ## What it is
-C ABI functions (`justpdf_open` … `justpdf_page_rotation`, 16 in all) and a hand-written header `include/justpdf.h`. Results come back through out-parameters; the return value is an `int` status code (`JUSTPDF_OK` = 0, `JUSTPDF_ERR_*` = −1 … −7). Published on crates.io as `justpdf-ffi` 0.1.2 (measured 2026-10-30).
+C ABI functions (`justpdf_open` … `justpdf_page_rotation`, 16 in all) and a hand-written header `include/justpdf.h`. Results come back through out-parameters; the return value is an `int` status code (`JUSTPDF_OK` = 0, `JUSTPDF_ERR_*` = −1 … −7). Published on crates.io as `justpdf-ffi` ([Crate publishing](crate-publishing.md) has the version).
 
 ## Governing decisions
 - [ADR-0002](../../adr/0002-language-bindings-outside-workspace.md) — a general binding that needs no build tool of its own, so it is inside the workspace ([aggregate](language-bindings.md#which-side-of-the-workspace-each-is-on)).

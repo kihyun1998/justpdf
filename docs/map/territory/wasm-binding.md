@@ -36,4 +36,4 @@ Status: only from reading the source, except what is marked *measured*. The one 
 - [CI](ci.md) — `check-wasm` type-checks it for wasm32.
 
 ## Known holes / open
-- Not on crates.io or npm (measured 2026-10-30); how it is meant to be published (`wasm-pack`, per its README) is not written down.
+- No job runs the built package; CI only type-checks it ([Crate publishing](crate-publishing.md) has how it is published).
