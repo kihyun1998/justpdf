@@ -1,7 +1,7 @@
 use std::iter;
 use std::sync::OnceLock;
 
-use super::{EncodingCMap, named_cmap};
+use super::{Mappings, named_cmap};
 use crate::font::cjk::CJKOrdering;
 
 pub(in crate::font) fn cid_to_unicode(ordering: CJKOrdering, cid: u32) -> Option<char> {
@@ -30,7 +30,7 @@ fn invert(main: &str, fills: &[&str]) -> Vec<Option<char>> {
     let mut best: Vec<Option<(usize, Rank, char)>> = Vec::new();
     for (place, name) in iter::once(main).chain(fills.iter().copied()).enumerate() {
         let cmap = named_cmap(name.as_bytes()).expect("a bundled CMap is found by its name");
-        for (cid, c) in mapped_characters(&cmap) {
+        for (cid, c) in mapped_characters(&cmap.layers[0]) {
             let cid = cid as usize;
             if best.len() <= cid {
                 best.resize(cid + 1, None);
@@ -44,14 +44,11 @@ fn invert(main: &str, fills: &[&str]) -> Vec<Option<char>> {
     best.into_iter().map(|b| b.map(|(_, _, c)| c)).collect()
 }
 
-fn mapped_characters(cmap: &EncodingCMap) -> impl Iterator<Item = (u32, char)> {
-    cmap.layers
-        .iter()
-        .flat_map(|layer| &layer.cids.0)
-        .flat_map(|range| {
-            (range.low..=range.high)
-                .filter_map(|code| Some((range.cid_of(code), utf16_character(code)?)))
-        })
+fn mapped_characters(mappings: &Mappings) -> impl Iterator<Item = (u32, char)> {
+    mappings.cids.0.iter().flat_map(|range| {
+        (range.low..=range.high)
+            .filter_map(|code| Some((range.cid_of(code), utf16_character(code)?)))
+    })
 }
 
 fn utf16_character(code: u32) -> Option<char> {
