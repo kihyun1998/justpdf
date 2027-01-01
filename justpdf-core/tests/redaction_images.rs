@@ -874,6 +874,29 @@ fn names_the_page_still_draws_keep_their_images() {
 }
 
 #[test]
+fn a_new_image_does_not_take_a_name_the_resources_hold() {
+    let resources = "/Resources << /XObject << /Im 10 0 R /Redacted1 11 0 R >> >>";
+    let (_, object) = rgb_20x20();
+    let other = image("/Width 1 /Height 1 /ImageMask true", &[0x80]);
+    let source = source_with(resources, FULL_PAGE, TOP_LEFT, &[(10, object), (11, other)]);
+    let (doc, _) = only_image(&redacted(&source));
+    let held = resource(&doc, 0, b"XObject", b"Redacted1").unwrap();
+    assert_eq!(Drawn::read(&doc, &held).image.data, [0x80]);
+}
+
+#[test]
+fn a_new_image_does_not_take_a_name_drawn_without_an_entry() {
+    let (_, object) = rgb_20x20();
+    let content = format!("{FULL_PAGE}/Redacted1 Do\n");
+    let output = redacted(&source(&content, TOP_LEFT, &[(10, object)]));
+    let doc = PdfDocument::from_bytes(output).unwrap();
+    let draws = operations(&doc);
+    let draws = draws.iter().filter(|op| op.operator == b"Do");
+    assert_eq!(draws.count(), 2);
+    assert_eq!(resource(&doc, 0, b"XObject", b"Redacted1"), None);
+}
+
+#[test]
 fn a_second_redaction_keeps_what_the_page_still_names() {
     for (resources, object) in [
         (

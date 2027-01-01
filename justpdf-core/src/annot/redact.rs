@@ -2,7 +2,7 @@ mod image;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
 
@@ -184,17 +184,27 @@ pub fn apply_redactions(
         detail: format!("failed to parse content stream: {e}"),
     })?;
     let mut resources = DocResources::page(doc, page.resources_ref.as_deref());
-    let filtered = filter_content_ops(doc, &ops, &redactions, &page.media_box, &mut resources);
-    modifier.mark_redactions_applied();
 
     let held_page = modifier.find_referenced(&page.page_ref);
     let held_page = held_page.and_then(PdfObject::as_dict);
     let is_held = held_page.is_some();
     let mut updated_page = held_page.unwrap_or(&page_dict).clone();
 
-    let resources = updated_page.get(b"Resources");
-    let resources = resources.or(page.resources_ref.as_deref());
-    let (new_ops, new_resources) = with_new_resources(modifier, resources, &ops, filtered);
+    let held_resources = updated_page.get(b"Resources");
+    let held_resources = held_resources.or(page.resources_ref.as_deref());
+    let held_xobjects =
+        NewResources::replacing(modifier, held_resources).category(modifier, b"XObject");
+    let filtered = filter_content_ops(
+        doc,
+        &ops,
+        &redactions,
+        &page.media_box,
+        &mut resources,
+        &held_xobjects,
+    );
+    modifier.mark_redactions_applied();
+
+    let (new_ops, new_resources) = with_new_resources(modifier, held_resources, &ops, filtered);
     let mut new_content = write_content(&isolated(new_ops));
 
     let mut overlay = String::from("q\n");
@@ -270,7 +280,7 @@ struct RedactInfo {
 struct FilteredContent {
     ops: Vec<ContentOp>,
     property_list_names: BTreeSet<Vec<u8>>,
-    images: Vec<(usize, OverwrittenImage)>,
+    images: Vec<(Vec<u8>, OverwrittenImage)>,
 }
 
 const MAX_REPEATED_IMAGE_COST: usize = 1 << 27;
@@ -332,10 +342,12 @@ fn filter_content_ops(
     redactions: &[RedactInfo],
     page_box: &Rect,
     resources: &mut dyn ContentResources,
+    held_xobjects: &PdfDict,
 ) -> FilteredContent {
     let areas: Vec<&Area> = redactions.iter().flat_map(|info| &info.areas).collect();
     let forms = form_names(doc, ops, resources);
     let erasure = Erasure::of(ops, &areas, &forms, page_box, resources);
+    let drawn = names_used(ops, b"Do");
     let mut images = Vec::new();
     let mut repeated = RepeatedImages {
         costs: HashMap::new(),
@@ -399,8 +411,12 @@ fn filter_content_ops(
                 let image = drawn_xobject(op, resources)
                     .and_then(|entry| repeated.overwrite(doc, &entry, placement, redactions));
                 if let Some(image) = image {
-                    images.push((result.len(), image));
-                    result.push(op.clone());
+                    let mut name = format!("Redacted{}", images.len() + 1).into_bytes();
+                    while drawn.contains(&name) || held_xobjects.contains_key(&name) {
+                        name.push(b'x');
+                    }
+                    result.push(content_op("Do", vec![Operand::Name(name.clone())]));
+                    images.push((name, image));
                 }
                 continue;
             }
@@ -773,34 +789,16 @@ fn with_new_resources(
     old_ops: &[ContentOp],
     filtered: FilteredContent,
 ) -> (Vec<ContentOp>, Option<NewResources>) {
-    let mut ops = filtered.ops;
-    let mut new = NewResources {
-        dict: resources
-            .and_then(|entry| current_dict(modifier, entry))
-            .unwrap_or_default(),
-        replaced: Vec::new(),
-        erased: Vec::new(),
-    };
-    let mut taken = names_used(old_ops, b"Do");
-    taken.extend(new.category(modifier, b"XObject").keys().cloned());
+    let ops = filtered.ops;
     let has_new_images = !filtered.images.is_empty();
-    let mut images = BTreeMap::new();
-    for (number, (index, image)) in filtered.images.into_iter().enumerate() {
-        let mut name = format!("Redacted{}", number + 1).into_bytes();
-        while taken.contains(&name) {
-            name.push(b'x');
-        }
-        ops[index].operands = vec![Operand::Name(name.clone())];
-        images.insert(name, image.add_to(modifier));
-    }
-
+    let mut new = NewResources::replacing(modifier, resources);
     new.remove_replacement_text(modifier, &filtered.property_list_names);
     for (category, operator) in [(&b"XObject"[..], &b"Do"[..]), (b"Shading", b"sh")] {
         let used = names_used(&ops, operator);
         new.remove_undrawn(modifier, category, &names_used(old_ops, operator), &used);
     }
     if has_new_images {
-        new.add_images(modifier, images);
+        new.add_images(modifier, filtered.images);
     }
     if new.replaced.is_empty() && !has_new_images {
         return (ops, None);
@@ -817,6 +815,16 @@ fn current_dict(modifier: &DocumentModifier, entry: &PdfObject) -> Option<PdfDic
 }
 
 impl NewResources {
+    fn replacing(modifier: &DocumentModifier, resources: Option<&PdfObject>) -> Self {
+        Self {
+            dict: resources
+                .and_then(|entry| current_dict(modifier, entry))
+                .unwrap_or_default(),
+            replaced: Vec::new(),
+            erased: Vec::new(),
+        }
+    }
+
     fn category(&self, modifier: &DocumentModifier, category: &[u8]) -> PdfDict {
         self.dict
             .get(category)
@@ -830,10 +838,14 @@ impl NewResources {
             .insert(category.to_vec(), PdfObject::Dict(entries));
     }
 
-    fn add_images(&mut self, modifier: &DocumentModifier, images: BTreeMap<Vec<u8>, IndirectRef>) {
+    fn add_images(
+        &mut self,
+        modifier: &mut DocumentModifier,
+        images: Vec<(Vec<u8>, OverwrittenImage)>,
+    ) {
         let mut xobjects = self.category(modifier, b"XObject");
         for (name, image) in images {
-            xobjects.insert(name, PdfObject::Reference(image));
+            xobjects.insert(name, PdfObject::Reference(image.add_to(modifier)));
         }
         self.replace_category(b"XObject", xobjects);
     }
@@ -1164,6 +1176,7 @@ mod tests {
             redactions,
             &page_box,
             &mut MapResources::default(),
+            &PdfDict::new(),
         )
         .ops
     }
