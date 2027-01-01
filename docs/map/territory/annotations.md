@@ -4,7 +4,7 @@
 Parses a page's `/Annots` into per-type models (`Annotation`, `AnnotationData`), and builds new annotation dictionaries with `AnnotationBuilder` to add to and delete from a page. An addition asks [Annotation appearance](annotation-appearance.md) for an appearance stream and, when one is made, attaches it as `/AP /N`; types without a generator (Link, FreeText, Polygon, PolyLine, FileAttachment and the rest) are added without `/AP` (inferred, `generate_appearance` returns `None` for them).
 
 ## Governing decisions
-**None.** [ADR 0005](../../adr/0005-sanitizing-removes-unpainted-text-by-category.md) names annotation text (`/Contents`, `/T`, `/Subj`, `/RC`, Popup and FileAttachment annotations) as a category [Sanitize](sanitize.md) removes; it decides that operation, not this model. [ADR 0004](../../adr/0004-redaction-never-under-erases.md) decides that redaction removes other annotations overlapping the area, which [Redaction](redaction.md) does not do yet.
+**None.** [ADR 0005](../../adr/0005-sanitizing-removes-unpainted-text-by-category.md) names annotation text (`/Contents`, `/T`, `/Subj`, `/RC`, Popup and FileAttachment annotations) as a category [Sanitize](sanitize.md) removes; it decides that operation, not this model. [ADR 0004](../../adr/0004-redaction-never-under-erases.md) decides that redaction removes other annotations overlapping the area, as [Redaction](redaction.md) does.
 
 ## Design model
 From reading the source; no record governs it.
@@ -28,7 +28,7 @@ From reading the source; no record governs it.
 ## Blast radius
 - [Annotation appearance](annotation-appearance.md) — the dictionary `build_dict` writes (`/Rect`, `/C`, `/IC`, `/BS /W`, `/QuadPoints`, `/L`, `/InkList`, `/Name`) is the generator's only input; a key renamed or moved here draws nothing or the default there.
 - [Render annotations](render-annotations.md) — draws what `add_annotation` attaches, through `/AP /N` and `/Rect`; a change to which annotations get `/AP` changes what is drawn.
-- [Redaction](redaction.md) — reads Redact annotations (`/Rect`, `/QuadPoints`, `/IC`, `/OverlayText`) from `/Annots` with its own loop; the keys `AnnotationBuilder::redact` writes are among them, and `/QuadPoints` it does not write.
+- [Redaction](redaction.md) — reads Redact annotations (`/Rect`, `/QuadPoints`, `/IC`, `/OverlayText`) from `/Annots` with its own loop; the keys `AnnotationBuilder::redact` writes are among them, and `/QuadPoints` it does not write. Of the other annotations it reads `/Rect`, `/Popup` and `/Parent`, to remove those over an area (#212).
 - [Sanitize](sanitize.md) — ADR 0005's annotation-text and attachment categories remove keys and annotation types this model reads and writes (not built: #310).
 - [Document modifier](document-modifier.md) — additions and deletions are written through `set_object` on the page in the modifier; the indirect-`/Annots` loss above sits on that boundary.
 - [Facade](facade.md) — `Document::annotations` returns this module's `Annotation` type, so a field change is a public API change.

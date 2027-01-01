@@ -57,18 +57,30 @@ struct Page {
 }
 
 #[derive(Clone, Copy)]
-struct Objects<'w> {
-    writer: &'w PdfWriter,
-    positions: &'w HashMap<u32, usize>,
+pub(crate) struct Objects<'w> {
+    pub(crate) writer: &'w PdfWriter,
+    pub(crate) positions: &'w HashMap<u32, usize>,
 }
 
 impl<'w> Objects<'w> {
-    fn named(self, r: &IndirectRef) -> Option<&'w PdfObject> {
-        let &at = self.positions.get(&r.obj_num)?;
-        (self.writer.generation(r.obj_num) == r.gen_num).then(|| &self.writer.objects[at].1)
+    pub(crate) fn all(self) -> impl Iterator<Item = (u32, &'w PdfObject)> {
+        let object = |at: usize| &self.writer.objects[at].1;
+        self.positions
+            .iter()
+            .map(move |(&num, &at)| (num, object(at)))
     }
 
-    fn resolved<'v>(self, value: &'v PdfObject) -> Option<&'v PdfObject>
+    pub(crate) fn numbered(self, num: u32) -> Option<&'w PdfObject> {
+        let &at = self.positions.get(&num)?;
+        Some(&self.writer.objects[at].1)
+    }
+
+    pub(crate) fn named(self, r: &IndirectRef) -> Option<&'w PdfObject> {
+        self.numbered(r.obj_num)
+            .filter(|_| self.writer.generation(r.obj_num) == r.gen_num)
+    }
+
+    pub(crate) fn resolved<'v>(self, value: &'v PdfObject) -> Option<&'v PdfObject>
     where
         'w: 'v,
     {
@@ -78,12 +90,35 @@ impl<'w> Objects<'w> {
         }
     }
 
+    pub(crate) fn is_page_or_catalog(self, object: &PdfObject) -> bool {
+        let kind = object.as_dict().and_then(|dict| dict.get(b"Type"));
+        let kind = kind.and_then(|kind| self.resolved(kind)?.as_name());
+        matches!(kind, Some(b"Page" | b"Pages" | b"Catalog"))
+    }
+
+    pub(crate) fn walk_pages(
+        self,
+        root: &IndirectRef,
+        step: impl FnMut(&IndirectRef, usize, TreeStep<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let node = |r: &IndirectRef| Ok(self.named(r).cloned().unwrap_or(PdfObject::Null));
+        walk_page_tree(root, node, step)
+    }
+
     fn rect(self, value: &PdfObject) -> Option<PdfObject> {
         let corners = self.resolved(value)?.as_array()?.iter().take(4);
         let corners = corners.map(|corner| self.resolved(corner).cloned());
         let corners: Vec<PdfObject> = corners.collect::<Option<_>>()?;
         Rect::from_pdf_array(&corners).map(|_| PdfObject::Array(corners))
     }
+}
+
+pub(crate) fn positions(writer: &PdfWriter) -> HashMap<u32, usize> {
+    let mut positions = HashMap::with_capacity(writer.objects.len());
+    for (at, (num, _)) in writer.objects.iter().enumerate() {
+        positions.entry(*num).or_insert(at);
+    }
+    positions
 }
 
 fn invalid(detail: impl Into<String>) -> JustPdfError {
@@ -95,10 +130,7 @@ fn invalid(detail: impl Into<String>) -> JustPdfError {
 
 impl PageTree {
     pub(crate) fn read(writer: &PdfWriter, root: &IndirectRef) -> Result<Self> {
-        let mut positions = HashMap::with_capacity(writer.objects.len());
-        for (at, (num, _)) in writer.objects.iter().enumerate() {
-            positions.entry(*num).or_insert(at);
-        }
+        let positions = positions(writer);
         let objects = Objects {
             writer,
             positions: &positions,
@@ -109,60 +141,56 @@ impl PageTree {
         let mut direct_kid = None;
         let mut root_count = None;
         let mut open: Vec<usize> = Vec::new();
-        walk_page_tree(
-            root,
-            |r| Ok(objects.named(r).cloned().unwrap_or(PdfObject::Null)),
-            |node_ref, slot, step| {
-                let listed = open.last().map(|&node| (node, slot));
-                match step {
-                    TreeStep::Enter(dict) => {
-                        if dict.get_ref(b"Kids").is_some() {
-                            return Err(invalid(format!(
-                                "the /Kids of {node_ref} is a reference, which page edits do not follow"
-                            )));
-                        }
-                        let kids = dict.get_array(b"Kids").unwrap_or_default();
-                        if kids.iter().any(|kid| kid.as_dict().is_some()) {
-                            direct_kid.get_or_insert_with(|| node_ref.clone());
-                        }
-                        let inherited = match open.last() {
-                            Some(&above) => {
-                                let above: &Node = &nodes[above];
-                                above.inherited.with(node_ref.obj_num, dict, objects)
-                            }
-                            None => {
-                                let count = dict.get(b"Count");
-                                let count = count.and_then(|value| objects.resolved(value));
-                                root_count = count.and_then(PdfObject::as_i64);
-                                Inherited::default().with(node_ref.obj_num, dict, objects)
-                            }
-                        };
-                        open.push(nodes.len());
-                        nodes.push(Node {
-                            node_ref: node_ref.clone(),
-                            listed,
-                            page_count: 0,
-                            inherited,
-                        });
+        objects.walk_pages(root, |node_ref, slot, step| {
+            let listed = open.last().map(|&node| (node, slot));
+            match step {
+                TreeStep::Enter(dict) => {
+                    if dict.get_ref(b"Kids").is_some() {
+                        return Err(invalid(format!(
+                            "the /Kids of {node_ref} is a reference, which page edits do not follow"
+                        )));
                     }
-                    TreeStep::Leave => drop(open.pop()),
-                    TreeStep::Page(_) | TreeStep::NotADict => {
-                        let Some(listed) = listed else { return Ok(()) };
-                        if matches!(step, TreeStep::NotADict) {
-                            unreadable.get_or_insert_with(|| node_ref.clone());
-                        }
-                        for &node in &open {
-                            nodes[node].page_count += 1;
-                        }
-                        pages.push(Page {
-                            page_ref: node_ref.clone(),
-                            listed,
-                        });
+                    let kids = dict.get_array(b"Kids").unwrap_or_default();
+                    if kids.iter().any(|kid| kid.as_dict().is_some()) {
+                        direct_kid.get_or_insert_with(|| node_ref.clone());
                     }
+                    let inherited = match open.last() {
+                        Some(&above) => {
+                            let above: &Node = &nodes[above];
+                            above.inherited.with(node_ref.obj_num, dict, objects)
+                        }
+                        None => {
+                            let count = dict.get(b"Count");
+                            let count = count.and_then(|value| objects.resolved(value));
+                            root_count = count.and_then(PdfObject::as_i64);
+                            Inherited::default().with(node_ref.obj_num, dict, objects)
+                        }
+                    };
+                    open.push(nodes.len());
+                    nodes.push(Node {
+                        node_ref: node_ref.clone(),
+                        listed,
+                        page_count: 0,
+                        inherited,
+                    });
                 }
-                Ok(())
-            },
-        )?;
+                TreeStep::Leave => drop(open.pop()),
+                TreeStep::Page(_) | TreeStep::NotADict => {
+                    let Some(listed) = listed else { return Ok(()) };
+                    if matches!(step, TreeStep::NotADict) {
+                        unreadable.get_or_insert_with(|| node_ref.clone());
+                    }
+                    for &node in &open {
+                        nodes[node].page_count += 1;
+                    }
+                    pages.push(Page {
+                        page_ref: node_ref.clone(),
+                        listed,
+                    });
+                }
+            }
+            Ok(())
+        })?;
         if nodes.is_empty() {
             return Err(invalid("the root of the page tree is not a /Pages node"));
         }

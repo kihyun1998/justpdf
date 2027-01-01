@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::font::{Font, FontEmbedding, FontProgram, FontRegistry};
+use crate::form::detach::{Detached, PageAnnotations};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
-use crate::page::{collect_pages_with_inherited, is_page_tree_node};
+use crate::page::{TreeStep, collect_pages_with_inherited, is_page_tree_node};
 use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
 use crate::writer::page::PageBuilder;
-use crate::writer::page_tree::PageTree;
+use crate::writer::page_tree::{Objects, PageTree, positions};
 use crate::writer::serialize::serialize_pdf;
 
 /// Modifier for existing PDF documents.
@@ -36,6 +37,7 @@ pub struct DocumentModifier {
     redactions_applied: bool,
     page_was_copied: bool,
     replaced_content: HashSet<u32>,
+    annotation_content: HashSet<u32>,
     source_object_streams: HashSet<u32>,
     unreadable_objects: Vec<UnreadableObject>,
 }
@@ -69,6 +71,17 @@ impl SignedRewrite {
             return Err(crate::error::JustPdfError::SignedDocument);
         }
         Ok(())
+    }
+}
+
+pub(crate) struct AnnotationRemoval {
+    detached: Detached,
+    content: HashSet<u32>,
+}
+
+impl AnnotationRemoval {
+    pub(crate) fn remaining(&self, annotations: &[PdfObject]) -> Vec<PdfObject> {
+        self.detached.remaining(annotations)
     }
 }
 
@@ -139,6 +152,7 @@ impl DocumentModifier {
             redactions_applied: false,
             page_was_copied: false,
             replaced_content: HashSet::new(),
+            annotation_content: HashSet::new(),
             source_object_streams,
             unreadable_objects,
         })
@@ -353,15 +367,94 @@ impl DocumentModifier {
         self.drop_unreachable_replaced_content();
     }
 
-    fn drop_unreachable_replaced_content(&mut self) {
-        if self.replaced_content.is_empty() || self.has_packed_objects() {
-            return;
+    pub(crate) fn annotation_removal(
+        &self,
+        doc: &PdfDocument,
+        annotations: &[PdfObject],
+        kept: &[PdfObject],
+        page: &IndirectRef,
+    ) -> Result<AnnotationRemoval> {
+        let positions = positions(&self.writer);
+        let objects = Objects {
+            writer: &self.writer,
+            positions: &positions,
+        };
+        let mut shown = annotations_of_other_pages(objects, &self.find_pages_ref()?, page)?;
+        shown.add_placed(objects, kept);
+        let mut removed = PageAnnotations::default();
+        let is_shown = |entry: &&PdfObject| {
+            let named = entry.as_reference();
+            named.is_some_and(|r| shown.numbers.contains(&r.obj_num))
+        };
+        for entry in annotations.iter().filter(|entry| !is_shown(entry)) {
+            removed.add(objects, entry);
         }
-        let reachable = self.reachable_objects();
+        let detached = Detached::of(objects, &self.catalog_ref(), &removed, &shown);
+
+        let mut pending: Vec<u32> = detached.affected.iter().copied().collect();
+        for entry in annotations {
+            collect_references(entry, &mut pending);
+        }
+        let content = reached_from(pending, |num, pending| {
+            let source = doc.resolve_without_data(&self.writer.reference_to(num));
+            let versions = [objects.numbered(num), source.as_ref().ok()];
+            let versions = versions.into_iter().flatten();
+            if versions.clone().any(|v| objects.is_page_or_catalog(v)) {
+                return false;
+            }
+            versions.for_each(|version| collect_references(version, pending));
+            true
+        });
+        Ok(AnnotationRemoval { detached, content })
+    }
+
+    pub(crate) fn remove_annotations(&mut self, removal: AnnotationRemoval) {
+        let mut detached = removal.detached;
+        for (num, object) in &mut self.writer.objects {
+            if let Some(rewritten) = detached.rewritten.remove(num) {
+                *object = rewritten;
+            }
+        }
         self.writer
             .objects
-            .retain(|(num, _)| !self.replaced_content.contains(num) || reachable.contains(num));
-        self.replaced_content.retain(|num| reachable.contains(num));
+            .retain(|(num, _)| !detached.removed.contains(num));
+        self.annotation_content.extend(removal.content);
+    }
+
+    fn drop_unreachable_replaced_content(&mut self) {
+        let has_none = self.replaced_content.is_empty() && self.annotation_content.is_empty();
+        if has_none || self.has_packed_objects() {
+            return;
+        }
+        let objects = self.objects_by_number();
+        let mut unshown = Vec::new();
+        let mut reachable = reached_from(self.roots(), |num, pending| {
+            if let Some(object) = objects.get(&num) {
+                each_reference(object, true, &mut |num, is_shown| {
+                    let found = if is_shown {
+                        &mut *pending
+                    } else {
+                        &mut unshown
+                    };
+                    found.push(num);
+                });
+            }
+            true
+        });
+        let only_unshown = reached_from(unshown, |num, pending| {
+            let is_new = !reachable.contains(&num) && !self.annotation_content.contains(&num);
+            if is_new && let Some(object) = objects.get(&num) {
+                collect_references(object, pending);
+            }
+            is_new
+        });
+        reachable.extend(only_unshown);
+        for content in [&mut self.replaced_content, &mut self.annotation_content] {
+            self.writer
+                .objects
+                .retain(|(num, _)| !content.contains(num) || reachable.contains(num));
+            content.retain(|num| reachable.contains(num));
+        }
     }
 
     fn objects_by_number(&self) -> HashMap<u32, &PdfObject> {
@@ -372,10 +465,14 @@ impl DocumentModifier {
         objects
     }
 
-    fn reachable_objects(&self) -> HashSet<u32> {
+    fn roots(&self) -> Vec<u32> {
         let mut roots = vec![self.catalog_num];
         roots.extend(self.info_num);
-        reachable_from(&self.objects_by_number(), roots)
+        roots
+    }
+
+    fn reachable_objects(&self) -> HashSet<u32> {
+        reachable_from(&self.objects_by_number(), self.roots())
     }
 
     /// Encrypt the document written by `build` with `config`.
@@ -632,37 +729,77 @@ fn object_stream_numbers(objects: &[(u32, PdfObject)]) -> impl Iterator<Item = u
     })
 }
 
-fn reachable_from(objects: &HashMap<u32, &PdfObject>, mut pending: Vec<u32>) -> HashSet<u32> {
-    let mut reachable = HashSet::new();
-    while let Some(num) = pending.pop() {
-        if reachable.insert(num)
-            && let Some(obj) = objects.get(&num)
+fn annotations_of_other_pages(
+    objects: Objects<'_>,
+    pages: &IndirectRef,
+    page: &IndirectRef,
+) -> Result<PageAnnotations> {
+    let mut shown = PageAnnotations::default();
+    let mut lists = HashSet::new();
+    objects.walk_pages(pages, |page_ref, _, step| {
+        if let TreeStep::Page(dict) = step
+            && page_ref != page
+            && let Some(annots) = dict.get(b"Annots")
+            && annots
+                .as_reference()
+                .is_none_or(|r| lists.insert(r.obj_num))
+            && let Some(PdfObject::Array(entries)) = objects.resolved(annots)
         {
-            collect_references(obj, &mut pending);
+            shown.add_placed(objects, entries);
+        }
+        Ok(())
+    })?;
+    Ok(shown)
+}
+
+fn reachable_from(objects: &HashMap<u32, &PdfObject>, pending: Vec<u32>) -> HashSet<u32> {
+    reached_from(pending, |num, pending| {
+        if let Some(object) = objects.get(&num) {
+            collect_references(object, pending);
+        }
+        true
+    })
+}
+
+fn reached_from(
+    mut pending: Vec<u32>,
+    mut enter: impl FnMut(u32, &mut Vec<u32>) -> bool,
+) -> HashSet<u32> {
+    let mut reached = HashSet::new();
+    while let Some(num) = pending.pop() {
+        if !reached.contains(&num) && enter(num, &mut pending) {
+            reached.insert(num);
         }
     }
-    reachable
+    reached
+}
+
+fn is_unshown_entry(dict: &PdfDict, key: &[u8]) -> bool {
+    match key {
+        b"Perms" => dict.get_name(b"Type") == Some(b"Catalog"),
+        b"Obj" => dict.get_name(b"Type") == Some(b"OBJR"),
+        b"Stm" | b"StmOwn" => dict.get_i64(b"MCID").is_some(),
+        _ => false,
+    }
 }
 
 /// Collect all indirect reference object numbers from a PdfObject recursively.
 fn collect_references(obj: &PdfObject, refs: &mut Vec<u32>) {
+    each_reference(obj, true, &mut |num, _| refs.push(num));
+}
+
+fn each_reference(obj: &PdfObject, is_shown: bool, found: &mut impl FnMut(u32, bool)) {
     match obj {
-        PdfObject::Reference(r) => {
-            refs.push(r.obj_num);
-        }
-        PdfObject::Dict(d) => {
-            for (_, val) in d.iter() {
-                collect_references(val, refs);
+        PdfObject::Reference(r) => found(r.obj_num, is_shown),
+        PdfObject::Dict(dict) | PdfObject::Stream { dict, .. } => {
+            for (key, val) in dict.iter() {
+                let is_shown = is_shown && !is_unshown_entry(dict, key);
+                each_reference(val, is_shown, found);
             }
         }
         PdfObject::Array(arr) => {
             for item in arr {
-                collect_references(item, refs);
-            }
-        }
-        PdfObject::Stream { dict, .. } => {
-            for (_, val) in dict.iter() {
-                collect_references(val, refs);
+                each_reference(item, is_shown, found);
             }
         }
         _ => {}

@@ -1,3 +1,4 @@
+mod annotations;
 mod image;
 
 use std::borrow::Cow;
@@ -21,6 +22,7 @@ use crate::parser::PdfDocument;
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
 
+use self::annotations::{ListedAnnotation, SortedAnnotations};
 use self::image::{OverwrittenImage, overwritten_inline_image, unit_square};
 use super::types::AnnotColor;
 
@@ -45,12 +47,23 @@ use super::types::AnnotColor;
 ///    the clip. A single filled rectangle that covers a whole area in one
 ///    colour stays. Removes a form that overlaps an area
 /// 5. Paints the areas over the page (black by default, or IC color)
-/// 6. Removes the Redact annotations
-/// 7. Removes the objects of the page's old `/Contents`, and those of its
-///    `/Resources` it replaced, from `modifier`, except those still reachable from the catalog or the document info
-///    dictionary, such as a stream another page shares. What is kept is
-///    checked again when `modifier` is written or packed, and removed if it
-///    is no longer reachable
+/// 6. Removes the Redact annotations, every other annotation of the page whose
+///    `/Rect` overlaps an area or cannot be read, the `/Popup` of each, and the
+///    page's `/Thumb`. A removed form-field widget leaves its field, a field
+///    left without a widget on a page goes with its value, and so does an
+///    ancestor left without fields. A field that stays loses its value where
+///    none of its widgets left takes the value from it. These annotations and
+///    fields leave `modifier` also where something else names them, such as
+///    the structure tree, which then refers to no object. What another page
+///    lists in its `/Annots` stays there, and so do the values an `/XFA` form
+///    holds
+/// 7. Removes the objects of the page's old `/Contents`, those of its
+///    `/Resources` it replaced, and what the annotations and fields of step 6
+///    led to, from `modifier`, except those still reachable from the catalog
+///    or the document info dictionary, such as a stream another page shares;
+///    the structure tree and the catalog's `/Perms` do not keep what step 6
+///    removes. What is kept is checked again when `modifier` is written or
+///    packed, and removed if it is no longer reachable
 ///
 /// Returns [`JustPdfError::AnnotationError`] when a Redact annotation on the
 /// page has no `/Rect`, or one that is not an array of four numbers, and when
@@ -69,7 +82,8 @@ use super::types::AnnotColor;
 /// `modifier` moved or removed pages. An index past that list is
 /// [`JustPdfError::PageOutOfRange`]. Where the pages cannot be listed, the error
 /// of `collect_pages` is returned, also for a page that
-/// [`get_page`](crate::page::get_page) finds and that can be rendered.
+/// [`get_page`](crate::page::get_page) finds and that can be rendered; so is
+/// the error of walking the page tree `modifier` holds.
 ///
 /// Once this has found a Redact annotation and read the page content,
 /// [`incremental_save`](crate::writer::incremental_save) refuses `modifier`
@@ -116,33 +130,17 @@ pub fn apply_redactions(
         _ => return Ok(()),
     };
 
+    let annotations = annots_arr
+        .iter()
+        .map(|entry| ListedAnnotation::read(doc, entry))
+        .collect::<Result<Vec<ListedAnnotation>>>()?;
     let mut redactions: Vec<RedactInfo> = Vec::new();
-    let mut remaining_annots: Vec<PdfObject> = Vec::new();
 
-    for (index, item) in annots_arr.iter().enumerate() {
-        let annot_dict = match item {
-            PdfObject::Reference(r) => {
-                let r = r.clone();
-                match doc.resolve_held(&r)? {
-                    PdfObject::Dict(d) => d,
-                    _ => {
-                        remaining_annots.push(item.clone());
-                        continue;
-                    }
-                }
-            }
-            PdfObject::Dict(d) => d.clone(),
-            _ => {
-                remaining_annots.push(item.clone());
-                continue;
-            }
-        };
-
-        let subtype = annot_dict.get_name(b"Subtype").unwrap_or(b"");
-        if subtype != b"Redact" {
-            remaining_annots.push(item.clone());
+    for (index, annotation) in annotations.iter().enumerate() {
+        if !annotation.has_subtype(b"Redact") {
             continue;
         }
+        let annot_dict = &annotation.dict;
 
         let rect = match resolve_entry(doc, annot_dict.get(b"Rect"))? {
             PdfObject::Null => Err("has no /Rect"),
@@ -168,7 +166,7 @@ pub fn apply_redactions(
             .map(|b| String::from_utf8_lossy(b).into_owned());
 
         redactions.push(RedactInfo {
-            areas: redaction_areas(doc, &annot_dict, &rect)?,
+            areas: redaction_areas(doc, annot_dict, &rect)?,
             color,
             overlay_text,
         });
@@ -177,6 +175,15 @@ pub fn apply_redactions(
     if redactions.is_empty() {
         return Ok(());
     }
+
+    let areas: Vec<&Area> = redactions.iter().flat_map(|info| &info.areas).collect();
+    let annotations = SortedAnnotations::of(doc, &annotations, &areas)?;
+    let removal = modifier.annotation_removal(
+        doc,
+        &annotations.removed,
+        &annotations.kept,
+        &page.page_ref,
+    )?;
 
     // Get and filter the content stream
     let content = get_page_content(doc, &page_dict)?;
@@ -252,19 +259,22 @@ pub fn apply_redactions(
     if let Some(resources) = new_resources {
         updated_page.insert(b"Resources".to_vec(), PdfObject::Dict(resources.dict));
         replaced.extend(resources.replaced);
-        erased = resources.erased;
+        erased.extend(resources.erased);
     }
 
-    // Update annotations (remove redact annots)
-    if remaining_annots.is_empty() {
-        updated_page.remove(b"Annots");
-    } else {
-        updated_page.insert(b"Annots".to_vec(), PdfObject::Array(remaining_annots));
+    replaced.extend(page_dict.get(b"Annots").cloned());
+    updated_page.remove(b"Annots");
+    erased.extend(page_dict.get(b"Thumb").cloned());
+    erased.extend(updated_page.remove(b"Thumb"));
+    let kept = removal.remaining(&annotations.kept);
+    if !kept.is_empty() {
+        updated_page.insert(b"Annots".to_vec(), PdfObject::Array(kept));
     }
 
     if is_held {
         modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
     }
+    modifier.remove_annotations(removal);
     modifier.remove_replaced_content(&replaced, &erased);
 
     Ok(())

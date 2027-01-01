@@ -1,4 +1,5 @@
 pub mod appearance;
+pub(crate) mod detach;
 pub mod fill;
 pub mod flatten;
 pub mod parse;
