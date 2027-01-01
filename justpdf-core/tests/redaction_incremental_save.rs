@@ -61,7 +61,7 @@ fn document(pages: &[&str], objects: &[(u32, String)]) -> Vec<u8> {
         ),
     ];
     all.extend_from_slice(objects);
-    redact::document("", FIRST_PAGE, &pages, &all)
+    redact::document("", "", FIRST_PAGE, &pages, &all)
 }
 
 fn assert_nothing_erased_is_left(output: &[u8]) {

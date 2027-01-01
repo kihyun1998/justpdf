@@ -4,6 +4,8 @@ mod bytes;
 mod file;
 #[path = "common/pdf.rs"]
 mod pdf;
+#[path = "common/redact.rs"]
+mod redact;
 
 use file::{assert_not_in_file, stream};
 use justpdf_core::annot::redact::apply_redactions;
@@ -12,7 +14,7 @@ use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::page::collect_pages;
 use justpdf_core::writer::DocumentModifier;
 use justpdf_core::{JustPdfError, PdfDocument};
-use pdf::pdf;
+use redact::{document, with_redactions_applied};
 
 const REDACT: (u32, &str) = (
     6,
@@ -22,23 +24,10 @@ const INSIDE: &str = "/Rect [60 60 90 90]";
 const OUTSIDE: &str = "/Rect [110 110 140 140]";
 
 fn source(catalog: &str, pages: &[&str], objects: &[(u32, String)]) -> Vec<u8> {
-    let kids: String = (0..pages.len())
-        .map(|index| format!("{} 0 R ", 20 + index))
-        .collect();
-    let mut all = vec![
-        (1, format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>")),
-        (
-            2,
-            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
-        ),
-        (REDACT.0, REDACT.1.to_string()),
-    ];
-    for (num, entries) in (20..).zip(pages) {
-        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {entries} >>");
-        all.push((num, page));
-    }
+    let pages: Vec<String> = pages.iter().map(|entries| entries.to_string()).collect();
+    let mut all = vec![(REDACT.0, REDACT.1.to_string())];
     all.extend_from_slice(objects);
-    pdf(&all)
+    document(catalog, "", 20, &pages, &all)
 }
 
 fn one_page(annots: &str, objects: &[(u32, String)]) -> Vec<u8> {
@@ -49,17 +38,8 @@ fn annotation(num: u32, entries: &str) -> (u32, String) {
     (num, format!("<< /Type /Annot {entries} >>"))
 }
 
-fn redacted_pages(source: &[u8], pages: &[usize]) -> Vec<u8> {
-    let doc = PdfDocument::from_bytes(source.to_vec()).unwrap();
-    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-    for &page in pages {
-        apply_redactions(&mut modifier, &doc, page).unwrap();
-    }
-    modifier.build().unwrap()
-}
-
 fn redacted(source: &[u8]) -> Vec<u8> {
-    redacted_pages(source, &[0])
+    with_redactions_applied(source).1.build().unwrap()
 }
 
 fn object(output: &[u8], obj_num: u32) -> PdfObject {
@@ -604,7 +584,9 @@ fn a_field_whose_widgets_are_on_two_pages_goes_when_both_are_redacted() {
     let output = redacted(&source);
     assert_eq!(numbers(Some(&object(&output, 12))), [9]);
     assert_eq!(numbers(Some(&object(&output, 13))), [8]);
-    let output = redacted_pages(&source, &[0, 1]);
+    let (doc, mut modifier) = with_redactions_applied(&source);
+    apply_redactions(&mut modifier, &doc, 1).unwrap();
+    let output = modifier.build().unwrap();
     assert_eq!(numbers(Some(&object(&output, 12))), []);
     assert_gone(&output, &[7, 8, 9]);
     assert_not_in_file(&output, b"secret");
@@ -750,9 +732,7 @@ fn an_annotation_kept_for_another_page_goes_when_that_page_is_deleted() {
             (10, stream("/Subtype /Form", "(secret appearance)")),
         ],
     );
-    let doc = PdfDocument::from_bytes(source).unwrap();
-    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-    apply_redactions(&mut modifier, &doc, 0).unwrap();
+    let (_, mut modifier) = with_redactions_applied(&source);
     modifier.delete_page(1).unwrap();
     assert_not_in_file(&modifier.build().unwrap(), b"secret");
 }
@@ -767,9 +747,7 @@ fn a_page_a_removed_link_leads_to_is_no_content_of_the_link() {
             (10, stream("", "q Q")),
         ],
     );
-    let doc = PdfDocument::from_bytes(source).unwrap();
-    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-    apply_redactions(&mut modifier, &doc, 0).unwrap();
+    let (_, mut modifier) = with_redactions_applied(&source);
     modifier.delete_page(1).unwrap();
     let output = modifier.build().unwrap();
     assert!(object(&output, 21).is_dict());

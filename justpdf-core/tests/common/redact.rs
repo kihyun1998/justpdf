@@ -5,6 +5,7 @@ use justpdf_core::writer::DocumentModifier;
 use crate::pdf::pdf;
 
 pub fn document(
+    catalog_entries: &str,
     pages_entries: &str,
     first_page: u32,
     pages: &[String],
@@ -15,7 +16,10 @@ pub fn document(
         .map(|num| format!("{num} 0 R "))
         .collect();
     let mut all = vec![
-        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (
+            1,
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog_entries} >>"),
+        ),
         (
             2,
             format!(

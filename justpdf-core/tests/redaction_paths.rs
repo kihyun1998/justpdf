@@ -31,6 +31,7 @@ const RESOURCES: &str = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /
 fn source(content: &str, annotation: &str) -> Vec<u8> {
     document(
         "",
+        "",
         20,
         &[format!(
             "/Contents 4 0 R /Annots [6 0 R] /Resources << {RESOURCES} >>"

@@ -85,7 +85,7 @@ fn objects(content: &str, area: [f64; 4]) -> Vec<(u32, String)> {
 
 fn source(content: &str, area: [f64; 4]) -> Vec<u8> {
     let page = format!("/Contents 4 0 R /Annots [6 0 R] /Resources << {FONTS} >>");
-    document("", 20, &[page], &objects(content, area))
+    document("", "", 20, &[page], &objects(content, area))
 }
 
 fn redacted(content: &str, area: [f64; 4]) -> Vec<u8> {
@@ -152,7 +152,7 @@ fn redacted_with_filter(filter: &str) -> justpdf_core::Result<Vec<u8>> {
     all.push((15, "/ASCIIHexDecode".into()));
     all.push((16, "/Crypt".into()));
     let page = format!("/Contents 4 0 R /Annots [6 0 R] /Resources << {FONTS} >>");
-    let doc = PdfDocument::from_bytes(document("", 20, &[page], &all)).unwrap();
+    let doc = PdfDocument::from_bytes(document("", "", 20, &[page], &all)).unwrap();
     let mut modifier = DocumentModifier::from_document(&doc).unwrap();
     apply_redactions(&mut modifier, &doc, 0)?;
     modifier.build()
@@ -295,7 +295,8 @@ fn redacted_in(font: &str, content: &str, area: [f64; 4]) -> Vec<u8> {
     let mut objects = objects(content, area);
     objects.push((9, font.into()));
     let page = "/Contents 4 0 R /Annots [6 0 R] /Resources << /Font << /F1 9 0 R >> >>";
-    let (_, modifier) = with_redactions_applied(&document("", 20, &[page.to_string()], &objects));
+    let (_, modifier) =
+        with_redactions_applied(&document("", "", 20, &[page.to_string()], &objects));
     modifier.build().unwrap()
 }
 
@@ -438,7 +439,8 @@ fn a_font_without_a_resource_name_is_not_selected_by_name() {
     );
     objects.push((9, "<< /G << /Font [5 0 R 0] >> >>".into()));
     let page = "/Contents 4 0 R /Annots [6 0 R] /Resources << /ExtGState 9 0 R >>";
-    let (_, modifier) = with_redactions_applied(&document("", 20, &[page.to_string()], &objects));
+    let (_, modifier) =
+        with_redactions_applied(&document("", "", 20, &[page.to_string()], &objects));
     let output = modifier.build().unwrap();
     assert_not_in_file(&output, b"SECRET");
     let doc = PdfDocument::from_bytes(output).unwrap();
@@ -616,7 +618,7 @@ fn with_property_lists(pages_entries: &str, pages: &[&str]) -> Vec<u8> {
         (12, "<< /MCID 1 /ActualText (kept) >>".into()),
         (13, "(SECRET)".into()),
     ]);
-    document(pages_entries, 20, &pages, &objects)
+    document("", pages_entries, 20, &pages, &objects)
 }
 
 fn packed(source: &[u8]) -> Vec<u8> {
@@ -661,7 +663,7 @@ fn a_property_list_written_in_place_leaves_the_file() {
         let page = format!("/Contents 4 0 R /Annots [6 0 R] /Resources {entry}");
         let mut objects = objects(NAMED, [21.0, 95.0, 49.0, 105.0]);
         objects.push((9, object));
-        let (_, modifier) = with_redactions_applied(&document("", 20, &[page], &objects));
+        let (_, modifier) = with_redactions_applied(&document("", "", 20, &[page], &objects));
         assert_not_in_file(&modifier.build().unwrap(), b"SECRET");
     }
 }
@@ -721,7 +723,7 @@ fn redaction_fails_when_an_object_it_needs_is_nowhere_in_the_file() {
     };
     let mut failed = Vec::new();
     for (contents, missing) in [(4, 4), (4, 6), (4, 9), (10, 4), (10, 10)] {
-        let source = document("", 20, &[page(contents)], &all);
+        let source = document("", "", 20, &[page(contents)], &all);
         assert!(apply(source.clone()).is_ok());
         let result = apply(without_object(source, missing));
         if matches!(&result, Err(JustPdfError::ObjectNotFound { obj_num, .. }) if *obj_num == missing)
@@ -731,7 +733,7 @@ fn redaction_fails_when_an_object_it_needs_is_nowhere_in_the_file() {
     }
     assert_eq!(failed, [(4, 4), (4, 6), (4, 9), (10, 4), (10, 10)]);
 
-    let without_page = apply(without_object(document("", 20, &[page(4)], &all), 20));
+    let without_page = apply(without_object(document("", "", 20, &[page(4)], &all), 20));
     assert!(
         matches!(without_page, Err(JustPdfError::InvalidObject { .. })),
         "{without_page:?}"
@@ -812,7 +814,7 @@ fn redacting_a_page_past_the_last_is_out_of_range() {
 fn an_annots_entry_naming_an_undefined_object_is_absent() {
     let page = format!("/Contents 4 0 R /Annots 99 0 R /Resources << {FONTS} >>");
     let content = "BT /F1 10 Tf 20 100 Td (kept) Tj ET";
-    let source = document("", 20, &[page], &objects(content, [0.0; 4]));
+    let source = document("", "", 20, &[page], &objects(content, [0.0; 4]));
     let (_, modifier) = with_redactions_applied(&source);
     assert_eq!(
         shown(&modifier.build().unwrap()).len(),
@@ -840,7 +842,7 @@ fn text_in_a_font_whose_cmap_holds_an_operand_nested_too_deep_is_erased() {
     ));
     objects.push((19, stream("/Type /CMap /CMapName /Test", &cmap)));
     let page = "/Contents 4 0 R /Annots [6 0 R] /Resources << /Font << /F5 18 0 R >> >>";
-    let source = document("", 20, &[page.to_string()], &objects);
+    let source = document("", "", 20, &[page.to_string()], &objects);
     let (_, modifier) = with_redactions_applied(&source);
     let output = modifier.build().unwrap();
 

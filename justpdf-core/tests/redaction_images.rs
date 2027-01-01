@@ -61,7 +61,7 @@ fn source_with(
     let mut all = vec![(4, stream("", content)), (6, annotation)];
     all.extend_from_slice(objects);
     let page = format!("/Contents 4 0 R /Annots [6 0 R] {resources}");
-    document("", 20, &[page], &all)
+    document("", "", 20, &[page], &all)
 }
 
 fn redacted(source: &[u8]) -> Vec<u8> {
@@ -217,6 +217,7 @@ fn the_later_of_two_overlapping_areas_gives_the_colour() {
     let (original, object) = rgb_20x20();
     let page = "/Contents 4 0 R /Annots [6 0 R 7 0 R] /Resources << /XObject << /Im 10 0 R >> >>";
     let source = document(
+        "",
         "",
         20,
         &[page.to_string()],
@@ -474,6 +475,7 @@ fn a_page_sharing_the_image_keeps_the_original() {
     let (original, object) = rgb_20x20();
     let resources = "/Resources 12 0 R";
     let source = document(
+        "",
         "",
         20,
         &[
