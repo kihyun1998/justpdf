@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "justpdf-core",
  "justpdf-render",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "clap",
  "justpdf-core",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-core"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "aes",
  "bumpalo",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-ffi"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "justpdf-core",
  "justpdf-render",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-formats"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "image",
  "justpdf-core",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-render"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "hayro-font",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-special"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "image",
  "justpdf-core",

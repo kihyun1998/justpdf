@@ -12,7 +12,7 @@ All formats are feature-gated. Enable what you need:
 
 ```toml
 [dependencies]
-justpdf-formats = { version = "0.1", features = ["all"] }
+justpdf-formats = { version = "0.2", features = ["all"] }
 ```
 
 ### Example

@@ -12,7 +12,7 @@ All features are feature-gated. Enable what you need:
 
 ```toml
 [dependencies]
-justpdf-special = { version = "0.1", features = ["all"] }
+justpdf-special = { version = "0.2", features = ["all"] }
 ```
 
 ### Example

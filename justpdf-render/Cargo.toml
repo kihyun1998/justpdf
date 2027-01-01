@@ -1,6 +1,6 @@
 [package]
 name = "justpdf-render"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 license = "(MIT OR Apache-2.0) AND OFL-1.1"
 description = "PDF rendering engine for justpdf - rasterize pages to images"
@@ -15,14 +15,14 @@ base14-fonts = []
 parallel = ["rayon"]
 
 [dependencies]
-justpdf-core = { version = "0.1.3", path = "../justpdf-core" }
+justpdf-core = { version = "0.2.0", path = "../justpdf-core" }
 hayro-font = "0.4"
 tiny-skia = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rayon = { version = "1", optional = true }
 
 [dev-dependencies]
-justpdf-core = { version = "0.1.3", path = "../justpdf-core" }
+justpdf-core = { version = "0.2.0", path = "../justpdf-core" }
 criterion = { version = "0.5", features = ["html_reports"] }
 roxmltree = "0.21.2"
 

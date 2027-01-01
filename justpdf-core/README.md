@@ -12,7 +12,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-justpdf-core = "0.1"
+justpdf-core = "0.2"
 ```
 
 ### Example — Read & Extract

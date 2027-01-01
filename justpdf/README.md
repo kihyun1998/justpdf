@@ -12,7 +12,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-justpdf = "0.1"
+justpdf = "0.2"
 ```
 
 ### Example

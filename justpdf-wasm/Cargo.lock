@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-core"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "aes",
  "cbc",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "justpdf-render"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "hayro-font",
  "image",

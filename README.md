@@ -26,7 +26,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-justpdf = "0.1"
+justpdf = "0.2"
 ```
 
 ### Rust example
@@ -109,7 +109,7 @@ print(text)
 ### JavaScript / WASM
 
 ```javascript
-import init, { WasmDocument } from 'justpdf-wasm';
+import init, { WasmDocument } from '@kihyun1998/justpdf-wasm';
 
 await init();
 const doc = new WasmDocument(pdfBytes);

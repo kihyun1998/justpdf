@@ -12,8 +12,8 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-justpdf-render = "0.1"
-justpdf-core = "0.1"
+justpdf-render = "0.2"
+justpdf-core = "0.2"
 ```
 
 ### Example
