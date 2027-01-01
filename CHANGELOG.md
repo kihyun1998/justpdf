@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - `embed_png` takes palette, 16-bit and 1-, 2- and 4-bit gray PNGs and keeps the transparency of a `tRNS` chunk. Some of these were refused, others were embedded as a wrong picture (#538)
 - `flatten_form` writes no drawing for a field whose `/Rect` has no area, such as an invisible signature, and keeps the drawings in place where the page content ends in a comment (#538)
 - `read_embedded_files` finds attachments whose `/Names` or `/Kids` array is written as a reference (#538)
+- **Redaction removes the original of what it erased wherever it is named** — an image, shading, pattern, form, soft mask group or property list that no page uses any more leaves the file with its entries in an inherited or shared `/Resources`; before, such an entry kept it in the output. One another page uses stays until redactions are applied there. `annot::redact::apply_redactions` returns `JustPdfError::AnnotationError`, and changes nothing, when a page whose resources lead to an erased original cannot be read, and `DocumentModifier::build`, `build_with_xref_stream` and `pack_object_streams` do so after redactions were applied (#535)
 
 ## [0.2.0] - 2027-01-01 (justpdf, justpdf-core, justpdf-render, justpdf-formats, justpdf-special, justpdf-cli, justpdf-ffi)
 

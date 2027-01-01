@@ -541,10 +541,11 @@ fn what_another_page_draws_stays_whatever_its_resource_is_named() {
             "",
             &[
                 "/Annots [6 0 R 7 0 R]",
-                &format!("/Resources << /XObject << /{name} 10 0 R >> >>"),
+                &format!("/Contents 11 0 R /Resources << /XObject << /{name} 10 0 R >> >>"),
             ],
             &[
                 annotation(7, &format!("/Subtype /Stamp {INSIDE} /AP << /N 10 0 R >>")),
+                (11, stream("", &format!("/{name} Do"))),
                 (10, stream("/Subtype /Form", "(drawn)")),
             ],
         ));

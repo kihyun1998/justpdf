@@ -8,8 +8,10 @@ pub mod linearize;
 pub mod merge;
 pub mod modify;
 pub mod object_stream;
+pub(crate) mod originals;
 pub mod page;
 pub(crate) mod page_tree;
+pub(crate) mod page_uses;
 pub mod serialize;
 
 pub use clean::{CleanStats, clean_objects};

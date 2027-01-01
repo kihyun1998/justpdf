@@ -1701,7 +1701,7 @@ fn decoded_stream(obj: &PdfObject, modifier: &DocumentModifier) -> Option<Vec<u8
     }
 }
 
-fn decode_following_references(
+pub(super) fn decode_following_references(
     dict: &PdfDict,
     data: &[u8],
     modifier: &DocumentModifier,
@@ -1726,7 +1726,10 @@ fn decode_following_references(
     crate::stream::decode_stream(data, &dict)
 }
 
-fn load_object<'a>(r: &IndirectRef, modifier: &'a DocumentModifier) -> Result<Cow<'a, PdfObject>> {
+pub(super) fn load_object<'a>(
+    r: &IndirectRef,
+    modifier: &'a DocumentModifier,
+) -> Result<Cow<'a, PdfObject>> {
     if let Some(obj) = modifier.find_referenced(r) {
         return Ok(Cow::Borrowed(obj));
     }

@@ -724,7 +724,7 @@ pub(crate) const MAX_FORM_DEPTH: usize = 10;
 
 pub(crate) const MAX_REPEATED_FORM_COST: usize = 1_000_000;
 
-fn repeat_cost(ops: &[ContentOp]) -> usize {
+pub(crate) fn repeat_cost(ops: &[ContentOp]) -> usize {
     let shown = |op| {
         let items = Show::of(op).items.iter();
         items

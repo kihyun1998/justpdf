@@ -26,7 +26,7 @@ There are eight tree walkers and none calls another (function resolution follows
 
 ## Territories it holds in
 - [Page tree](../territory/page-tree.md) — `walk_page_tree`, `walk_page_tree_find`: record `/Pages` nodes as ancestors. Error.
-- [Document modifier](../territory/document-modifier.md) — `PageTree::read`, through `walk_page_tree`: a cycle, a node past the budget or one too deep refuses the page edit (*measured*, the `page_edits_*` tests). `annotations_of_other_pages` walks the same way for redaction, and the error leaves the modifier as it was (*measured*, `a_page_tree_that_cannot_be_walked_is_an_error_that_changes_nothing`, #212).
+- [Document modifier](../territory/document-modifier.md) — `PageTree::read`, through `walk_page_tree`: a cycle, a node past the budget or one too deep refuses the page edit (*measured*, the `page_edits_*` tests). `annotations_of_other_pages` and `listed_pages` (#535) walk the same way for redaction, and the error leaves the modifier as it was (*measured*, `a_page_tree_that_cannot_be_walked_is_an_error_that_changes_nothing`, #212).
 - [AcroForm](../territory/acroform.md) — `walk_field_tree`: records fields that have `/Kids` as ancestors. Error.
 - [AcroForm](../territory/acroform.md) — `FieldTree` (`form/detach.rs`, #212): walks from the widgets up with a global visited set, which the ancestor rule does not fit: it asks which fields are above a widget, and a shared field is above it once. A cycle ends there and keeps no field. Its cases are in `tests/redaction_annotations.rs`.
 - [Signature detection](../territory/signature-detection.md) — `collect_sig_fields`: the same rule. Error.

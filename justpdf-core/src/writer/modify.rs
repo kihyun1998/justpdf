@@ -10,8 +10,10 @@ use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::TreeStep;
 use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
+use crate::writer::originals::{ErasedOriginals, OriginalRemoval, PageChange};
 use crate::writer::page::PageBuilder;
 use crate::writer::page_tree::{Objects, PageTree, positions};
+use crate::writer::page_uses::{ListedPage, PageUses, Place, listed_pages};
 
 /// Modifier for existing PDF documents.
 /// Loads all objects from a PdfDocument, allows modification, then saves.
@@ -36,6 +38,8 @@ pub struct DocumentModifier {
     page_was_copied: bool,
     replaced_content: HashSet<u32>,
     annotation_content: HashSet<u32>,
+    kept_originals: HashSet<Place>,
+    page_uses: PageUses,
     source_object_streams: HashSet<u32>,
     unreadable_objects: Vec<UnreadableObject>,
 }
@@ -150,6 +154,8 @@ impl DocumentModifier {
             page_was_copied: false,
             replaced_content: HashSet::new(),
             annotation_content: HashSet::new(),
+            kept_originals: HashSet::new(),
+            page_uses: PageUses::default(),
             source_object_streams,
             unreadable_objects,
         })
@@ -196,6 +202,7 @@ impl DocumentModifier {
 
     /// Get a reference to the internal writer for low-level modifications.
     pub fn writer(&mut self) -> &mut PdfWriter {
+        self.page_uses.forget_all();
         &mut self.writer
     }
 
@@ -207,17 +214,24 @@ impl DocumentModifier {
 
     /// Replace an object at a given object number.
     pub fn set_object(&mut self, obj_num: u32, obj: PdfObject) {
+        self.page_uses.forget(obj_num);
         self.writer.set_object(obj_num, obj);
     }
 
     /// Add a new object and return its reference.
     pub fn add_object(&mut self, obj: PdfObject) -> IndirectRef {
-        self.writer.add_object(obj)
+        let added = self.writer.add_object(obj);
+        self.page_uses.forget(added.obj_num);
+        added
     }
 
     /// Find an object by object number (public accessor).
     pub fn find_object_pub(&self, obj_num: u32) -> Option<&PdfObject> {
         self.find_object(obj_num)
+    }
+
+    pub(crate) fn reference_to(&self, obj_num: u32) -> IndirectRef {
+        self.writer.reference_to(obj_num)
     }
 
     pub(crate) fn find_referenced(&self, r: &IndirectRef) -> Option<&PdfObject> {
@@ -342,7 +356,97 @@ impl DocumentModifier {
             .retain(|(num, _)| reachable.contains(num));
     }
 
-    pub(crate) fn remove_replaced_content(&mut self, replaced: &[PdfObject], erased: &[PdfObject]) {
+    pub(crate) fn listed_pages(&self) -> Result<Vec<ListedPage>> {
+        self.with_objects(|objects| listed_pages(objects, &self.find_pages_ref()?))
+    }
+
+    pub(crate) fn value_at(&self, place: &Place) -> Option<&PdfObject> {
+        place.value_in(self.find_object(place.object)?)
+    }
+
+    fn with_objects<T>(&self, read: impl FnOnce(Objects<'_>) -> T) -> T {
+        let positions = positions(&self.writer);
+        read(Objects {
+            writer: &self.writer,
+            positions: &positions,
+        })
+    }
+
+    fn with_page_uses<T>(
+        &mut self,
+        read: impl FnOnce(&Self, Objects<'_>, &mut PageUses) -> T,
+    ) -> T {
+        let mut page_uses = std::mem::take(&mut self.page_uses);
+        let value = self.with_objects(|objects| read(self, objects, &mut page_uses));
+        self.page_uses = page_uses;
+        value
+    }
+
+    pub(crate) fn resources_place(
+        &self,
+        pages: &[ListedPage],
+        page: &IndirectRef,
+    ) -> Option<Place> {
+        if let Some(listed) = pages.iter().find(|listed| listed.page_ref == *page) {
+            return listed.resources.clone();
+        }
+        let mut seen = HashSet::new();
+        let mut node = page;
+        while seen.insert(node.obj_num) {
+            let dict = self.find_referenced(node)?.as_dict()?;
+            if dict.contains_key(b"Resources") {
+                return Some(Place::object(node.obj_num).entry(b"Resources"));
+            }
+            node = dict.get_ref(b"Parent")?;
+        }
+        None
+    }
+
+    pub(crate) fn erased_originals(&mut self, change: &PageChange<'_>) -> Result<ErasedOriginals> {
+        self.with_page_uses(|modifier, objects, page_uses| {
+            ErasedOriginals::of(modifier, objects, page_uses, change)
+        })
+    }
+
+    pub(crate) fn remove_replaced_content(
+        &mut self,
+        replaced: &[PdfObject],
+        erased: &[PdfObject],
+        originals: OriginalRemoval,
+    ) {
+        self.record_replaced_content(replaced, erased);
+        self.remove_originals(originals);
+        self.drop_unreachable_replaced_content();
+    }
+
+    fn remove_originals(&mut self, originals: OriginalRemoval) {
+        self.record_replaced_content(&[], &originals.erased);
+        originals.apply(&mut self.writer);
+        self.kept_originals.extend(originals.kept);
+    }
+
+    fn remove_originals_no_longer_used(&mut self) -> Result<()> {
+        if self.kept_originals.is_empty() || self.has_packed_objects() {
+            return Ok(());
+        }
+        let pages = self.listed_pages()?;
+        let removal = self.with_page_uses(|modifier, objects, page_uses| {
+            let kept = &modifier.kept_originals;
+            OriginalRemoval::of_unused(modifier, objects, page_uses, &pages, kept)
+        })?;
+        self.kept_originals.clear();
+        self.remove_originals(removal);
+        Ok(())
+    }
+
+    fn prepare_output(&mut self) -> Result<()> {
+        self.remove_originals_no_longer_used()?;
+        self.drop_unreachable_replaced_content();
+        self.write_fonts();
+        Ok(())
+    }
+
+    fn record_replaced_content(&mut self, replaced: &[PdfObject], erased: &[PdfObject]) {
         let mut named = Vec::new();
         for entry in erased {
             collect_references(entry, &mut named);
@@ -361,7 +465,6 @@ impl DocumentModifier {
         }
         self.replaced_content.extend(numbers);
         self.replaced_content.extend(&self.source_object_streams);
-        self.drop_unreachable_replaced_content();
     }
 
     pub(crate) fn annotation_removal(
@@ -407,6 +510,9 @@ impl DocumentModifier {
 
     pub(crate) fn remove_annotations(&mut self, removal: AnnotationRemoval) {
         let mut detached = removal.detached;
+        for &num in detached.rewritten.keys().chain(&detached.removed) {
+            self.page_uses.forget(num);
+        }
         for (num, object) in &mut self.writer.objects {
             if let Some(rewritten) = detached.rewritten.remove(num) {
                 *object = rewritten;
@@ -517,12 +623,14 @@ impl DocumentModifier {
     /// Serialize to PDF bytes, encrypted when `set_encryption` or
     /// `preserve_encryption` was called. Returns `SignedDocument` when the
     /// source's `/AcroForm /SigFlags` has AppendOnly set and
-    /// `allow_invalidating_signatures` was not called.
+    /// `allow_invalidating_signatures` was not called, and `AnnotationError`
+    /// when a page that
+    /// [`apply_redactions`](crate::annot::redact::apply_redactions) found to
+    /// use what it erased elsewhere can no longer be read.
     pub fn build(mut self) -> Result<Vec<u8>> {
         self.signed_rewrite
             .check(self.allows_invalidating_signatures)?;
-        self.drop_unreachable_replaced_content();
-        self.write_fonts();
+        self.prepare_output()?;
         let config = match std::mem::replace(&mut self.encryption, Encryption::None) {
             Encryption::New(config) => config,
             Encryption::Source if self.source_encryption.is_some() => {
@@ -582,7 +690,8 @@ impl DocumentModifier {
     /// at most `max_objects_per_stream` per stream, each container at a newly
     /// allocated object number. Returns the compressed-object entries for
     /// [`Self::build_with_xref_stream`], or an error, with the writer
-    /// unchanged, when `max_objects_per_stream` is 0. Apply redactions and edit
+    /// unchanged, when `max_objects_per_stream` is 0, and `AnnotationError` as
+    /// `build` does. Apply redactions and edit
     /// pages before packing:
     /// [`apply_redactions`](crate::annot::redact::apply_redactions) and the page
     /// edits, such as [`delete_page`](Self::delete_page), refuse a packed
@@ -591,8 +700,7 @@ impl DocumentModifier {
         &mut self,
         max_objects_per_stream: usize,
     ) -> Result<Vec<crate::writer::object_stream::CompressedObjInfo>> {
-        self.drop_unreachable_replaced_content();
-        self.write_fonts();
+        self.prepare_output()?;
         let catalog_num = self.catalog_num;
         let pages_num = match self.find_object(catalog_num) {
             Some(PdfObject::Dict(catalog)) => catalog.get_ref(b"Pages").map(|r| r.obj_num),
@@ -624,16 +732,15 @@ impl DocumentModifier {
     /// Serialize to PDF bytes using xref streams (PDF 1.5+).
     /// `compressed` contains info about objects packed into object streams.
     /// Returns an error when `set_encryption` was called, or
-    /// `preserve_encryption` on an encrypted source, and `SignedDocument` as
-    /// `build` does.
+    /// `preserve_encryption` on an encrypted source, and `SignedDocument` and
+    /// `AnnotationError` as `build` does.
     pub fn build_with_xref_stream(
         mut self,
         compressed: &[crate::writer::object_stream::CompressedObjInfo],
     ) -> Result<Vec<u8>> {
         self.signed_rewrite
             .check(self.allows_invalidating_signatures)?;
-        self.drop_unreachable_replaced_content();
-        self.write_fonts();
+        self.prepare_output()?;
         let encrypted = match self.encryption {
             Encryption::None => false,
             Encryption::New(_) => true,
@@ -661,13 +768,14 @@ impl DocumentModifier {
 
     // --- helpers ---
 
-    fn page_tree(&self) -> Result<PageTree> {
+    fn page_tree(&mut self) -> Result<PageTree> {
         if self.has_packed_objects() {
             return Err(crate::error::JustPdfError::InvalidObject {
                 offset: 0,
                 detail: "pages must be edited before pack_object_streams".into(),
             });
         }
+        self.page_uses.forget_all();
         PageTree::read(&self.writer, &self.find_pages_ref()?)
     }
 
@@ -760,7 +868,7 @@ fn reachable_from(objects: &HashMap<u32, &PdfObject>, pending: Vec<u32>) -> Hash
     })
 }
 
-fn reached_from(
+pub(super) fn reached_from(
     mut pending: Vec<u32>,
     mut enter: impl FnMut(u32, &mut Vec<u32>) -> bool,
 ) -> HashSet<u32> {
@@ -783,7 +891,7 @@ fn is_unshown_entry(dict: &PdfDict, key: &[u8]) -> bool {
 }
 
 /// Collect all indirect reference object numbers from a PdfObject recursively.
-fn collect_references(obj: &PdfObject, refs: &mut Vec<u32>) {
+pub(super) fn collect_references(obj: &PdfObject, refs: &mut Vec<u32>) {
     each_reference(obj, true, &mut |num, _| refs.push(num));
 }
 
@@ -1117,6 +1225,10 @@ mod tests {
             format!("<< /Type /Page /MediaBox [0 0 9 9] {entries} >>"),
         ];
         bodies.extend_from_slice(objects);
+        document_of(&bodies)
+    }
+
+    fn document_of(bodies: &[String]) -> PdfDocument {
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1);
         for (i, body) in bodies.iter().enumerate() {
@@ -2862,6 +2974,52 @@ mod tests {
             info_title(&PdfDocument::from_bytes(bytes).unwrap()),
             Some(PdfObject::String(b"Changed".to_vec()))
         );
+    }
+
+    #[test]
+    fn redacting_every_page_reads_each_page_at_most_twice() {
+        const PAGES: usize = 12;
+        let stream = |entries: &str, content: &str| {
+            let length = content.len();
+            format!("<< /Length {length} {entries} >>\nstream\n{content}\nendstream")
+        };
+        let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                     /ColorSpace /DeviceGray";
+        let [pages, contents, images] = [5, 5 + PAGES, 5 + 2 * PAGES];
+        let references = |first: usize, name: &str| -> String {
+            let reference = |i| match name {
+                "" => format!("{} 0 R ", first + i),
+                name => format!("/{name}{i} {} 0 R ", first + i),
+            };
+            (0..PAGES).map(reference).collect()
+        };
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!(
+                "<< /Type /Pages /Count {PAGES} /Kids [{}] /MediaBox [0 0 9 9] >>",
+                references(pages, "")
+            ),
+            format!("<< /XObject << {} >> >>", references(images, "Im")),
+            "<< /Type /Annot /Subtype /Redact /Rect [0 0 9 9] >>".to_string(),
+        ];
+        bodies.extend((0..PAGES).map(|i| {
+            let contents = contents + i;
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Resources 3 0 R /Annots [4 0 R] \
+                 /Contents {contents} 0 R >>"
+            )
+        }));
+        bodies.extend((0..PAGES).map(|i| stream("", &format!("q 9 0 0 9 0 0 cm /Im{i} Do Q"))));
+        bodies.extend((0..PAGES).map(|_| stream(image, "a")));
+        let doc = document_of(&bodies);
+
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        for page in 0..PAGES {
+            crate::annot::redact::apply_redactions(&mut modifier, &doc, page).unwrap();
+        }
+        let read = modifier.page_uses.pages_read;
+        assert!(read >= PAGES - 1, "{read} pages read");
+        assert!(read <= 2 * PAGES, "{read} pages read");
     }
 
     #[test]

@@ -81,6 +81,14 @@ impl OverwrittenImage {
         })
     }
 
+    pub(super) fn without_samples(&self) -> PdfObject {
+        let dict = self.object.as_stream().map(|(dict, _)| dict.clone());
+        PdfObject::Stream {
+            dict: dict.unwrap_or_default(),
+            data: Vec::new(),
+        }
+    }
+
     pub(super) fn add_to(self, modifier: &mut DocumentModifier) -> IndirectRef {
         let mut object = self.object;
         if let (Some((key, mask)), PdfObject::Stream { dict, .. }) = (self.mask, &mut object) {

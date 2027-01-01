@@ -62,6 +62,14 @@ impl PdfDict {
         self.0.keys()
     }
 
+    pub(crate) fn get_mut(&mut self, key: &[u8]) -> Option<&mut PdfObject> {
+        self.0.get_mut(key)
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&[u8], &mut PdfObject) -> bool) {
+        self.0.retain(|key, value| keep(key, value));
+    }
+
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut PdfObject> {
         self.0.values_mut()
     }

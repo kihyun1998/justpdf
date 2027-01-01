@@ -26,6 +26,7 @@ There are two content stream executors and neither calls the other: `RenderInter
 - [Render transparency](../territory/render-transparency.md) — `apply_soft_mask` wraps the whole of `render_soft_mask`.
 - [SVG renderer](../territory/svg-renderer.md) — `with_form_or_glyph`, which forms and Type3 glyphs go through, follows the same rule with `running_streams`.
 - [Type3 fonts](../territory/type3-fonts.md) — a glyph that shows itself, directly or through another, is drawn once (`a_glyph_that_shows_itself_is_not_run_again`); forms and glyphs share one depth limit.
+- [Redaction](../territory/redaction.md) — `Reader::uses` in `writer/page_uses.rs` collects and does not draw, so it holds no ancestor chain: a worklist runs each stream once per scope chain and graphics state selection, and `RepeatBudget` bounds the runs after the first of each stream (`forms_that_draw_each_other_end`). Nothing bounds the depth, which costs memory in proportion to it.
 - [Content interpreter](../territory/content-interpreter.md) — `Interpreter::do_form` with `active_forms`, `MAX_FORM_DEPTH`, `MAX_REPEATED_FORM_COST` and `stack_floor`.
 
 ## What a violation looks like

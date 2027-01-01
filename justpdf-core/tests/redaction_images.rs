@@ -872,7 +872,8 @@ fn names_the_page_still_draws_keep_their_images() {
     assert_eq!(images.len(), 2);
     assert_ne!(images[0].image.data, original);
     assert_eq!(images[1].image.data, original);
-    assert_eq!(resource(&doc, 0, b"XObject", b"Im"), None);
+    let entry = resource(&doc, 0, b"XObject", b"Im");
+    assert_eq!(entry, resource(&doc, 0, b"XObject", b"Redacted1"));
 }
 
 #[test]

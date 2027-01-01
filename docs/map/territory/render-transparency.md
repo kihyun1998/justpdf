@@ -53,6 +53,7 @@ Read from the source and the issues cited; no decision record states it.
 - [Render images](render-images.md) — an image's own `/SMask`/`/Mask` decides whether the graphics state's soft mask applies.
 - [Render shading](render-shading.md), [Render tiling patterns](render-tiling-patterns.md) — a translucent `sh` and pattern pixmaps are composited like a group, and a group or soft mask form sets `stream_start`, which places patterns and gives a tiling cell its alpha (#393, #397).
 - [Render annotations](render-annotations.md) — an appearance with a `/Group` goes through `render_transparency_group`.
+- [Redaction](redaction.md) — `Selection` in core's `writer/page_uses.rs` follows the same rule for what a soft mask applies to; where this one comes to apply it to more, a mask still shown would be removed.
 
 ## Known holes / open
 - The group's `/K` (knockout) and `/CS` (blending colour space) are not read (measured for `/K`, 2026-10-24, #375). Tracked: #419

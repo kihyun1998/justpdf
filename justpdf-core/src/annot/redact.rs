@@ -23,6 +23,7 @@ use crate::page::{Rect, listed_page};
 use crate::parser::PdfDocument;
 use crate::writer::encode::make_stream;
 use crate::writer::modify::DocumentModifier;
+use crate::writer::originals::{ErasedOriginals, PageChange, Painted};
 
 use self::annotations::{ListedAnnotation, SortedAnnotations};
 use self::image::{OverwrittenImage, overwritten_inline_image, unit_square};
@@ -40,9 +41,8 @@ use super::types::AnnotColor;
 ///    marked content around a removed glyph
 /// 3. Overwrites the pixels of each image that overlap an area with the colour
 ///    of step 5, in the image's colour space, and makes its mask opaque there.
-///    The page then draws a new image, stored with `FlateDecode`; the original
-///    stays where something else in the file refers to it, such as a
-///    `/Resources` the page inherits or shares with another page. An image
+///    The page then draws a new image, stored with `FlateDecode`; step 7 says
+///    what becomes of the original. An image
 ///    that cannot be decoded is removed. Marked content around either loses the entries step 2 names
 /// 4. Removes each painted path whose box, stroke included, overlaps an area,
 ///    and each shading (`sh`) whose clip does. A path that also clips keeps
@@ -59,7 +59,14 @@ use super::types::AnnotColor;
 ///    the structure tree, which then refers to no object. What another page
 ///    lists in its `/Annots` stays there, and so do the values an `/XFA` form
 ///    holds
-/// 7. Removes the objects of the page's old `/Contents`, those of its
+/// 7. Removes the images, shadings, patterns, property lists, forms and soft
+///    mask groups the page's old content or a removed annotation used and
+///    nothing left on the page uses, where no other page of `modifier` uses
+///    them either: the objects go with every entry that names them, in
+///    whatever `/Resources`, and a reference to one from elsewhere, such as the
+///    structure tree, reads as null. One that another page uses stays until
+///    that page no longer does
+/// 8. Removes the objects of the page's old `/Contents`, those of its
 ///    `/Resources` it replaced, and what the annotations and fields of step 6
 ///    led to, from `modifier`, except those still reachable from the catalog
 ///    or the document info dictionary, such as a stream another page shares;
@@ -74,7 +81,10 @@ use super::types::AnnotColor;
 /// [`pack_object_streams`](crate::writer::pack_object_streams), or when
 /// [`DocumentModifier::reorder_pages`] or [`DocumentModifier::select_pages`]
 /// gave a page a second object, which would keep what is erased: apply
-/// redactions before either. Returns
+/// redactions before either. It is also returned, naming the page, when the
+/// resources of a page, this one or another, lead to something step 7 would
+/// remove and the page or a stream it runs cannot be read, so that it cannot be
+/// told whether the page uses it. Returns
 /// [`JustPdfError::ObjectNotFound`] when the page's `/Annots`, an annotation
 /// in it, a `/Rect`, a `/QuadPoints` or the page content is an object the xref
 /// lists but the file does not hold.
@@ -199,21 +209,50 @@ pub fn apply_redactions(
     let is_held = held_page.is_some();
     let mut updated_page = held_page.unwrap_or(&page_dict).clone();
 
-    let held_resources = updated_page.get(b"Resources");
+    let pages = modifier.listed_pages()?;
+    let resources_place = modifier.resources_place(&pages, &page.page_ref);
+    let inherited = resources_place.as_ref();
+    let inherited = inherited.and_then(|place| modifier.value_at(place));
+    let held_resources = updated_page.get(b"Resources").or(inherited);
     let held_resources = held_resources.or(page.resources_ref.as_deref());
-    let held_xobjects =
-        NewResources::replacing(modifier, held_resources).category(modifier, b"XObject");
+    let held_resources = held_resources.cloned();
+    let mut new_resources = NewResources::replacing(modifier, held_resources.as_ref());
     let filtered = filter_content_ops(
         doc,
         &ops,
         &redactions,
         &page.media_box,
         &mut resources,
-        &held_xobjects,
+        &new_resources.category(modifier, b"XObject"),
     );
+    let new_lists = new_resources.remove_replacement_text(modifier, &filtered.property_list_names);
+    let new_entries = new_entries(new_lists, &filtered.images);
+    let kept_annotations = removal.remaining(&annotations.kept);
+    let originals = modifier.erased_originals(&PageChange {
+        page: &page.page_ref,
+        pages: &pages,
+        resources: held_resources.as_ref(),
+        resources_place,
+        before: Painted {
+            content: &ops,
+            annotations: &annotations.removed,
+        },
+        after: is_held.then_some(Painted {
+            content: &filtered.ops,
+            annotations: &kept_annotations,
+        }),
+        new_entries: &new_entries,
+    })?;
     modifier.mark_redactions_applied();
 
-    let (new_ops, new_resources) = with_new_resources(modifier, held_resources, &ops, filtered);
+    let new_ops = filtered.ops.into_iter().enumerate();
+    let new_ops = new_ops.filter(|(index, _)| !originals.selections.contains(index));
+    let new_ops = new_ops.map(|(_, op)| op).collect();
+    new_resources.remove_originals(modifier, &originals);
+    new_resources.add_images(modifier, filtered.images);
+    if new_resources.is_changed {
+        new_resources.remove_entries(modifier, &originals.unused_copies);
+    }
     let mut new_content = write_content(&isolated(new_ops, false));
 
     let mut overlay = String::from("q\n");
@@ -258,26 +297,25 @@ pub fn apply_redactions(
 
     let mut replaced: Vec<PdfObject> = page_dict.get(b"Contents").cloned().into_iter().collect();
     let mut erased = Vec::new();
-    if let Some(resources) = new_resources {
-        updated_page.insert(b"Resources".to_vec(), PdfObject::Dict(resources.dict));
-        replaced.extend(resources.replaced);
-        erased.extend(resources.erased);
+    if new_resources.is_changed {
+        replaced.extend(held_resources);
+        updated_page.insert(b"Resources".to_vec(), PdfObject::Dict(new_resources.dict));
+        replaced.extend(new_resources.replaced);
     }
 
     replaced.extend(page_dict.get(b"Annots").cloned());
     updated_page.remove(b"Annots");
     erased.extend(page_dict.get(b"Thumb").cloned());
     erased.extend(updated_page.remove(b"Thumb"));
-    let kept = removal.remaining(&annotations.kept);
-    if !kept.is_empty() {
-        updated_page.insert(b"Annots".to_vec(), PdfObject::Array(kept));
+    if !kept_annotations.is_empty() {
+        updated_page.insert(b"Annots".to_vec(), PdfObject::Array(kept_annotations));
     }
 
     if is_held {
         modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
     }
     modifier.remove_annotations(removal);
-    modifier.remove_replaced_content(&replaced, &erased);
+    modifier.remove_replaced_content(&replaced, &erased, originals.removal);
 
     Ok(())
 }
@@ -792,31 +830,27 @@ fn without_section_replacement_text(op: &ContentOp) -> ContentOp {
 struct NewResources {
     dict: PdfDict,
     replaced: Vec<PdfObject>,
-    erased: Vec<PdfObject>,
+    is_changed: bool,
 }
 
-fn with_new_resources(
-    modifier: &mut DocumentModifier,
-    resources: Option<&PdfObject>,
-    old_ops: &[ContentOp],
-    filtered: FilteredContent,
-) -> (Vec<ContentOp>, Option<NewResources>) {
-    let ops = filtered.ops;
-    let has_new_images = !filtered.images.is_empty();
-    let mut new = NewResources::replacing(modifier, resources);
-    new.remove_replacement_text(modifier, &filtered.property_list_names);
-    for (category, operator) in [(&b"XObject"[..], &b"Do"[..]), (b"Shading", b"sh")] {
-        let used = names_used(&ops, operator);
-        new.remove_undrawn(modifier, category, &names_used(old_ops, operator), &used);
+fn new_entries(
+    property_lists: Vec<(Vec<u8>, PdfObject)>,
+    images: &[(Vec<u8>, OverwrittenImage)],
+) -> PdfObject {
+    let images = images.iter();
+    let images = images.map(|(name, image)| (name.clone(), image.without_samples()));
+    dict_from([
+        (b"Properties".to_vec(), dict_from(property_lists)),
+        (b"XObject".to_vec(), dict_from(images)),
+    ])
+}
+
+fn dict_from(entries: impl IntoIterator<Item = (Vec<u8>, PdfObject)>) -> PdfObject {
+    let mut dict = PdfDict::new();
+    for (key, value) in entries {
+        dict.insert(key, value);
     }
-    if has_new_images {
-        new.add_images(modifier, filtered.images);
-    }
-    if new.replaced.is_empty() && !has_new_images {
-        return (ops, None);
-    }
-    new.replaced.extend(resources.cloned());
-    (ops, Some(new))
+    PdfObject::Dict(dict)
 }
 
 fn current_dict(modifier: &DocumentModifier, entry: &PdfObject) -> Option<PdfDict> {
@@ -833,7 +867,7 @@ impl NewResources {
                 .and_then(|entry| current_dict(modifier, entry))
                 .unwrap_or_default(),
             replaced: Vec::new(),
-            erased: Vec::new(),
+            is_changed: false,
         }
     }
 
@@ -845,6 +879,7 @@ impl NewResources {
     }
 
     fn replace_category(&mut self, category: &[u8], entries: PdfDict) {
+        self.is_changed = true;
         self.replaced.extend(self.dict.remove(category));
         self.dict
             .insert(category.to_vec(), PdfObject::Dict(entries));
@@ -855,6 +890,9 @@ impl NewResources {
         modifier: &mut DocumentModifier,
         images: Vec<(Vec<u8>, OverwrittenImage)>,
     ) {
+        if images.is_empty() {
+            return;
+        }
         let mut xobjects = self.category(modifier, b"XObject");
         for (name, image) in images {
             xobjects.insert(name, PdfObject::Reference(image.add_to(modifier)));
@@ -862,36 +900,39 @@ impl NewResources {
         self.replace_category(b"XObject", xobjects);
     }
 
-    fn remove_undrawn(
-        &mut self,
-        modifier: &DocumentModifier,
-        category: &[u8],
-        before: &BTreeSet<Vec<u8>>,
-        after: &BTreeSet<Vec<u8>>,
-    ) {
-        let mut entries = self.category(modifier, category);
-        let undrawn: Vec<PdfObject> = before
-            .difference(after)
-            .filter_map(|name| entries.remove(name))
-            .collect();
-        if undrawn.is_empty() {
+    fn remove_originals(&mut self, modifier: &DocumentModifier, originals: &ErasedOriginals) {
+        self.remove_entries(modifier, &originals.entries);
+        if originals.soft_masks.is_empty() {
             return;
         }
-        let other_names: Vec<Vec<u8>> = entries
-            .iter()
-            .filter(|(name, entry)| {
-                entry.is_reference() && undrawn.contains(entry) && !after.contains(*name)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in other_names {
-            entries.remove(&name);
+        let mut states = self.category(modifier, b"ExtGState");
+        for name in &originals.soft_masks {
+            let state = states.get(name);
+            if let Some(mut state) = state.and_then(|entry| current_dict(modifier, entry)) {
+                state.remove(b"SMask");
+                self.replaced.extend(states.remove(name));
+                states.insert(name.clone(), PdfObject::Dict(state));
+            }
         }
-        self.erased.extend(undrawn);
-        self.replace_category(category, entries);
+        self.replace_category(b"ExtGState", states);
     }
 
-    fn remove_replacement_text(&mut self, modifier: &DocumentModifier, names: &BTreeSet<Vec<u8>>) {
+    fn remove_entries(&mut self, modifier: &DocumentModifier, entries: &[(&[u8], Vec<u8>)]) {
+        for of_category in entries.chunk_by(|(a, _), (b, _)| a == b) {
+            let category = of_category[0].0;
+            let mut left = self.category(modifier, category);
+            for (_, name) in of_category {
+                left.remove(name);
+            }
+            self.replace_category(category, left);
+        }
+    }
+
+    fn remove_replacement_text(
+        &mut self,
+        modifier: &DocumentModifier,
+        names: &BTreeSet<Vec<u8>>,
+    ) -> Vec<(Vec<u8>, PdfObject)> {
         let mut properties = self.category(modifier, b"Properties");
         let named: Vec<&PdfObject> = names.iter().filter_map(|n| properties.get(n)).collect();
         let affected: Vec<(Vec<u8>, PdfObject)> = properties
@@ -901,7 +942,7 @@ impl NewResources {
             })
             .map(|(name, entry)| (name.clone(), entry.clone()))
             .collect();
-        let mut is_changed = false;
+        let mut new_lists = Vec::new();
         for (name, entry) in affected {
             let Some(mut list) = current_dict(modifier, &entry) else {
                 continue;
@@ -913,13 +954,14 @@ impl NewResources {
             if !removed.is_empty() {
                 self.replaced.push(entry);
                 self.replaced.extend(removed);
-                properties.insert(name, PdfObject::Dict(list));
-                is_changed = true;
+                properties.insert(name.clone(), PdfObject::Dict(list.clone()));
+                new_lists.push((name, PdfObject::Dict(list)));
             }
         }
-        if is_changed {
+        if !new_lists.is_empty() {
             self.replace_category(b"Properties", properties);
         }
+        new_lists
     }
 }
 
