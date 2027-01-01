@@ -1,6 +1,11 @@
 //! A Type0 font's encoding CMap: character codes to CIDs (ISO 32000-2
 //! §9.7.5, §9.7.6).
 
+#[cfg(feature = "predefined-cmaps")]
+mod predefined;
+
+use std::sync::Arc;
+
 use crate::content::{Operand, parse_past_deep_operands};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 
@@ -140,7 +145,7 @@ pub struct CMapCode {
 pub struct EncodingCMap {
     codespace: Vec<Codespace>,
     /// This CMap's mappings, then those of each CMap it uses in turn.
-    layers: Vec<Mappings>,
+    layers: Vec<Arc<Mappings>>,
     wmode: u8,
 }
 
@@ -158,7 +163,7 @@ impl EncodingCMap {
         });
         EncodingCMap {
             codespace: vec![Codespace::new(&[0, 0], &[0xFF, 0xFF]).unwrap()],
-            layers: vec![layer],
+            layers: vec![Arc::new(layer)],
             wmode,
         }
     }
@@ -252,7 +257,7 @@ impl EncodingCMap {
             .map_or(0, |r| r.cid_of(code))
     }
 
-    /// Parse an embedded CMap stream's decoded data.
+    /// Parse a CMap file, or an embedded CMap stream's decoded data.
     fn parse(data: &[u8]) -> Parsed {
         let ops = parse_past_deep_operands(data);
         let mut codespace = Vec::new();
@@ -335,7 +340,7 @@ impl EncodingCMap {
         Parsed {
             cmap: EncodingCMap {
                 codespace,
-                layers: vec![layer],
+                layers: vec![Arc::new(layer)],
                 wmode: wmode.unwrap_or(0),
             },
             use_cmap,
@@ -353,12 +358,12 @@ impl EncodingCMap {
     }
 }
 
-/// What parsing an embedded CMap stream gives.
+/// What parsing a CMap gives.
 struct Parsed {
     cmap: EncodingCMap,
     /// The name the `usecmap` operator names.
     use_cmap: Option<Vec<u8>>,
-    /// `/WMode` as the stream defines it.
+    /// `/WMode` as the CMap defines it.
     wmode: Option<u8>,
 }
 
@@ -366,12 +371,15 @@ fn be_number(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0, |acc, &b| (acc << 8) | b as u32)
 }
 
-/// The CMap a predefined name stands for. Only `Identity-H` and
-/// `Identity-V` are known.
+/// The CMap a predefined name stands for: `Identity-H` or `Identity-V`, or
+/// with the `predefined-cmaps` feature a bundled one.
 fn named_cmap(name: &[u8]) -> Option<EncodingCMap> {
     match name {
         b"Identity-H" => Some(EncodingCMap::identity(0)),
         b"Identity-V" => Some(EncodingCMap::identity(1)),
+        #[cfg(feature = "predefined-cmaps")]
+        _ => predefined::find(name),
+        #[cfg(not(feature = "predefined-cmaps"))]
         _ => None,
     }
 }
@@ -379,10 +387,12 @@ fn named_cmap(name: &[u8]) -> Option<EncodingCMap> {
 /// `usecmap` chains are followed at most this deep.
 const MAX_USE_CMAP_DEPTH: usize = 8;
 
-/// The encoding CMap of a Type0 font dictionary, from its `/Encoding`:
-/// `Identity-H`/`-V`, or an embedded CMap stream with the embedded or
-/// Identity CMaps it uses. A missing, unreadable or other named encoding
-/// gives `Identity-H`. `resolve` resolves references; `decode` returns a
+/// The encoding CMap of a Type0 font dictionary, from its `/Encoding`: a
+/// predefined CMap's name, or an embedded CMap stream with the embedded or
+/// predefined CMaps it uses. `Identity-H` and `Identity-V` are always known,
+/// Adobe's other predefined CMaps with the `predefined-cmaps` feature (on by
+/// default). A missing or unreadable encoding, or an unknown name, gives
+/// `Identity-H`. `resolve` resolves references; `decode` returns a
 /// stream's decoded data.
 pub fn type0_encoding_cmap(
     font: &PdfDict,
@@ -712,6 +722,47 @@ mod tests {
         assert_eq!(codes(&c, b"AB"), vec![(0x41, 1, 300), (0x42, 1, 301)]);
     }
 
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_vertical_predefined_cmap_maps_its_own_codes_then_its_horizontal_parents() {
+        let named = |name: &[u8]| {
+            let font = font_with_encoding(PdfObject::Name(name.to_vec()));
+            type0_encoding_cmap(&font, resolver(&[]), |_, d| Some(d.to_vec()))
+        };
+        let text = b"\x20\x10\x30\x42";
+        let (h, v) = (named(b"UniJIS-UCS2-H"), named(b"UniJIS-UCS2-V"));
+        assert_eq!((h.wmode(), v.wmode()), (0, 1));
+        assert_eq!(codes(&h, text), vec![(0x2010, 2, 662), (0x3042, 2, 843)]);
+        assert_eq!(codes(&v, text), vec![(0x2010, 2, 7893), (0x3042, 2, 843)]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn an_embedded_cmap_uses_a_predefined_one_after_its_own_mappings() {
+        let mut by_name = PdfDict::new();
+        by_name.insert(
+            b"UseCMap".to_vec(),
+            PdfObject::Name(b"UniGB-UCS2-H".to_vec()),
+        );
+        let streams = vec![
+            (10, by_name, "1 begincidchar <4E00> 9 endcidchar"),
+            (
+                11,
+                PdfDict::new(),
+                "/UniGB-UCS2-H usecmap 1 begincidchar <4E00> 9 endcidchar",
+            ),
+        ];
+        for n in [10, 11] {
+            let font = font_with_encoding(reference(n));
+            let c = type0_encoding_cmap(&font, resolver(&streams), |_, d| Some(d.to_vec()));
+            assert_eq!(
+                codes(&c, b"\x00\x41\x4E\x00"),
+                vec![(0x41, 2, 34), (0x4E00, 2, 9)],
+                "{n}"
+            );
+        }
+    }
+
     #[test]
     fn a_usecmap_cycle_terminates() {
         let streams = vec![
@@ -727,9 +778,11 @@ mod tests {
     }
 
     #[test]
-    fn named_and_unreadable_encodings_fall_back_to_identity() {
+    fn unknown_names_and_unreadable_encodings_fall_back_to_identity() {
         for encoding in [
             PdfObject::Name(b"Identity-H".to_vec()),
+            PdfObject::Name(b"No-Such-CMap-H".to_vec()),
+            #[cfg(not(feature = "predefined-cmaps"))]
             PdfObject::Name(b"UniJIS-UCS2-H".to_vec()),
             reference(99),
         ] {

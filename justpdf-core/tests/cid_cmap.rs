@@ -1,12 +1,26 @@
-//! Text extraction reads a Type0 font's codes through its embedded encoding
-//! CMap: split by the codespace, widths looked up by CID, ToUnicode by code.
+//! Text extraction reads a Type0 font's codes through its embedded or
+//! predefined encoding CMap: split by the codespace, widths looked up by CID,
+//! ToUnicode by code.
 
 #[path = "common/pdf.rs"]
 mod pdf;
+#[cfg(feature = "predefined-cmaps")]
+#[path = "common/to_unicode.rs"]
+mod to_unicode;
 #[path = "common/type0.rs"]
 mod type0;
 
+use justpdf_core::text::PageText;
+#[cfg(feature = "predefined-cmaps")]
+use to_unicode::{IDENTITY, to_unicode_page};
 use type0::{cid_font, round, stream, type0_page};
+
+fn placements(page: PageText) -> Vec<(String, f64, f64)> {
+    page.chars
+        .into_iter()
+        .map(|c| (c.unicode, round(c.x), round(c.width)))
+        .collect()
+}
 
 fn placed(
     cmap: &str,
@@ -23,11 +37,11 @@ fn placed(
         font.push_str(" /ToUnicode 8 0 R");
         objects.push(stream("", body));
     }
-    type0_page(&font, &format!("10 100 Td <{shown}> Tj"), &objects)
-        .chars
-        .into_iter()
-        .map(|c| (c.unicode, round(c.x), round(c.width)))
-        .collect()
+    placements(type0_page(
+        &font,
+        &format!("10 100 Td <{shown}> Tj"),
+        &objects,
+    ))
 }
 
 const CODE_41_TO_CID_300: &str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
@@ -109,4 +123,43 @@ fn identity_h_is_unchanged() {
     );
     let xs: Vec<f64> = chars.into_iter().map(|c| c.1).collect();
     assert_eq!(xs, vec![10.0, 15.0]);
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn a_predefined_cmap_splits_one_and_two_byte_codes() {
+    let page = to_unicode_page(
+        "90ms-RKSJ-H",
+        "/DW 1000 /W [264 [500] 343 [500]]",
+        "3 beginbfchar <41> <0041> <82A0> <3042> <B1> <FF71> endbfchar",
+        "10 100 Td <4182A0B141> Tj",
+    );
+    assert_eq!(
+        placements(page),
+        vec![
+            ("A".to_string(), 10.0, 5.0),
+            ("あ".to_string(), 15.0, 10.0),
+            ("ｱ".to_string(), 25.0, 5.0),
+            ("A".to_string(), 30.0, 5.0),
+        ]
+    );
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn a_code_advances_by_the_width_of_the_cid_a_predefined_cmap_maps_it_to() {
+    let page = to_unicode_page(
+        "UniJIS-UCS2-H",
+        "/DW 1000 /W [843 [500] 1125 [2000]]",
+        IDENTITY,
+        "10 100 Td <30424E9C3042> Tj",
+    );
+    assert_eq!(
+        placements(page),
+        vec![
+            ("あ".to_string(), 10.0, 5.0),
+            ("亜".to_string(), 15.0, 20.0),
+            ("あ".to_string(), 35.0, 5.0),
+        ]
+    );
 }

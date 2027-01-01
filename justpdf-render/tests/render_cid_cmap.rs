@@ -1,5 +1,5 @@
 //! The raster and SVG renderers read a Type0 font's codes through its
-//! embedded encoding CMap: widths and `/CIDToGIDMap` are looked up by CID.
+//! embedded or predefined encoding CMap: widths and `/CIDToGIDMap` are looked up by CID.
 
 mod common;
 
@@ -18,10 +18,10 @@ const CODE_0101_TO_CID_300: &str = "/CIDInit /ProcSet findresource begin 12 dict
      endcmap CMapName currentdict /CMap defineresource pop end end";
 
 /// A page showing the hex string `shown` in red at 10 pt from (10, 40) in a
-/// Type0 font whose `/Encoding` is the CMap stream `cmap`, over a
-/// CIDFontType2 with no font program (each glyph a box as wide as its
-/// width) whose dictionary ends with `entries`.
-fn show(cmap: &str, entries: &str, shown: &str) -> PdfDocument {
+/// Type0 font whose `/Encoding` is object 7, `encoding`, over a CIDFontType2
+/// with no font program (each glyph a box as wide as its width) whose
+/// dictionary ends with `entries`.
+fn show(encoding: common::Obj, entries: &str, shown: &str) -> PdfDocument {
     let cid = format!(
         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /CIDTest \
          /CIDSystemInfo << /Registry (Adobe) /Ordering (Test) /Supplement 0 >> {entries} >>"
@@ -35,28 +35,48 @@ fn show(cmap: &str, entries: &str, shown: &str) -> PdfDocument {
                  /DescendantFonts [6 0 R] >>",
             ),
             Plain(&cid),
-            Stream("/Type /CMap", cmap),
+            encoding,
         ],
     )
 }
 
+fn show_through_each_cmap() -> [(&'static str, PdfDocument); 2] {
+    [
+        (
+            "embedded",
+            show(
+                Stream("/Type /CMap", CODE_0101_TO_CID_300),
+                "/W [257 [500] 300 [2000]]",
+                "0101",
+            ),
+        ),
+        (
+            "predefined",
+            show(
+                Plain("/UniJIS-UCS2-H"),
+                "/W [843 [2000] 12354 [500]]",
+                "3042",
+            ),
+        ),
+    ]
+}
+
 #[test]
 fn a_raster_box_is_as_wide_as_the_mapped_cids_width() {
-    // <0101> is CID 300, 2000 units: its box spans x 10–30. Code 0x101 itself
+    // The CID is 2000 units: its box spans x 10–30. The code itself as a CID
     // is 500 units wide, which would end the box at x 15.
-    let doc = show(CODE_0101_TO_CID_300, "/W [257 [500] 300 [2000]]", "0101");
-    assert_eq!(rgb(&doc, 25, 58), RED);
-    assert_eq!(rgb(&doc, 35, 58), WHITE);
+    for (cmap, doc) in show_through_each_cmap() {
+        assert_eq!(rgb(&doc, 25, 58), RED, "{cmap}");
+        assert_eq!(rgb(&doc, 35, 58), WHITE, "{cmap}");
+    }
 }
 
 #[test]
 fn an_svg_placeholder_is_as_wide_as_the_mapped_cids_width() {
-    let svg = render_page_to_svg(
-        &show(CODE_0101_TO_CID_300, "/W [257 [500] 300 [2000]]", "0101"),
-        0,
-    )
-    .unwrap();
-    assert!(svg.contains("M0 -2 L20 -2"), "{svg}");
+    for (cmap, doc) in show_through_each_cmap() {
+        let svg = render_page_to_svg(&doc, 0).unwrap();
+        assert!(svg.contains("M0 -2 L20 -2"), "{cmap}: {svg}");
+    }
 }
 
 fn hex(data: &[u8]) -> String {

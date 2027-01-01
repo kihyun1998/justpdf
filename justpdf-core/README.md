@@ -50,7 +50,7 @@ std::fs::write("output.pdf", &compressed)?;
 
 - **PDF parsing & writing** — incremental updates, object streams, cross-reference streams
 - **Unicode text on pages** — caller-supplied TrueType fonts (`.ttf`, `.ttc` faces) embedded as subset Type0 fonts with fallback chains, so Korean, Japanese, Chinese and Cyrillic text draws and extracts back (no shaping or bidi yet)
-- **Text extraction** — Unicode, CJK, ToUnicode CMap support
+- **Text extraction** — Unicode, CJK, ToUnicode CMap support, Adobe's predefined CMaps (`90ms-RKSJ-H`, `UniJIS-UCS2-H`, …)
 - **Compression engine** (`high` strips metadata and `extreme` also embedded files and JavaScript, except what a declared PDF/A, PDF/UA or associated file needs) — JPEG re-encoding, image downscaling, font subsetting, stream dedup, Flate re-compression, unused-resource removal, metadata stripping, grayscale conversion, DPI-aware scaling
 - **4 compression presets** — `low`, `medium`, `high`, `extreme` + fully custom options (encrypted input must be decrypted first)
 - **Encryption & decryption** — RC4, AES-128, AES-256 (R2–R6)
@@ -68,6 +68,7 @@ std::fs::write("output.pdf", &compressed)?;
 |---------|-------------|
 | `mmap` | Memory-mapped file I/O via `memmap2` |
 | `arena` | Arena allocator via `bumpalo` for reduced allocation overhead |
+| `predefined-cmaps` (default) | Adobe's 189 predefined CMaps (about 2.5 MB), for Type0 fonts that name one without embedding it. Without it, a name other than `Identity-H` and `Identity-V` is read as `Identity-H` |
 
 ## Repository
 
@@ -76,3 +77,5 @@ std::fs::write("output.pdf", &compressed)?;
 ## License
 
 MIT OR Apache-2.0
+
+The CMap files in `cmaps/adobe/` are Adobe's, under the BSD 3-Clause licence in `cmaps/adobe/LICENSE.md`.

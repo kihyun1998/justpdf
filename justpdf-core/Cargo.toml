@@ -2,7 +2,7 @@
 name = "justpdf-core"
 version = "0.1.4"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 description = "Pure Rust PDF engine — parsing, writing, compression, text extraction, encryption, digital signatures"
 repository = "https://github.com/kihyun1998/justpdf"
 keywords = ["pdf", "parser", "compression", "text-extraction", "digital-signature"]
@@ -10,9 +10,10 @@ categories = ["parser-implementations", "text-processing"]
 homepage = "https://github.com/kihyun1998/justpdf"
 
 [features]
-default = []
+default = ["predefined-cmaps"]
 mmap = ["memmap2"]
 arena = ["bumpalo"]
+predefined-cmaps = []
 
 [dependencies]
 thiserror = "2"

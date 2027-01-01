@@ -20,6 +20,7 @@ A WASM module that compresses PDFs in the browser with no server. It exposes onl
 - The crate builds for `wasm32-unknown-unknown` at 88b2a08 (measured, `cargo check -p justpdf-compress-wasm --target wasm32-unknown-unknown`, 2026-10-30).
 - The direct `getrandom` dependency is there only for its `js` feature, which this crate's code does not use ([Wasm randomness](../invariant/wasm-randomness.md)).
 - `pkg/` (the `wasm-pack` output the README's example imports) is not in the repository, and `.gitignore` does not ignore it, so a local build shows it as untracked (read at 88b2a08).
+- **Core's bundled CMaps are not in the module** (*measured* 2027-01-01, #306: the release `.wasm`, 2,567,032 bytes, holds neither the name nor the data of `UniJIS-UCS2-H`): compression never looks a CMap up by name ([CID fonts](cid-fonts.md)).
 - **Input bounds**: nothing in the crate bounds the input; it inherits [Compress pipeline](compress-pipeline.md)'s (none) inside wasm32's 4 GiB address space. The only size limit at the seam is just-pdf-web's 500 MB hard cap.
 
 ## Code

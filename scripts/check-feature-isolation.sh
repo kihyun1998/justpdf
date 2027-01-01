@@ -84,6 +84,9 @@ assert_check_ok() {
   fi
 }
 
+# --- justpdf-core (issue #306) ---
+assert_check_ok justpdf-core "" "core/no-features"
+
 # --- justpdf-special (issue #1) ---
 # Default features must NOT pull justpdf-render
 assert_dep_absent justpdf-special justpdf-render "" "special/default"
