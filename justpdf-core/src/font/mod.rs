@@ -300,29 +300,19 @@ pub fn resolve_font_entries(
         ],
         &mut resolve,
     );
-    if let Some(PdfObject::Dict(system_info)) = resolved.get(b"CIDSystemInfo") {
-        let mut system_info = system_info.clone();
-        resolve_values(&mut system_info, &[b"Registry", b"Ordering"], &mut resolve);
-        resolved.insert(b"CIDSystemInfo".to_vec(), PdfObject::Dict(system_info));
-    }
-    if let Some(PdfObject::Dict(descriptor)) = resolved.get(b"FontDescriptor") {
-        let mut descriptor = descriptor.clone();
-        resolve_values(&mut descriptor, &[b"MissingWidth"], &mut resolve);
-        resolved.insert(b"FontDescriptor".to_vec(), PdfObject::Dict(descriptor));
-    }
-    if let Some(PdfObject::Dict(encoding)) = resolved.get(b"Encoding") {
-        let mut encoding = encoding.clone();
-        resolve_values(
-            &mut encoding,
-            &[b"BaseEncoding", b"Differences"],
-            &mut resolve,
-        );
+    edit_inner_dict(&mut resolved, b"CIDSystemInfo", |system_info| {
+        resolve_values(system_info, &[b"Registry", b"Ordering"], &mut resolve);
+    });
+    edit_inner_dict(&mut resolved, b"FontDescriptor", |descriptor| {
+        resolve_values(descriptor, &[b"MissingWidth"], &mut resolve);
+    });
+    edit_inner_dict(&mut resolved, b"Encoding", |encoding| {
+        resolve_values(encoding, &[b"BaseEncoding", b"Differences"], &mut resolve);
         if let Some(PdfObject::Array(values)) = encoding.get(b"Differences") {
             let values = resolve_elements(values, &mut resolve);
             encoding.insert(b"Differences".to_vec(), PdfObject::Array(values));
         }
-        resolved.insert(b"Encoding".to_vec(), PdfObject::Dict(encoding));
-    }
+    });
     for key in [&b"Widths"[..], b"FontMatrix", b"FontBBox", b"DW2"] {
         if let Some(PdfObject::Array(values)) = resolved.get(key) {
             let values = resolve_elements(values, &mut resolve);
@@ -344,6 +334,14 @@ pub fn resolve_font_entries(
         }
     }
     resolved
+}
+
+fn edit_inner_dict(dict: &mut PdfDict, key: &[u8], edit: impl FnOnce(&mut PdfDict)) {
+    if let Some(PdfObject::Dict(inner)) = dict.get(key) {
+        let mut inner = inner.clone();
+        edit(&mut inner);
+        dict.insert(key.to_vec(), PdfObject::Dict(inner));
+    }
 }
 
 fn resolve_values(
