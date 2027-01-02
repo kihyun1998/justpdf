@@ -3,6 +3,7 @@ pub mod compress;
 pub mod document;
 pub mod encode;
 pub(crate) mod image;
+pub(crate) mod incremental;
 pub(crate) mod jpeg;
 pub mod linearize;
 pub mod merge;

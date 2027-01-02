@@ -192,7 +192,7 @@ fn decrypt_strings_or_keep(
 
 /// Whether `dict` is a cross-reference stream dictionary (`/Type /XRef`),
 /// whose data and strings are never encrypted.
-pub(super) fn is_xref_stream(dict: &PdfDict) -> bool {
+pub(crate) fn is_xref_stream(dict: &PdfDict) -> bool {
     matches!(dict.get(b"Type"), Some(PdfObject::Name(n)) if n == b"XRef")
 }
 

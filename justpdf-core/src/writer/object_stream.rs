@@ -4,6 +4,7 @@ use crate::error::{JustPdfError, Result};
 use crate::object::{PdfDict, PdfObject};
 use crate::writer::encode::encode_flate;
 use crate::writer::serialize::serialize_object;
+use crate::xref::XrefEntry;
 
 /// Information about compressed objects for xref stream generation.
 #[derive(Debug, Clone)]
@@ -268,122 +269,109 @@ pub(crate) fn write_xref_stream_with_generations(
         .max(compressed.iter().map(|c| c.obj_num).max().unwrap_or(0));
     let size = max_obj_num + 1;
 
-    // Build offset map for type 1 entries
     let mut offset_map = std::collections::HashMap::new();
     for (num, off) in offsets {
         offset_map.insert(*num, *off);
     }
 
-    // Build compressed object map for type 2 entries
     let mut compressed_map: std::collections::HashMap<u32, (u32, u32)> =
         std::collections::HashMap::new();
     for info in compressed {
         compressed_map.insert(info.obj_num, (info.objstm_num, info.index));
     }
 
-    // Determine field widths.
-    // W = [w1 w2 w3] where:
-    //   field 1: type (1 byte: 0=free, 1=normal, 2=compressed)
-    //   field 2: offset or obj stream number
-    //   field 3: generation number or index within obj stream
-    let max_offset = offsets.iter().map(|(_, o)| *o).max().unwrap_or(0);
-    let max_objstm_num = compressed
-        .iter()
-        .map(|c| c.objstm_num as usize)
-        .max()
-        .unwrap_or(0);
     let xref_offset = buf.len();
-    let w2 = bytes_needed(max_offset.max(max_objstm_num).max(xref_offset) as u64);
-    let w1 = 1u8;
-    let max_index = compressed.iter().map(|c| c.index).max().unwrap_or(0);
-    let max_gen = generations.values().copied().max().unwrap_or(0);
-    let w3 = bytes_needed(max_index.max(255).max(u32::from(max_gen)) as u64);
-
-    // Build stream data
-    let entry_size = (w1 + w2 + w3) as usize;
-    let mut stream_data = Vec::with_capacity(entry_size * size as usize);
-
-    for obj_num in 0..size {
-        if obj_num == 0 {
-            // Free entry: type=0, next free=0, gen=255
-            stream_data.push(0u8);
-            write_field(&mut stream_data, 0, w2);
-            write_field(&mut stream_data, 255, w3);
+    let free = |gen_num| XrefEntry::Free {
+        next_free: 0,
+        gen_num,
+    };
+    let entries = (0..size).map(|obj_num| {
+        let entry = if obj_num == 0 {
+            free(255)
         } else if let Some(&off) = offset_map.get(&obj_num) {
-            // In-use entry: type=1, offset, generation
-            stream_data.push(1u8);
-            write_field(&mut stream_data, off as u64, w2);
-            let gen_num = crate::writer::generation_of(generations, obj_num);
-            write_field(&mut stream_data, u64::from(gen_num), w3);
-        } else if let Some(&(objstm_num, index)) = compressed_map.get(&obj_num) {
-            // Compressed entry: type=2, objstm number, index within stream
-            stream_data.push(2u8);
-            write_field(&mut stream_data, objstm_num as u64, w2);
-            write_field(&mut stream_data, index as u64, w3);
+            XrefEntry::InUse {
+                offset: off as u64,
+                gen_num: crate::writer::generation_of(generations, obj_num),
+            }
+        } else if let Some(&(obj_stream_num, index_within)) = compressed_map.get(&obj_num) {
+            XrefEntry::Compressed {
+                obj_stream_num,
+                index_within,
+            }
         } else if obj_num == xref_stm_obj_num {
-            // The xref stream itself: type=1, offset = current buf position
-            stream_data.push(1u8);
-            write_field(&mut stream_data, xref_offset as u64, w2);
-            write_field(&mut stream_data, 0, w3);
+            XrefEntry::InUse {
+                offset: xref_offset as u64,
+                gen_num: 0,
+            }
         } else {
-            // Free entry
-            stream_data.push(0u8);
-            write_field(&mut stream_data, 0, w2);
-            write_field(&mut stream_data, 0, w3);
-        }
-    }
+            free(0)
+        };
+        (obj_num, entry)
+    });
 
-    // Compress stream data
-    let compressed = encode_flate(&stream_data)?;
-
-    let mut dict = PdfDict::new();
-    dict.insert(b"Type".to_vec(), PdfObject::Name(b"XRef".to_vec()));
-    dict.insert(b"Size".to_vec(), PdfObject::Integer(size as i64));
-    dict.insert(
-        b"W".to_vec(),
-        PdfObject::Array(vec![
-            PdfObject::Integer(w1 as i64),
-            PdfObject::Integer(w2 as i64),
-            PdfObject::Integer(w3 as i64),
-        ]),
-    );
-    dict.insert(b"Root".to_vec(), PdfObject::Reference(catalog_ref.clone()));
+    let mut trailer = PdfDict::new();
+    trailer.insert(b"Size".to_vec(), PdfObject::Integer(size as i64));
+    trailer.insert(b"Root".to_vec(), PdfObject::Reference(catalog_ref.clone()));
     if let Some(info) = info_ref {
-        dict.insert(b"Info".to_vec(), PdfObject::Reference(info.clone()));
+        trailer.insert(b"Info".to_vec(), PdfObject::Reference(info.clone()));
     }
-    dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
-
-    // Write as an indirect object
-    writeln!(buf, "{} 0 obj", xref_stm_obj_num)?;
-    // Manually write the stream with correct /Length
-    let mut stream_dict = dict;
-    stream_dict.insert(
-        b"Length".to_vec(),
-        PdfObject::Integer(compressed.len() as i64),
-    );
-    crate::writer::serialize::serialize_dict(buf, &stream_dict)?;
-    buf.extend_from_slice(b"\nstream\r\n");
-    buf.extend_from_slice(&compressed);
-    buf.extend_from_slice(b"\r\nendstream");
-    write!(buf, "\nendobj\n")?;
-
-    // startxref
+    write_xref_stream_object(buf, xref_stm_obj_num, trailer, entries)?;
     write!(buf, "startxref\n{}\n%%EOF\n", xref_offset)?;
 
     Ok(())
 }
 
+pub(crate) fn write_xref_stream_object(
+    buf: &mut Vec<u8>,
+    obj_num: u32,
+    trailer: PdfDict,
+    entries: impl Iterator<Item = (u32, XrefEntry)> + Clone,
+) -> Result<()> {
+    let mut largest = [0; 3];
+    for (_, entry) in entries.clone() {
+        for (largest, field) in largest.iter_mut().zip(entry.fields()) {
+            *largest = field.max(*largest);
+        }
+    }
+    let widths = largest.map(bytes_needed);
+
+    let mut data = Vec::new();
+    let mut subsections: Vec<[i64; 2]> = Vec::new();
+    for (num, entry) in entries {
+        for (field, width) in entry.fields().into_iter().zip(widths) {
+            write_field(&mut data, field, width);
+        }
+        let num = i64::from(num);
+        match subsections.last_mut() {
+            Some([first, count]) if *first + *count == num => *count += 1,
+            _ => subsections.push([num, 1]),
+        }
+    }
+    let data = encode_flate(&data)?;
+
+    let integers =
+        |values: &[i64]| PdfObject::Array(values.iter().map(|&n| PdfObject::Integer(n)).collect());
+    let mut dict = trailer;
+    dict.insert(b"Type".to_vec(), PdfObject::Name(b"XRef".to_vec()));
+    dict.insert(b"W".to_vec(), integers(&widths.map(i64::from)));
+    let every_number = [0, dict.get_i64(b"Size").unwrap_or(0)];
+    if subsections != [every_number] {
+        dict.insert(b"Index".to_vec(), integers(&subsections.concat()));
+    }
+    dict.insert(b"Filter".to_vec(), PdfObject::Name(b"FlateDecode".to_vec()));
+    dict.insert(b"Length".to_vec(), PdfObject::Integer(data.len() as i64));
+
+    writeln!(buf, "{obj_num} 0 obj")?;
+    crate::writer::serialize::serialize_dict(buf, &dict)?;
+    buf.extend_from_slice(b"\nstream\r\n");
+    buf.extend_from_slice(&data);
+    buf.extend_from_slice(b"\r\nendstream\nendobj\n");
+    Ok(())
+}
+
 /// Compute the number of bytes needed to represent `val`.
 fn bytes_needed(val: u64) -> u8 {
-    if val <= 0xFF {
-        1
-    } else if val <= 0xFFFF {
-        2
-    } else if val <= 0xFF_FFFF {
-        3
-    } else {
-        4
-    }
+    (val.max(1).ilog2() / 8 + 1) as u8
 }
 
 /// Write a value as big-endian in exactly `width` bytes.
@@ -599,6 +587,9 @@ mod tests {
         assert_eq!(bytes_needed(65536), 3);
         assert_eq!(bytes_needed(0xFF_FFFF), 3);
         assert_eq!(bytes_needed(0x100_0000), 4);
+        assert_eq!(bytes_needed(0xFFFF_FFFF), 4);
+        assert_eq!(bytes_needed(0x1_0000_0000), 5);
+        assert_eq!(bytes_needed(u64::MAX), 8);
     }
 
     #[test]
@@ -634,8 +625,32 @@ mod tests {
         assert!(text.contains("3 0 obj"));
         assert!(text.contains("/Type /XRef"));
         assert!(text.contains("/Root 1 0 R"));
+        assert!(!text.contains("/Index"));
         assert!(text.contains("startxref"));
         assert!(text.contains("%%EOF"));
+    }
+
+    #[test]
+    fn an_xref_stream_entry_past_4_gib_keeps_its_offset() {
+        let past_4_gib = XrefEntry::InUse {
+            offset: 0x1_2345_6789,
+            gen_num: 0,
+        };
+        let mut trailer = PdfDict::new();
+        trailer.insert(b"Size".to_vec(), PdfObject::Integer(3));
+        let mut buf = b"%PDF-1.5\n".to_vec();
+        write_xref_stream_object(&mut buf, 2, trailer, [(2, past_4_gib)].into_iter()).unwrap();
+        buf.extend_from_slice(b"startxref\n9\n%%EOF\n");
+
+        let xref = crate::xref::load_xref(&buf).unwrap();
+
+        assert!(matches!(
+            xref.get(2),
+            Some(XrefEntry::InUse {
+                offset: 0x1_2345_6789,
+                gen_num: 0
+            })
+        ));
     }
 
     #[test]

@@ -30,6 +30,17 @@ impl XrefEntry {
             XrefEntry::Free { .. } => None,
         }
     }
+
+    pub(crate) fn fields(&self) -> [u64; 3] {
+        match *self {
+            XrefEntry::Free { next_free, gen_num } => [0, next_free.into(), gen_num.into()],
+            XrefEntry::InUse { offset, gen_num } => [1, offset, gen_num.into()],
+            XrefEntry::Compressed {
+                obj_stream_num,
+                index_within,
+            } => [2, obj_stream_num.into(), index_within.into()],
+        }
+    }
 }
 
 /// The complete cross-reference table with merged trailer.

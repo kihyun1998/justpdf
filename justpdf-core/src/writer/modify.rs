@@ -11,6 +11,7 @@ use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::TreeStep;
 use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
+use crate::writer::incremental::UpdateSection;
 use crate::writer::originals::{ErasedOriginals, OriginalRemoval, PageChange};
 use crate::writer::page::PageBuilder;
 use crate::writer::page_tree::{MovedResources, Objects, PageTree, positions};
@@ -950,14 +951,18 @@ fn each_reference(obj: &PdfObject, is_shown: bool, found: &mut impl FnMut(u32, b
 }
 
 /// Perform an incremental save of `doc`: append the objects the modifier changed
-/// or added, mark the ones it removed as free, and follow them with a new xref
-/// table and a trailer whose `/Prev` points at the original xref.
+/// or added, mark the ones it removed as free, and follow them with a new
+/// cross-reference section whose `/Prev` points at the original one. The new
+/// section has the format of `doc`'s newest: a cross-reference stream after a
+/// cross-reference stream, and a table with a trailer after a table, one with
+/// `/XRefStm` included.
 ///
 /// `modifier` must have been created from `doc`. An object is changed when its
 /// value differs from `doc`'s. A removed object is one `from_document` copied
 /// that the modifier no longer holds, other than an object stream that still
-/// holds an unchanged object or one that could not be read; its entry is
-/// `0000000000 65535 f`. With nothing changed or removed, the original bytes
+/// holds an unchanged object or one that could not be read and, where the new
+/// section is a cross-reference stream, an earlier one; its entry is free, at
+/// generation 65535. With nothing changed or removed, the original bytes
 /// are returned unchanged. The trailer carries the original trailer's keys,
 /// except `/XRefStm` and those of a cross-reference stream. When `doc` is
 /// encrypted, the appended objects are encrypted with its file key, so `doc`
@@ -985,6 +990,7 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
     let original_data = doc.raw_data();
     let old_startxref = crate::xref::find_startxref(original_data)?;
     let previous = crate::xref::load_xref(original_data)?;
+    let appends_table = crate::xref::is_table_at(&original_data[previous.origin..], old_startxref);
 
     let security = match doc.security_state() {
         Some(state) if state.file_key.is_none() => {
@@ -1011,7 +1017,15 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
             continue;
         };
         match current.get(&num) {
-            None => removed.push(num),
+            None => {
+                let is_section = matches!(
+                    &source_obj,
+                    PdfObject::Stream { dict, .. } if crate::crypto::is_xref_stream(dict)
+                );
+                if appends_table || !is_section {
+                    removed.push(num);
+                }
+            }
             Some(obj)
                 if **obj == source_obj
                     && doc
@@ -1055,7 +1069,7 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
         &modifier.writer.objects,
         modifier.catalog_ref().obj_num,
     );
-    let mut offsets: Vec<(u32, usize)> = Vec::new();
+    let mut written: Vec<(IndirectRef, usize)> = Vec::new();
     for (obj_num, obj) in changed {
         let gen_num = modifier.writer.generation(*obj_num);
         let write_obj = match security {
@@ -1068,98 +1082,26 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
             )?,
             None => obj.clone(),
         };
-        offsets.push((*obj_num, buf.len()));
+        written.push((modifier.writer.reference_to(*obj_num), buf.len()));
         writeln!(buf, "{} {} obj", obj_num, gen_num)?;
         crate::writer::serialize::serialize_object(&mut buf, &write_obj)?;
         write!(buf, "\nendobj\n")?;
     }
 
-    let new_xref_offset = buf.len();
-    writeln!(buf, "xref")?;
-    let mut entries: Vec<(u32, Option<usize>)> = offsets
-        .into_iter()
-        .map(|(n, offset)| (n, Some(offset)))
-        .chain(removed.into_iter().map(|n| (n, None)))
-        .collect();
-    entries.sort_by_key(|(n, _)| *n);
-    for (obj_num, offset) in &entries {
-        writeln!(buf, "{} 1", obj_num)?;
-        match offset {
-            Some(offset) => writeln!(
-                buf,
-                "{:010} {:05} n ",
-                offset - previous.origin,
-                modifier.writer.generation(*obj_num)
-            )?,
-            None => writeln!(buf, "{:010} {:05} f ", 0, 65535)?,
-        }
-    }
-
-    let max_obj_num = entries.last().map(|(n, _)| *n).unwrap_or(0);
-    let trailer = incremental_trailer(
-        &previous.trailer,
-        max_obj_num + 1,
-        &modifier.catalog_ref(),
-        modifier
+    UpdateSection {
+        previous: &previous,
+        previous_startxref: old_startxref,
+        written,
+        removed,
+        root: &modifier.catalog_ref(),
+        new_info: modifier
             .info_num
             .map(|n| modifier.writer.reference_to(n))
             .as_ref(),
-        old_startxref,
-    );
-    writeln!(buf, "trailer")?;
-    crate::writer::serialize::serialize_dict(&mut buf, &trailer)?;
-    write!(
-        buf,
-        "\nstartxref\n{}\n%%EOF\n",
-        new_xref_offset - previous.origin
-    )?;
+    }
+    .append_to(&mut buf)?;
 
     Ok(buf)
-}
-
-/// The trailer of an incremental update section: every key of `previous` (the
-/// trailer being updated) except the cross-reference-stream keys and
-/// `/XRefStm`, with `/Size` raised to at least `size`, `/Root` and — when given —
-/// `/Info` replaced, and `/Prev` set to `prev_offset`.
-pub(crate) fn incremental_trailer(
-    previous: &PdfDict,
-    size: u32,
-    root: &IndirectRef,
-    info: Option<&IndirectRef>,
-    prev_offset: usize,
-) -> PdfDict {
-    const NOT_CARRIED: &[&[u8]] = &[
-        b"Prev",
-        b"XRefStm",
-        b"Type",
-        b"W",
-        b"Index",
-        b"Filter",
-        b"DecodeParms",
-        b"Length",
-        b"F",
-        b"FFilter",
-        b"FDecodeParms",
-        b"DL",
-    ];
-
-    let mut trailer = PdfDict::new();
-    for (key, value) in previous.iter() {
-        if !NOT_CARRIED.contains(&key.as_slice()) {
-            trailer.insert(key.clone(), value.clone());
-        }
-    }
-    let previous_size = previous.get_i64(b"Size").unwrap_or(0);
-    trailer.insert(
-        b"Size".to_vec(),
-        PdfObject::Integer(previous_size.max(i64::from(size))),
-    );
-    trailer.insert(b"Root".to_vec(), PdfObject::Reference(root.clone()));
-    if let Some(info) = info {
-        trailer.insert(b"Info".to_vec(), PdfObject::Reference(info.clone()));
-    }
-    trailer.insert(b"Prev".to_vec(), PdfObject::Integer(prev_offset as i64));
-    trailer
 }
 
 #[cfg(test)]
@@ -1167,6 +1109,7 @@ mod tests {
     use super::*;
     use crate::page::collect_pages;
     use crate::writer::document::DocumentBuilder;
+    use crate::writer::incremental::incremental_trailer;
     use crate::writer::merge::merge_documents;
     use crate::writer::page::PageBuilder;
 
@@ -1843,9 +1786,16 @@ mod tests {
         let result = incremental_save(&doc, modifier).unwrap();
         let reopened = PdfDocument::from_bytes(result).unwrap();
 
+        assert_eq!(
+            reopened.trailer().get_name(b"Type"),
+            Some(b"XRef".as_slice())
+        );
         assert!(matches!(
             reopened.xref.get(second_page),
-            Some(crate::xref::XrefEntry::Free { .. })
+            Some(crate::xref::XrefEntry::Free {
+                next_free: 0,
+                gen_num: 65535,
+            })
         ));
         assert_all_objects_resolve(&reopened);
         assert_eq!(collect_pages(&reopened).unwrap().len(), 1);
@@ -1917,113 +1867,27 @@ mod tests {
 
         let result = incremental_save(&doc, modifier).unwrap();
         assert!(result.len() > original.len());
-        let reopened = PdfDocument::from_bytes(result).unwrap();
-        for key in [
-            &b"Type"[..],
-            b"W",
-            b"Index",
-            b"Filter",
-            b"DecodeParms",
-            b"Length",
-        ] {
-            assert!(
-                reopened.trailer().get(key).is_none(),
-                "stream key /{} copied into the trailer",
-                String::from_utf8_lossy(key)
-            );
-        }
+        let reopened = PdfDocument::from_bytes(result.clone()).unwrap();
+        let trailer = reopened.trailer();
+        assert_eq!(trailer.get_name(b"Type"), Some(b"XRef".as_slice()));
+        assert_eq!(trailer.get(b"Root"), doc.trailer().get(b"Root"));
+        assert_eq!(
+            trailer.get_i64(b"Prev"),
+            Some(crate::xref::find_startxref(&original).unwrap() as i64)
+        );
+        let source_numbers = doc.trailer().get_i64(b"Size").unwrap();
+        let [info, section] = [source_numbers, source_numbers + 1];
+        assert_eq!(trailer.get_i64(b"Size"), Some(section + 1));
+        assert_eq!(
+            trailer.get_array(b"Index"),
+            Some(&[PdfObject::Integer(info), PdfObject::Integer(2)][..])
+        );
+        assert_eq!(
+            object_offset(&reopened, section as u32),
+            Some(crate::xref::find_startxref(&result).unwrap())
+        );
         assert_all_objects_resolve(&reopened);
         assert!(first_page_text(&reopened).contains("Streamed"));
-    }
-
-    #[test]
-    fn test_incremental_trailer_copies_previous_keys() {
-        let mut previous = PdfDict::new();
-        for (key, value) in [
-            (&b"Size"[..], PdfObject::Integer(40)),
-            (
-                b"Root",
-                PdfObject::Reference(IndirectRef {
-                    obj_num: 1,
-                    gen_num: 0,
-                }),
-            ),
-            (
-                b"Info",
-                PdfObject::Reference(IndirectRef {
-                    obj_num: 2,
-                    gen_num: 0,
-                }),
-            ),
-            (
-                b"Encrypt",
-                PdfObject::Reference(IndirectRef {
-                    obj_num: 3,
-                    gen_num: 0,
-                }),
-            ),
-            (
-                b"ID",
-                PdfObject::Array(vec![
-                    PdfObject::String(vec![1; 16]),
-                    PdfObject::String(vec![2; 16]),
-                ]),
-            ),
-            (b"Custom", PdfObject::Name(b"Kept".to_vec())),
-            (b"Prev", PdfObject::Integer(9)),
-            (b"XRefStm", PdfObject::Integer(99)),
-            (b"Type", PdfObject::Name(b"XRef".to_vec())),
-            (b"W", PdfObject::Array(vec![PdfObject::Integer(1)])),
-            (b"Index", PdfObject::Array(vec![PdfObject::Integer(0)])),
-            (b"Filter", PdfObject::Name(b"FlateDecode".to_vec())),
-            (b"DecodeParms", PdfObject::Dict(PdfDict::new())),
-            (b"Length", PdfObject::Integer(12)),
-        ] {
-            previous.insert(key.to_vec(), value);
-        }
-        let root = IndirectRef {
-            obj_num: 7,
-            gen_num: 0,
-        };
-
-        let trailer = incremental_trailer(&previous, 20, &root, None, 1234);
-        assert_eq!(trailer.get(b"Size"), Some(&PdfObject::Integer(40)));
-        assert_eq!(
-            trailer.get(b"Root"),
-            Some(&PdfObject::Reference(root.clone()))
-        );
-        assert_eq!(trailer.get(b"Prev"), Some(&PdfObject::Integer(1234)));
-        for key in [&b"Info"[..], b"Encrypt", b"ID", b"Custom"] {
-            assert_eq!(
-                trailer.get(key),
-                previous.get(key),
-                "/{}",
-                String::from_utf8_lossy(key)
-            );
-        }
-        for key in [
-            &b"XRefStm"[..],
-            b"Type",
-            b"W",
-            b"Index",
-            b"Filter",
-            b"DecodeParms",
-            b"Length",
-        ] {
-            assert!(
-                trailer.get(key).is_none(),
-                "/{}",
-                String::from_utf8_lossy(key)
-            );
-        }
-
-        let info = IndirectRef {
-            obj_num: 8,
-            gen_num: 0,
-        };
-        let trailer = incremental_trailer(&previous, 50, &root, Some(&info), 1234);
-        assert_eq!(trailer.get(b"Size"), Some(&PdfObject::Integer(50)));
-        assert_eq!(trailer.get(b"Info"), Some(&PdfObject::Reference(info)));
     }
 
     #[test]
@@ -2825,6 +2689,28 @@ mod tests {
             300,
             b"Generation one",
         );
+    }
+
+    #[test]
+    fn test_incremental_save_after_an_xref_stream_keeps_a_source_generation() {
+        let table = with_info_at_generation(create_plain_pdf(None), None, 300);
+        let doc = PdfDocument::from_bytes(table).unwrap();
+        let source = DocumentModifier::from_document(&doc)
+            .unwrap()
+            .build_with_xref_stream(&[])
+            .unwrap();
+        let doc = PdfDocument::from_bytes(source).unwrap();
+        let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+        modifier.set_info(b"Title", "Updated Title");
+
+        let result = incremental_save(&doc, modifier).unwrap();
+
+        let reopened = PdfDocument::from_bytes(result.clone()).unwrap();
+        assert_eq!(
+            reopened.trailer().get_name(b"Type"),
+            Some(b"XRef".as_slice())
+        );
+        assert_info_at_generation(result, None, 300, b"Updated Title");
     }
 
     #[test]

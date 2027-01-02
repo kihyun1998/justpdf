@@ -48,6 +48,7 @@ When an object is loaded from an authenticated document, decrypts its strings an
 - [Encryption model](encryption-model.md) — supplies the string and stream methods and `/EncryptMetadata`.
 - [Key derivation](key-derivation.md) — per-object keys depend on the number and generation passed here.
 - [Signature detection](signature-detection.md), [Signature verification](signature-verification.md) — read `/Contents` after it went through decryption.
+- [Incremental save](incremental-save.md) — asks `is_xref_stream` which objects are sections of the source, which it does not free before an xref stream (#559).
 - [Document modifier](document-modifier.md) — copies decrypted objects; with `/Crypt` removed on read, a rewrite cannot tell which streams the source left plain.
 
 ## Known holes / open

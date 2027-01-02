@@ -14,7 +14,7 @@ mod rc4;
 mod types;
 
 pub use decrypt::decrypt_object;
-pub(crate) use decrypt::{decrypt_stream_dict, metadata_stream_left_plain};
+pub(crate) use decrypt::{decrypt_stream_dict, is_xref_stream, metadata_stream_left_plain};
 pub(crate) use encrypt::encrypt_object_for_writing;
 pub use encrypt::{EncryptionConfig, EncryptionMethod, encrypt_object, random_file_id};
 pub use types::{CryptFilter, CryptMethod, EncryptionDict, Permissions, SecurityState};

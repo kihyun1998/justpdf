@@ -17,6 +17,7 @@ use signature::SignatureEncoding;
 
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject, real_syntax, string_syntax};
+use crate::writer::incremental::UpdateSection;
 use crate::writer::serialize::serialize_dict;
 
 use super::types::{DigestAlgorithm, SigningOptions};
@@ -33,6 +34,10 @@ const BYTE_RANGE_PLACEHOLDER: &str = "[0 0000000000 0000000000 0000000000]";
 /// `private_key_der`: PKCS#8 DER-encoded RSA private key.
 /// `cert_chain_der`: DER-encoded X.509 certificates (signer first, then intermediates).
 /// `options`: signing options.
+///
+/// The signature is appended to the original bytes, with a cross-reference
+/// section in the format of the file's newest: a cross-reference stream after a
+/// cross-reference stream, a table after a table, one with `/XRefStm` included.
 ///
 /// Returns the signed PDF bytes, or [`JustPdfError::ObjectNotFound`] when the
 /// form's `/Fields` or a field in it is an object the xref lists but the file
@@ -182,10 +187,11 @@ fn build_pdf_with_placeholder(
     let sig_value_num = first_new;
     let sig_field_num = first_new + 1;
     let ap_stream_num = first_new + 2; // for visible signature appearance
-    let field_ref = IndirectRef {
-        obj_num: sig_field_num,
+    let new_object = |obj_num| IndirectRef {
+        obj_num,
         gen_num: 0,
     };
+    let field_ref = new_object(sig_field_num);
 
     // The revised objects that link the field into the document
     let Linked {
@@ -200,7 +206,7 @@ fn build_pdf_with_placeholder(
 
     // Build the signature value dict with placeholder
     // We need to track where /Contents appears in the output
-    let mut offsets = Vec::new();
+    let mut written = Vec::new();
 
     // Write sig value object
     let sig_val_offset = buf.len();
@@ -244,7 +250,7 @@ fn build_pdf_with_placeholder(
         )?;
     }
     write!(buf, ">>\nendobj\n")?;
-    offsets.push((sig_value_num, 0, sig_val_offset));
+    written.push((new_object(sig_value_num), sig_val_offset));
 
     // Write signature field
     let sig_field_offset = buf.len();
@@ -266,7 +272,7 @@ fn build_pdf_with_placeholder(
     }
 
     write!(buf, ">>\nendobj\n")?;
-    offsets.push((sig_field_num, 0, sig_field_offset));
+    written.push((field_ref, sig_field_offset));
 
     // Write appearance stream (if visible)
     if options.visible {
@@ -293,41 +299,26 @@ fn build_pdf_with_placeholder(
         write!(buf, "stream\r\n")?;
         buf.extend_from_slice(&ap_data);
         write!(buf, "\r\nendstream\nendobj\n")?;
-        offsets.push((ap_stream_num, 0, ap_offset));
+        written.push((new_object(ap_stream_num), ap_offset));
     }
 
     // Write the revised catalog, AcroForm, page and Annots objects
     for (r, obj) in &revisions {
-        offsets.push((r.obj_num, r.gen_num, buf.len()));
+        written.push((r.clone(), buf.len()));
         writeln!(buf, "{} {} obj", r.obj_num, r.gen_num)?;
         crate::writer::serialize::serialize_object(&mut buf, obj)?;
         write!(buf, "\nendobj\n")?;
     }
 
-    // Write new xref
-    let xref_offset = buf.len();
-    writeln!(buf, "xref")?;
-
-    // Write subsections
-    offsets.sort_by_key(|(obj_num, _, _)| *obj_num);
-    let origin = doc.xref.origin;
-    for (obj_num, gen_num, offset) in &offsets {
-        writeln!(buf, "{} 1", obj_num)?;
-        writeln!(buf, "{:010} {:05} n ", offset - origin, gen_num)?;
+    UpdateSection {
+        previous: &doc.xref,
+        previous_startxref: old_startxref,
+        written,
+        removed: Vec::new(),
+        root: &catalog_ref,
+        new_info: None,
     }
-
-    // Trailer
-    let xref_size = offsets.last().map_or(first_new, |(n, _, _)| *n) + 1;
-    let trailer = crate::writer::modify::incremental_trailer(
-        doc.trailer(),
-        xref_size,
-        &catalog_ref,
-        None,
-        old_startxref,
-    );
-    writeln!(buf, "trailer")?;
-    crate::writer::serialize::serialize_dict(&mut buf, &trailer)?;
-    write!(buf, "\nstartxref\n{}\n%%EOF\n", xref_offset - origin)?;
+    .append_to(&mut buf)?;
 
     Ok(Placeholder {
         pdf: buf,
@@ -943,6 +934,49 @@ mod tests {
             original.trailer().get(b"Root")
         );
         assert!(reopened.trailer().get(b"Prev").is_some());
+    }
+
+    #[test]
+    fn test_placeholder_after_an_xref_stream_keeps_trailer_keys() {
+        let doc = crate::parser::PdfDocument::from_bytes(create_pdf(false)).unwrap();
+        let pdf = crate::writer::DocumentModifier::from_document(&doc)
+            .unwrap()
+            .build_with_xref_stream(&[])
+            .unwrap();
+        let source = crate::parser::PdfDocument::from_bytes(pdf.clone()).unwrap();
+        assert!(source.trailer().get(b"Info").is_some());
+
+        let signed = build_pdf_with_placeholder(
+            &pdf,
+            &SigningOptions::default(),
+            &SigningTime::from_unix(0),
+        )
+        .unwrap()
+        .pdf;
+
+        let reopened = crate::parser::PdfDocument::from_bytes(signed).unwrap();
+        let trailer = reopened.trailer();
+        assert_eq!(trailer.get_name(b"Type"), Some(b"XRef".as_slice()));
+        for key in [&b"Info"[..], b"Root"] {
+            assert_eq!(trailer.get(key), source.trailer().get(key));
+        }
+        assert_eq!(
+            trailer.get_i64(b"Prev"),
+            Some(crate::xref::find_startxref(&pdf).unwrap() as i64)
+        );
+        let highest = reopened.xref.entries.keys().copied().max().unwrap();
+        assert_eq!(trailer.get_i64(b"Size"), Some(i64::from(highest) + 1));
+        let index: Vec<i64> = trailer
+            .get_array(b"Index")
+            .unwrap()
+            .iter()
+            .filter_map(PdfObject::as_i64)
+            .collect();
+        assert!(index.len() > 2, "{index:?}");
+        assert!(
+            index.chunks(2).is_sorted_by(|a, b| a[0] + a[1] < b[0]),
+            "{index:?}"
+        );
     }
 
     #[test]

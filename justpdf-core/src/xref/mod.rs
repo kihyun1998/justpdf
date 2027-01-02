@@ -92,8 +92,12 @@ fn section_starts_at(data: &[u8], offset: usize) -> bool {
     let Some(section) = data.get(offset..).filter(|_| !inside_a_word) else {
         return false;
     };
-    section.starts_with(b"xref")
-        || object::parse_indirect_header(&mut Tokenizer::new(section)).is_ok()
+    is_table_at(data, offset) || object::parse_indirect_header(&mut Tokenizer::new(section)).is_ok()
+}
+
+pub(crate) fn is_table_at(data: &[u8], offset: usize) -> bool {
+    data.get(offset..)
+        .is_some_and(|section| section.starts_with(b"xref"))
 }
 
 /// Load xref starting from a specific offset, following /Prev chain.
@@ -117,7 +121,7 @@ fn load_xref_at(data: &[u8], offset: usize) -> Result<Xref> {
         }
 
         // Determine if this is a traditional xref table or an xref stream
-        let is_table = data[off..].starts_with(b"xref");
+        let is_table = is_table_at(data, off);
         let (mut entries, trailer) = if is_table {
             table::parse_xref_table(data, off)?
         } else {
