@@ -125,6 +125,21 @@ fn a_rect_whose_numbers_are_references_is_read() {
 }
 
 #[test]
+fn a_redact_annotation_whose_subtype_is_a_reference_is_applied() {
+    let output = redacted(&source(
+        "",
+        &["/Annots [8 0 R 7 0 R]"],
+        &[
+            annotation(8, "/Subtype 9 0 R /Rect [50 50 100 100]"),
+            (9, "/Redact".into()),
+            annotation(7, &format!("/Subtype /Text {INSIDE} /Contents (secret)")),
+        ],
+    ));
+    assert_eq!(annotations(&output, 0), []);
+    assert_not_in_file(&output, b"secret");
+}
+
+#[test]
 fn an_annotation_written_in_the_page_goes_too() {
     let inside = format!("<< /Subtype /Text {INSIDE} /Contents (secret) >>");
     let output = redacted(&source(

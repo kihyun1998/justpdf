@@ -10,21 +10,24 @@ use super::{Area, corners, resolve_entry};
 pub(super) struct ListedAnnotation {
     entry: PdfObject,
     pub(super) dict: PdfDict,
-    is_popup: bool,
+    subtype: PdfObject,
 }
 
 impl ListedAnnotation {
     pub(super) fn read(doc: &PdfDocument, entry: &PdfObject) -> Result<Self> {
-        let dict = dict_at(doc, Some(entry))?;
+        let dict = match resolve_entry(doc, Some(entry))? {
+            PdfObject::Dict(dict) => dict,
+            _ => PdfDict::new(),
+        };
         Ok(Self {
             entry: entry.clone(),
-            is_popup: is_popup(doc, &dict)?,
+            subtype: resolve_entry(doc, dict.get(b"Subtype"))?,
             dict,
         })
     }
 
     pub(super) fn has_subtype(&self, subtype: &[u8]) -> bool {
-        self.dict.get_name(b"Subtype") == Some(subtype)
+        self.subtype.as_name() == Some(subtype)
     }
 }
 
@@ -43,7 +46,7 @@ impl SortedAnnotations {
         let mut parents = HashSet::new();
         for annotation in annotations {
             let meets = meets_an_area(doc, &annotation.dict, areas)?;
-            if meets && annotation.is_popup {
+            if meets && annotation.has_subtype(b"Popup") {
                 parents.extend(annotation.dict.get_ref(b"Parent"));
             }
             goes.push(
@@ -63,7 +66,7 @@ impl SortedAnnotations {
         }
         let is_popup_of_removed = |annotation: &ListedAnnotation| {
             let (entry, parent) = (&annotation.entry, annotation.dict.get_ref(b"Parent"));
-            annotation.is_popup
+            annotation.has_subtype(b"Popup")
                 && (entry.as_reference().is_some_and(|r| popups.contains(r))
                     || parent.is_some_and(|r| parents.contains(r)))
         };
@@ -83,25 +86,16 @@ impl SortedAnnotations {
     }
 }
 
-fn dict_at(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfDict> {
-    Ok(match resolve_entry(doc, entry)? {
-        PdfObject::Dict(dict) => dict,
-        _ => PdfDict::new(),
-    })
-}
-
-fn is_popup(doc: &PdfDocument, annotation: &PdfDict) -> Result<bool> {
-    let subtype = resolve_entry(doc, annotation.get(b"Subtype"))?;
-    Ok(subtype.as_name() == Some(b"Popup"))
-}
-
 fn has_a_popup_in_an_area(
     doc: &PdfDocument,
     annotation: &PdfDict,
     areas: &[&Area],
 ) -> Result<bool> {
-    let popup = dict_at(doc, annotation.get(b"Popup"))?;
-    Ok(is_popup(doc, &popup)? && meets_an_area(doc, &popup, areas)?)
+    let Some(popup) = annotation.get(b"Popup") else {
+        return Ok(false);
+    };
+    let popup = ListedAnnotation::read(doc, popup)?;
+    Ok(popup.has_subtype(b"Popup") && meets_an_area(doc, &popup.dict, areas)?)
 }
 
 fn meets_an_area(doc: &PdfDocument, annotation: &PdfDict, areas: &[&Area]) -> Result<bool> {
