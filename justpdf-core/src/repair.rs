@@ -275,19 +275,7 @@ impl PdfDocument {
 /// Parse PDF version, returning (1, 4) as a safe default when the
 /// header is missing or corrupt.
 fn parse_version_tolerant(data: &[u8]) -> (u8, u8) {
-    let needle = b"%PDF-";
-    let search_len = data.len().min(1024);
-    for i in 0..search_len.saturating_sub(needle.len() + 3) {
-        if &data[i..i + needle.len()] == needle {
-            let major = data.get(i + 5).copied().unwrap_or(0);
-            let dot = data.get(i + 6).copied().unwrap_or(0);
-            let minor = data.get(i + 7).copied().unwrap_or(0);
-            if major.is_ascii_digit() && dot == b'.' && minor.is_ascii_digit() {
-                return (major - b'0', minor - b'0');
-            }
-        }
-    }
-    (1, 4) // safe default
+    crate::xref::find_header(data).map_or((1, 4), |(_, version)| version)
 }
 
 // ---------------------------------------------------------------------------
