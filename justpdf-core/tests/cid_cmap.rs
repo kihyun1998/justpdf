@@ -195,10 +195,105 @@ fn a_collection_is_read_by_cid_whatever_cmap_gives_it() {
 
 #[cfg(feature = "predefined-cmaps")]
 #[test]
+fn a_cid_that_stands_for_several_characters_extracts_them_all() {
+    assert_eq!(
+        text_without_to_unicode("Identity-H", JAPAN1, "04B0208204B1"),
+        "一財団法人壱"
+    );
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn vertical_punctuation_is_the_character_horizontal_text_has() {
+    assert_eq!(
+        text_without_to_unicode("90ms-RKSJ-V", JAPAN1, "814181428143"),
+        "、。，"
+    );
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn a_one_byte_ascii_code_of_a_predefined_cmap_is_that_byte() {
+    let shown = "433A5C617C627E63";
+    for encoding in [
+        "90ms-RKSJ-H",
+        "90ms-RKSJ-V",
+        "90msp-RKSJ-H",
+        "90msp-RKSJ-V",
+        "EUC-H",
+        "Roman",
+    ] {
+        assert_eq!(
+            text_without_to_unicode(encoding, JAPAN1, shown),
+            r"C:\a|b~c",
+            "{encoding}"
+        );
+    }
+    for encoding in ["83pv-RKSJ-H", "90pv-RKSJ-H", "90pv-RKSJ-V"] {
+        assert_eq!(
+            text_without_to_unicode(encoding, JAPAN1, shown),
+            "C:¥a|b~c",
+            "{encoding}"
+        );
+    }
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn a_one_byte_code_that_is_not_ascii_is_the_character_of_its_cid() {
+    for (encoding, shown, expected) in [
+        ("Hankaku", "412060", "A  "),
+        ("Hiragana", "26", "を"),
+        ("Katakana", "21", "｡"),
+        ("WP-Symbol", "21", "ⅸ"),
+    ] {
+        assert_eq!(
+            text_without_to_unicode(encoding, JAPAN1, shown),
+            expected,
+            "{encoding}"
+        );
+    }
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn an_embedded_cmap_keeps_the_ascii_bytes_of_the_one_it_uses_but_not_those_it_maps() {
+    let chars = type0_page(
+        "/Encoding 6 0 R /DescendantFonts [7 0 R]",
+        "10 100 Td <7C5C41> Tj",
+        &[
+            stream(
+                "/Type /CMap /CMapName /Test /UseCMap /90msp-RKSJ-H",
+                "1 begincidchar <41> 1200 endcidchar",
+            ),
+            cid_font_with(JAPAN1),
+        ],
+    )
+    .chars;
+    let text: String = chars.into_iter().map(|c| c.unicode).collect();
+    assert_eq!(text, r"|\一");
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
+fn to_unicode_wins_over_an_ascii_byte() {
+    let page = type0_page(
+        "/Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R",
+        "10 100 Td <5C7C> Tj",
+        &[
+            cid_font_with(JAPAN1),
+            stream("", "1 beginbfchar <5C> <00A5> endbfchar"),
+        ],
+    );
+    assert_eq!(page.plain_text(), "¥|");
+}
+
+#[cfg(feature = "predefined-cmaps")]
+#[test]
 fn a_half_width_space_of_a_collection_parts_words() {
     let page = type0_page(
-        "/Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R]",
-        "10 100 Td (ab cd) Tj",
+        "/Encoding /Identity-H /DescendantFonts [6 0 R]",
+        "10 100 Td <0128012900E7012A012B> Tj",
         &[cid_font_with(&format!("{JAPAN1} /DW 500"))],
     );
     let words: Vec<&str> = page.lines[0]

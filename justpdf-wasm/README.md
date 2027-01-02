@@ -133,4 +133,4 @@ try {
 
 ## License
 
-MIT or Apache-2.0. The `.wasm` file also holds Adobe's predefined CMaps (BSD-3-Clause) and the URW base 35 fonts (SIL OFL 1.1); their licences are in the npm package as `LICENSE-ADOBE-CMAPS.md` and `LICENSE-URW-FONTS.txt`.
+MIT or Apache-2.0. The `.wasm` file also holds Adobe's predefined CMaps (BSD-3-Clause) and the URW base 35 fonts (SIL OFL 1.1); their licences are in the npm package as `LICENSE-ADOBE-CMAPS.md`, `LICENSE-ADOBE-UCS2-CMAPS.txt` and `LICENSE-URW-FONTS.txt`.

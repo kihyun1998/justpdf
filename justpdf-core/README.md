@@ -68,7 +68,7 @@ std::fs::write("output.pdf", &compressed)?;
 |---------|-------------|
 | `mmap` | Memory-mapped file I/O via `memmap2` |
 | `arena` | Arena allocator via `bumpalo` for reduced allocation overhead |
-| `predefined-cmaps` (default) | Adobe's 189 predefined CMaps (about 2.5 MB), for Type0 fonts that name one without embedding it. Without it, a name other than `Identity-H` and `Identity-V` is read as `Identity-H`, and a CID has no Unicode from its Adobe character collection |
+| `predefined-cmaps` (default) | Adobe's 189 predefined CMaps, for Type0 fonts that name one without embedding it, and the Unicode text of the CIDs of its five character collections (about 2.9 MB in all). Without it, a name other than `Identity-H` and `Identity-V` is read as `Identity-H`, and a CID has no Unicode from its Adobe character collection |
 
 ## Repository
 
@@ -78,4 +78,4 @@ std::fs::write("output.pdf", &compressed)?;
 
 MIT OR Apache-2.0
 
-The CMap files in `cmaps/adobe/` are Adobe's, under the BSD 3-Clause licence in `cmaps/adobe/LICENSE.md`.
+The CMap files in `cmaps/adobe/` are Adobe's, under the BSD 3-Clause licence in `cmaps/adobe/LICENSE.md`, those in `cmaps/adobe/ucs2/` under the one in `cmaps/adobe/ucs2/LICENSE.txt`.

@@ -151,6 +151,7 @@ impl Ranges {
 struct Mappings {
     cids: Ranges,
     notdefs: Ranges,
+    ascii_except: Option<&'static [u8]>,
 }
 
 /// One character code read from a string shown in a Type0 font.
@@ -185,7 +186,7 @@ impl EncodingCMap {
                 cid: 0,
                 offset: true,
             }]),
-            notdefs: Ranges::default(),
+            ..Mappings::default()
         };
         EncodingCMap {
             codespace: vec![Codespace::new(&[0, 0], &[0xFF, 0xFF]).unwrap()],
@@ -230,6 +231,14 @@ impl EncodingCMap {
         self.codespace.iter().any(|c| c.matches(bytes)) && self.next_code(bytes).len == bytes.len()
     }
 
+    pub(crate) fn ascii_character(&self, bytes: &[u8]) -> Option<char> {
+        let &[byte @ b' '..=b'~'] = bytes else {
+            return None;
+        };
+        let (layer, _) = self.mapping(1, byte.into())?;
+        (!layer.ascii_except?.contains(&byte)).then_some(byte.into())
+    }
+
     /// Every character code of `bytes`, in order.
     pub fn decode(&self, bytes: &[u8]) -> Vec<CMapCode> {
         let mut codes = Vec::new();
@@ -269,11 +278,15 @@ impl EncodingCMap {
     /// The CID of a valid code: its character mapping, else its notdef
     /// mapping, else 0.
     fn lookup(&self, len: usize, code: u32) -> u32 {
+        self.mapping(len, code)
+            .map(|(_, range)| range.cid_of(code))
+            .unwrap_or_else(|| self.lookup_notdef(len, code))
+    }
+
+    fn mapping(&self, len: usize, code: u32) -> Option<(&Mappings, &CidRange)> {
         self.layers
             .iter()
-            .find_map(|l| l.cids.find(len, code))
-            .map(|r| r.cid_of(code))
-            .unwrap_or_else(|| self.lookup_notdef(len, code))
+            .find_map(|l| Some((&**l, l.cids.find(len, code)?)))
     }
 
     fn lookup_notdef(&self, len: usize, code: u32) -> u32 {
@@ -367,6 +380,7 @@ impl EncodingCMap {
         let layer = Mappings {
             cids: Ranges::from_definitions(&cids),
             notdefs: Ranges::from_definitions(&notdefs),
+            ascii_except: None,
         };
         Parsed {
             cmap: EncodingCMap {

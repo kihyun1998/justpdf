@@ -30,7 +30,7 @@ Status: from reading the workflow; it has never run.
 - [CI](ci.md) — CI never builds on macOS or Windows, so a platform-specific break first shows here.
 
 ## Known holes / open
-- The archives hold `LICENSE-MIT` and `LICENSE-APACHE` only, while the binary holds Adobe's CMaps and the URW fonts, whose licences (`justpdf-core/cmaps/adobe/LICENSE.md`, `justpdf-render/fonts/urw/OFL.txt`) ask for their notice in what is distributed (*measured* 2027-01-01, #306: a debug CLI packed as the workflow does holds the CMap data and no readable notice of either).
+- The archives hold `LICENSE-MIT` and `LICENSE-APACHE` only, while the binary holds Adobe's CMaps and the URW fonts, whose licences (`justpdf-core/cmaps/adobe/LICENSE.md`, `justpdf-core/cmaps/adobe/ucs2/LICENSE.txt`, `justpdf-render/fonts/urw/OFL.txt`) ask for their notice in what is distributed (*measured* 2027-01-01, #306: a debug CLI packed as the workflow does holds the CMap data and no readable notice of either).
 - Never run (above): whether it works on all four targets is unknown.
 - No tag-to-version check and no test step (above).
 - The workflow's comments are in Korean, against the repository's English-only rule (`CLAUDE.md` → Language).

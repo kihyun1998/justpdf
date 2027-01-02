@@ -1,15 +1,48 @@
 use std::collections::HashMap;
 
-/// How many codes [`ToUnicodeCMap::entries`] walks through ranges.
-const MAX_RANGE_CODES: usize = 1 << 20;
+/// How many characters [`ToUnicodeCMap::entries`] lists from ranges, a code
+/// without one counting as one.
+const MAX_RANGE_CHARACTERS: usize = 1 << 20;
 
 /// A parsed ToUnicode CMap: maps character codes to Unicode strings.
 #[derive(Debug, Clone)]
 pub struct ToUnicodeCMap {
     /// Single char code → Unicode string.
     mappings: HashMap<u32, String>,
-    /// Range mappings: (start_code, end_code, start_unicode).
-    ranges: Vec<(u32, u32, u32)>,
+    ranges: Vec<BfRange>,
+}
+
+#[derive(Debug, Clone)]
+struct BfRange {
+    start: u32,
+    end: u32,
+    prefix: String,
+    last_at_start: u32,
+}
+
+impl BfRange {
+    fn new(start: u32, end: u32, destination: &str) -> Self {
+        let number = u32::from_str_radix(destination, 16).unwrap_or(0);
+        let (prefix, last_at_start) = if number != 0 && char::from_u32(number).is_some() {
+            (String::new(), number)
+        } else {
+            let mut text = hex_to_unicode_string(destination);
+            let last = text.pop().map_or(number, u32::from);
+            (text, last)
+        };
+        BfRange {
+            start,
+            end,
+            prefix,
+            last_at_start,
+        }
+    }
+
+    fn text(&self, code: u32) -> Option<String> {
+        let offset = code.checked_sub(self.start)?;
+        let last = char::from_u32(self.last_at_start.checked_add(offset)?)?;
+        (code <= self.end).then(|| format!("{}{last}", self.prefix))
+    }
 }
 
 impl ToUnicodeCMap {
@@ -63,26 +96,17 @@ impl ToUnicodeCMap {
         }
 
         // Check range mappings
-        for &(start, end, start_unicode) in &self.ranges {
-            if code >= start && code <= end {
-                let offset = code - start;
-                if let Some(c) = char::from_u32(start_unicode + offset) {
-                    return Some(c.to_string());
-                }
-            }
-        }
-
-        None
+        self.ranges.iter().find_map(|range| range.text(code))
     }
 
     /// Every code with a mapping and the text [`Self::lookup`] gives it,
-    /// sorted by code. Ranges are walked for at most `MAX_RANGE_CODES` codes
-    /// in all.
+    /// sorted by code. Ranges are walked until they have given
+    /// `MAX_RANGE_CHARACTERS` characters in all.
     pub(crate) fn entries(&self) -> Vec<(u32, String)> {
         let mut entries: HashMap<u32, String> = self.mappings.clone();
-        let mut budget = MAX_RANGE_CODES;
-        for &(start, end, start_unicode) in &self.ranges {
-            for code in start..=end {
+        let mut budget = MAX_RANGE_CHARACTERS;
+        for range in &self.ranges {
+            for code in range.start..=range.end {
                 if budget == 0 {
                     break;
                 }
@@ -90,11 +114,9 @@ impl ToUnicodeCMap {
                 if entries.contains_key(&code) {
                     continue;
                 }
-                if let Some(c) = start_unicode
-                    .checked_add(code - start)
-                    .and_then(char::from_u32)
-                {
-                    entries.insert(code, c.to_string());
+                if let Some(text) = range.text(code) {
+                    budget = budget.saturating_sub(text.chars().count() - 1);
+                    entries.insert(code, text);
                 }
             }
         }
@@ -129,7 +151,7 @@ fn parse_bfchar_section(section: &str, mappings: &mut HashMap<u32, String>) {
 fn parse_bfrange_section(
     section: &str,
     mappings: &mut HashMap<u32, String>,
-    ranges: &mut Vec<(u32, u32, u32)>,
+    ranges: &mut Vec<BfRange>,
 ) {
     let mut chars = section.chars().peekable();
     loop {
@@ -155,8 +177,7 @@ fn parse_bfrange_section(
             Some('<') => {
                 chars.next(); // skip '<'
                 let dst_hex = read_hex_token(&mut chars);
-                let dst_code = u32::from_str_radix(&dst_hex, 16).unwrap_or(0);
-                ranges.push((start_code, end_code, dst_code));
+                ranges.push(BfRange::new(start_code, end_code, &dst_hex));
             }
             Some('[') => {
                 chars.next(); // skip '['
@@ -218,60 +239,11 @@ fn extract_hex_values(text: &str) -> Vec<String> {
 /// Convert a hex string to a Unicode string.
 /// Each pair of hex digits is a byte; interpreted as UTF-16BE.
 fn hex_to_unicode_string(hex: &str) -> String {
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .filter_map(|i| {
-            if i + 2 <= hex.len() {
-                u8::from_str_radix(&hex[i..i + 2], 16).ok()
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    // If 2 bytes, interpret as single UTF-16BE codepoint
-    if bytes.len() == 2 {
-        let code = ((bytes[0] as u32) << 8) | bytes[1] as u32;
-        if let Some(c) = char::from_u32(code) {
-            return c.to_string();
-        }
-    }
-
-    // If 4 bytes, could be surrogate pair or two codepoints
-    if bytes.len() == 4 {
-        let hi = ((bytes[0] as u16) << 8) | bytes[1] as u16;
-        let lo = ((bytes[2] as u16) << 8) | bytes[3] as u16;
-
-        // Check for surrogate pair
-        if (0xD800..=0xDBFF).contains(&hi) && (0xDC00..=0xDFFF).contains(&lo) {
-            let cp = 0x10000 + ((hi as u32 - 0xD800) << 10) + (lo as u32 - 0xDC00);
-            if let Some(c) = char::from_u32(cp) {
-                return c.to_string();
-            }
-        }
-
-        // Two separate codepoints
-        let mut s = String::new();
-        if let Some(c) = char::from_u32(hi as u32) {
-            s.push(c);
-        }
-        if let Some(c) = char::from_u32(lo as u32) {
-            s.push(c);
-        }
-        return s;
-    }
-
-    // Fallback: try pairs as UTF-16BE
-    let mut s = String::new();
-    for chunk in bytes.chunks(2) {
-        if chunk.len() == 2 {
-            let code = ((chunk[0] as u32) << 8) | chunk[1] as u32;
-            if let Some(c) = char::from_u32(code) {
-                s.push(c);
-            }
-        }
-    }
-    s
+    let units = hex
+        .as_bytes()
+        .chunks_exact(4)
+        .filter_map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok());
+    char::decode_utf16(units).filter_map(Result::ok).collect()
 }
 
 fn skip_until(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, target: char) {
@@ -365,6 +337,31 @@ endbfrange
     }
 
     #[test]
+    fn a_range_counts_up_the_last_character_of_a_surrogate_pair_or_a_string() {
+        let cmap = ToUnicodeCMap::parse(
+            b"4 beginbfrange\n<40> <41> <0001F600>\n<2714> <2716> <D83CDD10>\n<20> <22> <00660069>\n\
+<30> <31> <004100420043>\nendbfrange",
+        );
+        let found = |code| cmap.lookup(code).unwrap_or_default();
+        assert_eq!(
+            [0x2714, 0x2716, 0x20, 0x22, 0x30, 0x31, 0x41].map(found),
+            [
+                "\u{1F110}",
+                "\u{1F112}",
+                "fi",
+                "fk",
+                "ABC",
+                "ABD",
+                "\u{1F601}"
+            ]
+        );
+        assert_eq!(cmap.entries().len(), 10);
+        for (code, text) in cmap.entries() {
+            assert_eq!(cmap.lookup(code), Some(text));
+        }
+    }
+
+    #[test]
     fn test_empty_cmap() {
         let cmap = ToUnicodeCMap::parse(b"");
         assert!(cmap.is_empty());
@@ -381,6 +378,10 @@ endbfrange
     fn test_multibyte_unicode() {
         // Two codepoints
         assert_eq!(hex_to_unicode_string("00480069"), "Hi");
+        assert_eq!(
+            hex_to_unicode_string("D83DDC68200DD83DDC69"),
+            "\u{1F468}\u{200D}\u{1F469}"
+        );
     }
 
     #[test]
@@ -402,5 +403,20 @@ endbfrange
         for (code, text) in &entries {
             assert_eq!(cmap.lookup(*code).as_ref(), Some(text));
         }
+    }
+
+    #[test]
+    fn a_range_to_a_long_string_is_listed_up_to_a_number_of_characters() {
+        let range = format!(
+            "1 beginbfrange\n<0000> <FFFF> <{}>\nendbfrange",
+            "0041".repeat(1000)
+        );
+        let entries = ToUnicodeCMap::parse(range.as_bytes()).entries();
+        let characters: usize = entries.iter().map(|(_, text)| text.chars().count()).sum();
+        assert_eq!(characters.div_ceil(1000), 1_048_576_usize.div_ceil(1000));
+        assert_eq!(entries[1], (1, format!("{}B", "A".repeat(999))));
+
+        let single = ToUnicodeCMap::parse(b"1 beginbfrange\n<0000> <FFFF> <0041>\nendbfrange");
+        assert_eq!(single.entries().len(), 0x10000 - 0x800);
     }
 }

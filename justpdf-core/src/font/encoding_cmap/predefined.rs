@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use super::{EncodingCMap, Parsed, named_cmap};
 
@@ -216,10 +216,10 @@ pub(super) fn find(name: &[u8]) -> Option<EncodingCMap> {
         .binary_search_by(|b| b.name.as_bytes().cmp(name))
         .ok()?;
     let bundled = &BUNDLED[i];
-    Some(bundled.cmap.get_or_init(|| read(bundled.data)).clone())
+    Some(bundled.cmap.get_or_init(|| read(bundled)).clone())
 }
 
-fn inflate(data: &[u8]) -> Vec<u8> {
+pub(super) fn inflate(data: &[u8]) -> Vec<u8> {
     let mut text = Vec::new();
     flate2::read::ZlibDecoder::new(data)
         .read_to_end(&mut text)
@@ -227,20 +227,29 @@ fn inflate(data: &[u8]) -> Vec<u8> {
     text
 }
 
-fn read(data: &[u8]) -> EncodingCMap {
+fn read(bundled: &Bundled) -> EncodingCMap {
     let Parsed {
         mut cmap, use_cmap, ..
-    } = EncodingCMap::parse(&inflate(data));
+    } = EncodingCMap::parse(&inflate(bundled.data));
+    Arc::make_mut(&mut cmap.layers[0]).ascii_except = ascii_except(bundled.name);
     if let Some(parent) = use_cmap.as_deref().and_then(named_cmap) {
         cmap.use_cmap(parent);
     }
     cmap
 }
 
+fn ascii_except(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "Hiragana" | "Katakana" | "WP-Symbol" => None,
+        "Hankaku" => Some(b"`"),
+        "83pv-RKSJ-H" | "90pv-RKSJ-H" => Some(b"\\"),
+        _ => Some(b""),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Arc;
 
     use super::*;
 

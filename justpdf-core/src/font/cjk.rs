@@ -78,9 +78,9 @@ impl CJKOrdering {
             ordering: self.name().into(),
             supplement: match self {
                 Self::Japan1 => 7,
-                Self::GB1 => 5,
+                Self::GB1 => 6,
                 Self::CNS1 => 7,
-                Self::Korea1 => 9,
+                Self::Korea1 => 2,
                 Self::KR => 9,
                 Self::Identity => 0,
             },
@@ -111,14 +111,17 @@ impl CJKOrdering {
         Self::ALL.into_iter().find(|o| o.name().as_bytes() == name)
     }
 
-    /// The character `cid` stands for in this collection. `None` for a CID the
-    /// collection gives no Unicode, for [`Identity`](Self::Identity), and
-    /// without the `predefined-cmaps` feature.
+    /// The text `cid` stands for in this collection: one character, or
+    /// several for a CID such as 8322 of Adobe-Japan1, 財団法人. `None` for a
+    /// CID the collection gives no Unicode, for [`Identity`](Self::Identity),
+    /// and without the `predefined-cmaps` feature.
     ///
-    /// Of several code points, one outside the radicals, the compatibility
-    /// ideographs, U+2329 and U+232A comes first, a Private Use one last, and
-    /// then the lowest.
-    pub fn cid_to_unicode(&self, cid: u32) -> Option<char> {
+    /// It is Adobe's `Adobe-*-UCS2` mapping, without variation selectors,
+    /// unless another Unicode mapping of Adobe's gives a character more likely
+    /// to be typed: one that is no compatibility form, radical, modifier
+    /// letter, combining mark or Private Use character. In
+    /// [`Korea1`](Self::Korea1) the other mapping comes first.
+    pub fn cid_to_unicode(&self, cid: u32) -> Option<&'static str> {
         #[cfg(feature = "predefined-cmaps")]
         return super::encoding_cmap::cid_to_unicode(*self, cid);
         #[cfg(not(feature = "predefined-cmaps"))]
@@ -296,7 +299,7 @@ mod tests {
         let info = CJKOrdering::GB1.system_info();
         assert_eq!(info.registry, "Adobe");
         assert_eq!(info.ordering, "GB1");
-        assert_eq!(info.supplement, 5);
+        assert_eq!(info.supplement, 6);
     }
 
     #[test]
@@ -312,7 +315,7 @@ mod tests {
         let info = CJKOrdering::Korea1.system_info();
         assert_eq!(info.registry, "Adobe");
         assert_eq!(info.ordering, "Korea1");
-        assert_eq!(info.supplement, 9);
+        assert_eq!(info.supplement, 2);
     }
 
     #[test]
@@ -388,7 +391,7 @@ mod tests {
     }
 
     #[cfg(feature = "predefined-cmaps")]
-    fn assert_characters(cases: &[(CJKOrdering, u32, char)]) {
+    fn assert_characters(cases: &[(CJKOrdering, u32, &str)]) {
         for (ordering, cid, expected) in cases {
             let found = ordering.cid_to_unicode(*cid);
             assert_eq!(found, Some(*expected), "{ordering:?} CID {cid}");
@@ -396,74 +399,148 @@ mod tests {
     }
 
     #[cfg(feature = "predefined-cmaps")]
-    fn assert_chosen(cases: &[(CJKOrdering, u32, char, char)]) {
-        for (ordering, cid, chosen, other) in cases {
-            let found = ordering.cid_to_unicode(*cid);
-            assert_eq!(
-                found,
-                Some(*chosen),
-                "{ordering:?} CID {cid}, also U+{:04X}",
-                u32::from(*other)
-            );
-        }
-    }
-
-    #[cfg(feature = "predefined-cmaps")]
     #[test]
     fn each_adobe_collection_gives_a_cid_its_character() {
         assert_characters(&[
-            (CJKOrdering::Japan1, 1201, '壱'),
-            (CJKOrdering::GB1, 4162, '一'),
-            (CJKOrdering::CNS1, 595, '一'),
-            (CJKOrdering::CNS1, 14002, '\u{2008A}'),
-            (CJKOrdering::Korea1, 1086, '가'),
-            (CJKOrdering::KR, 221, '가'),
+            (CJKOrdering::Japan1, 1201, "壱"),
+            (CJKOrdering::GB1, 4162, "一"),
+            (CJKOrdering::CNS1, 595, "一"),
+            (CJKOrdering::CNS1, 14002, "\u{2008A}"),
+            (CJKOrdering::Korea1, 1086, "가"),
+            (CJKOrdering::KR, 221, "가"),
         ]);
     }
 
     #[cfg(feature = "predefined-cmaps")]
     #[test]
-    fn of_several_code_points_the_ordinary_character_is_taken() {
-        assert_chosen(&[
-            (CJKOrdering::Japan1, 1, ' ', '\u{A0}'),
-            (CJKOrdering::Japan1, 1200, '一', '\u{2F00}'),
-            (CJKOrdering::Japan1, 1323, '黄', '\u{2EE9}'),
-            (CJKOrdering::Japan1, 682, '\u{3008}', '\u{2329}'),
-            (CJKOrdering::Japan1, 683, '\u{3009}', '\u{232A}'),
-        ]);
-    }
-
-    #[cfg(feature = "predefined-cmaps")]
-    #[test]
-    fn a_radical_and_a_compatibility_ideograph_rank_the_same() {
-        assert_chosen(&[(CJKOrdering::Japan1, 14198, '\u{2EBF}', '\u{FA5E}')]);
-    }
-
-    #[cfg(feature = "predefined-cmaps")]
-    #[test]
-    fn a_private_use_code_point_is_taken_only_when_alone() {
-        assert_chosen(&[
-            (CJKOrdering::CNS1, 13758, '\u{FF3B}', '\u{F6F4}'),
-            (CJKOrdering::CNS1, 14270, '\u{2F994}', '\u{E3AC}'),
-        ]);
-        assert_characters(&[(CJKOrdering::Japan1, 15444, '\u{F860}')]);
-    }
-
-    #[cfg(feature = "predefined-cmaps")]
-    #[test]
-    fn a_cid_the_horizontal_cmap_leaves_out_is_filled_from_the_next_one() {
+    fn a_cid_that_stands_for_several_characters_gives_them_all() {
         assert_characters(&[
-            (CJKOrdering::Japan1, 7891, 'ー'),
-            (CJKOrdering::GB1, 7704, '～'),
-            (CJKOrdering::Korea1, 8056, '、'),
-            (CJKOrdering::Japan1, 7635, '溢'),
+            (CJKOrdering::Japan1, 8322, "財団法人"),
+            (CJKOrdering::Japan1, 8295, "XIII"),
+            (CJKOrdering::KR, 12239, "\u{1100}\u{119E}\u{11A8}"),
         ]);
     }
 
     #[cfg(feature = "predefined-cmaps")]
     #[test]
-    fn a_character_of_the_horizontal_cmap_stays_over_a_lower_one_of_the_vertical() {
-        assert_chosen(&[(CJKOrdering::Japan1, 736, '→', '↑')]);
+    fn the_character_a_person_types_is_taken_over_one_that_looks_like_it() {
+        assert_characters(&[
+            (CJKOrdering::Japan1, 1, " "),
+            (CJKOrdering::Japan1, 1200, "一"),
+            (CJKOrdering::Japan1, 96, "\u{2019}"),
+            (CJKOrdering::Japan1, 138, "\u{2014}"),
+            (CJKOrdering::Japan1, 633, "\u{3000}"),
+            (CJKOrdering::Japan1, 682, "\u{3008}"),
+            (CJKOrdering::Japan1, 7887, "、"),
+            (CJKOrdering::Japan1, 7665, "櫛"),
+            (CJKOrdering::Japan1, 7695, "杓"),
+            (CJKOrdering::Japan1, 7750, "溺"),
+            (CJKOrdering::Japan1, 7754, "屠"),
+            (CJKOrdering::Japan1, 7809, "漣"),
+            (CJKOrdering::Japan1, 7810, "煉"),
+            (CJKOrdering::Japan1, 7817, "冤"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn the_half_width_vertical_bar_of_japan1_is_the_ascii_one() {
+        assert_characters(&[
+            (CJKOrdering::Japan1, 323, "|"),
+            (CJKOrdering::Japan1, 9042, "|"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_mark_for_vertical_writing_is_the_usual_one() {
+        assert_characters(&[
+            (CJKOrdering::CNS1, 109, "\u{2025}"),
+            (CJKOrdering::CNS1, 122, "\u{2014}"),
+            (CJKOrdering::CNS1, 130, "（"),
+            (CJKOrdering::CNS1, 159, "』"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_combining_mark_is_taken_only_when_alone() {
+        assert_characters(&[
+            (CJKOrdering::Japan1, 95, "\u{2DC}"),
+            (CJKOrdering::Japan1, 127, "\u{2CA}"),
+            (CJKOrdering::CNS1, 504, "\u{2C7}"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_private_use_character_is_taken_only_when_alone() {
+        assert_characters(&[
+            (CJKOrdering::CNS1, 13758, "\u{FF3B}"),
+            (CJKOrdering::CNS1, 17608, "\u{2E80}"),
+            (CJKOrdering::GB1, 22047, "\u{2E81}"),
+            (CJKOrdering::Japan1, 15444, "\u{F860}"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn a_cid_the_ucs2_cmap_leaves_out_takes_the_character_that_maps_to_it() {
+        assert_characters(&[
+            (CJKOrdering::GB1, 30284, "\u{9FA6}"),
+            (CJKOrdering::Korea1, 8752, "\u{22BC}"),
+            (CJKOrdering::KR, 11704, "\u{1F100}"),
+            (CJKOrdering::KR, 11730, "\u{1F129}"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn korea1_keeps_the_character_that_maps_to_a_cid() {
+        assert_characters(&[
+            (CJKOrdering::Korea1, 8792, "⑰"),
+            (CJKOrdering::Korea1, 8795, "⑳"),
+            (CJKOrdering::Korea1, 8700, "〒"),
+            (CJKOrdering::Korea1, 8059, "\u{2013}"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn korea1_takes_the_ucs2_character_over_none_an_uncommon_one_and_guillemets() {
+        assert_characters(&[
+            (CJKOrdering::Korea1, 8207, "(("),
+            (CJKOrdering::Korea1, 8275, "'"),
+            (CJKOrdering::Korea1, 176, "≪"),
+            (CJKOrdering::Korea1, 177, "≫"),
+        ]);
+    }
+
+    #[cfg(feature = "predefined-cmaps")]
+    #[test]
+    fn every_character_is_one_a_reader_can_see_or_type() {
+        for (ordering, with_a_character) in [
+            (CJKOrdering::Japan1, 23_059),
+            (CJKOrdering::GB1, 30_571),
+            (CJKOrdering::CNS1, 18_980),
+            (CJKOrdering::Korea1, 18_075),
+            (CJKOrdering::KR, 22_896),
+        ] {
+            let texts: Vec<(u32, &str)> = (0..=0xFFFF)
+                .filter_map(|cid| Some((cid, ordering.cid_to_unicode(cid)?)))
+                .collect();
+            for (cid, text) in &texts {
+                let unwanted = |c: char| {
+                    c.is_control()
+                        || matches!(c, '\u{FFFD}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+                };
+                assert!(
+                    !text.is_empty() && !text.contains(unwanted),
+                    "{ordering:?} CID {cid}: {text:?}"
+                );
+            }
+            assert_eq!(texts.len(), with_a_character, "{ordering:?}");
+        }
     }
 
     #[test]

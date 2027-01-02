@@ -220,7 +220,7 @@ impl<R: ContentResources> TextInterpreter<R> {
     }
 }
 
-const HALF_WIDTH_SPACE: char = '\u{2002}';
+const HALF_WIDTH_SPACE: &str = "\u{2002}";
 
 struct CharCollector {
     chars: Vec<TextChar>,
@@ -235,15 +235,19 @@ impl ContentVisitor for CharCollector {
         let unicode = match glyph.font {
             Some(f) => {
                 let to_unicode = || f.cmap.as_ref()?.lookup(glyph.code);
+                let ascii = || Some(f.encoding.as_ref()?.ascii_character(glyph.bytes)?.into());
                 let collection = || match f.ordering?.cid_to_unicode(glyph.cid)? {
                     HALF_WIDTH_SPACE => Some(" ".to_string()),
-                    c => Some(c.to_string()),
+                    text => Some(text.to_string()),
                 };
                 let decode = || match glyph.bytes {
                     [byte] => f.info.decode_simple_code(*byte),
                     bytes => decode_text(bytes, f.info.encoding),
                 };
-                to_unicode().or_else(collection).unwrap_or_else(decode)
+                to_unicode()
+                    .or_else(ascii)
+                    .or_else(collection)
+                    .unwrap_or_else(decode)
             }
             None => String::from_utf8_lossy(glyph.bytes).into_owned(),
         };
