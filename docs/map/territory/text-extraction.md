@@ -1,7 +1,7 @@
 # Text extraction
 
 ## What it is
-Turns a page's content into positioned text: it concatenates the page's content streams, runs the [Content interpreter](content-interpreter.md) for glyph positions, turns each glyph into a `TextChar` with Unicode (ToUnicode, then ASCII for a one-byte code of a predefined CMap, then a CID's Adobe character collection, then the font's encoding), groups characters into words and words into lines, and hands the lines to [Reading order](reading-order.md) for blocks. The result is `PageText`. CLI `text`, the facade's `Document::text`, `Page::text` and `Page::text_structured`, every binding's text call, and the compression tests' judge are this pipeline.
+Turns a page's content into positioned text: it concatenates the page's content streams, runs the [Content interpreter](content-interpreter.md) for glyph positions, turns each glyph into a `TextChar` with Unicode (*Glyphs to characters* [below](#design-model) has the sources and their order), groups characters into words and words into lines, and hands the lines to [Reading order](reading-order.md) for blocks. The result is `PageText`. CLI `text`, the facade's `Document::text`, `Page::text` and `Page::text_structured`, every binding's text call, and the compression tests' judge are this pipeline.
 
 ## Governing decisions
 **None.** [ADR 0004](../../adr/0004-redaction-never-under-erases.md) moved glyph positioning out of this area into the shared interpreter so that redaction erases what extraction reports; it governs the [Content interpreter](content-interpreter.md), not the grouping here. [ADR 0005](../../adr/0005-sanitizing-removes-unpainted-text-by-category.md) names this area's visibility rule (the default configuration) as the one sanitizing must match.
