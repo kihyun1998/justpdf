@@ -606,53 +606,77 @@ mod tests {
         }
     }
 
-    fn streams_of_images(count: usize) -> Vec<(String, Vec<u8>, usize)> {
-        let wide = format!("BI /W {} /H 1 /BPC 8 /CS /G ID ! EI Q\n", 70 * count);
-        let spaces = vec![b' '; 50 * count];
-        [
-            ("BI /F /A85 ID ! EI Q\n", &b""[..], count),
-            ("BI /F /A85 ID ! EI Q\n", b"~>", count),
-            ("BI /F /RL ID ! EI Q\n", b"", count),
-            ("BI /F /RL ID ! EI Q\n", &[0x80; 130], count),
-            ("BI /F /DCT ID ! EI Q\n", b"", count),
-            ("BI /F /DCT ID ! EI Q\n", b"\xFF\xD9", count),
-            ("BI /F /Fl ID ! EI foo\n", b"", count),
-            ("BI /F /Fl ID ! EI (\n", b"", 1),
-            (&wide, &spaces, count),
-        ]
-        .map(|(image, tail, images)| {
-            let content = [image.repeat(count).as_bytes(), tail].concat();
-            (
-                format!("{image:?} before {} bytes", tail.len()),
-                content,
-                images,
-            )
-        })
-        .into()
+    struct ImageStream {
+        content: Vec<u8>,
+        images: usize,
     }
+
+    fn repeated(image: &str, count: usize, tail: &[u8]) -> ImageStream {
+        ImageStream {
+            content: [image.repeat(count).as_bytes(), tail].concat(),
+            images: count,
+        }
+    }
+
+    type StreamOf = fn(usize) -> ImageStream;
+
+    const MANY_IMAGES: [(&str, StreamOf); 9] = [
+        ("ASCII85 without an end marker", |count| {
+            repeated("BI /F /A85 ID ! EI Q\n", count, b"")
+        }),
+        (
+            "ASCII85 with its end marker after the last image",
+            |count| repeated("BI /F /A85 ID ! EI Q\n", count, b"~>"),
+        ),
+        ("RunLength without an end marker", |count| {
+            repeated("BI /F /RL ID ! EI Q\n", count, b"")
+        }),
+        (
+            "RunLength with its end marker after the last image",
+            |count| repeated("BI /F /RL ID ! EI Q\n", count, &[0x80; 130]),
+        ),
+        ("JPEG without an end marker", |count| {
+            repeated("BI /F /DCT ID ! EI Q\n", count, b"")
+        }),
+        ("JPEG with its end marker after the last image", |count| {
+            repeated("BI /F /DCT ID ! EI Q\n", count, b"\xFF\xD9")
+        }),
+        ("no operation after any EI", |count| {
+            repeated("BI /F /Fl ID ! EI foo\n", count, b"")
+        }),
+        ("a string that does not end after every EI", |count| {
+            ImageStream {
+                images: 1,
+                ..repeated("BI /F /Fl ID ! EI (\n", count, b"")
+            }
+        }),
+        (
+            "a declared size that ends in whitespace after the last image",
+            |count| {
+                let image = format!("BI /W {} /H 1 /BPC 8 /CS /G ID ! EI Q\n", 70 * count);
+                repeated(&image, count, &vec![b' '; 50 * count])
+            },
+        ),
+    ];
 
     #[test]
     fn many_images_are_read_in_time_linear_in_the_stream() {
-        const PARTS: u32 = 8;
-        let time = |parse: Parse, content: &[u8], images: usize| {
+        const PARTS: usize = 8;
+        let time = |parse: Parse, stream: &ImageStream| {
             let start = Instant::now();
-            let ops = parse(content).unwrap();
+            let ops = parse(&stream.content).unwrap();
             let elapsed = start.elapsed();
             let read = ops.iter().filter(|op| op.operator == b"BI").count();
-            assert_eq!(read, images);
+            assert_eq!(read, stream.images);
             elapsed
         };
-        let part = streams_of_images(250);
-        let whole = streams_of_images(250 * PARTS as usize);
-        for ((_, part, part_images), (name, whole, images)) in part.iter().zip(&whole) {
+        for (name, images) in MANY_IMAGES {
+            let (part, whole) = (images(250), images(250 * PARTS));
             for parse in PARSERS {
-                let parts_and_whole = || {
-                    let parts = (0..PARTS).map(|_| time(*parse, part, *part_images));
-                    (parts.sum::<Duration>(), time(*parse, whole, *images))
-                };
-                let is_linear = (0..5)
-                    .map(|_| parts_and_whole())
-                    .any(|(parts, whole)| whole < 3 * parts);
+                let is_linear = (0..5).any(|_| {
+                    let parts: Duration = (0..PARTS).map(|_| time(*parse, &part)).sum();
+                    time(*parse, &whole) < 3 * parts
+                });
                 assert!(is_linear, "{name}");
             }
         }
