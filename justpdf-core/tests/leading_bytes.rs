@@ -4,15 +4,15 @@ mod fixture;
 mod sections;
 #[path = "common/signer.rs"]
 mod signer;
+#[path = "common/updates.rs"]
+mod updates;
 
 use fixture::fixture;
 use justpdf_core::PdfDocument;
-use justpdf_core::sign::{SigningOptions, sign_pdf, verify_all_signatures};
 use justpdf_core::text::extract_all_text_string;
-use justpdf_core::writer::modify::{DocumentModifier, incremental_save};
 use justpdf_core::xref::find_startxref;
 use sections::{Compressed, Entry, File, Free, InUse};
-use signer::{CERT, KEY};
+use updates::{Write, assert_signatures_verify, saved, signed};
 
 const PAGE: u32 = 3;
 const CONTENT: u32 = 4;
@@ -232,19 +232,6 @@ fn an_encrypted_file_with_leading_bytes_opens_and_decrypts() {
     }
 }
 
-type Write = fn(&[u8]) -> Vec<u8>;
-
-fn saved(pdf: &[u8]) -> Vec<u8> {
-    let doc = PdfDocument::from_bytes(pdf.to_vec()).unwrap();
-    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-    modifier.set_info(b"Title", "saved");
-    incremental_save(&doc, modifier).unwrap()
-}
-
-fn signed(pdf: &[u8]) -> Vec<u8> {
-    sign_pdf(pdf, KEY, &[CERT], &SigningOptions::default()).unwrap()
-}
-
 fn updated(case: &str, pdf: &[u8], write: Write, signatures: usize, origin: usize) -> Vec<u8> {
     let written = write(pdf);
     assert!(written.starts_with(pdf), "{case}");
@@ -252,12 +239,7 @@ fn updated(case: &str, pdf: &[u8], write: Write, signatures: usize, origin: usiz
     let doc = PdfDocument::from_bytes(written.clone()).unwrap();
     assert!(doc.raw_data() == written, "{case}");
     assert_eq!(doc.xref.origin, origin, "{case}");
-    let results = verify_all_signatures(&doc).unwrap();
-    assert_eq!(results.len(), signatures, "{case}");
-    for result in results {
-        assert!(result.digest_valid, "{case}: {:?}", result.validity);
-        assert!(result.signature_valid, "{case}: {:?}", result.validity);
-    }
+    assert_signatures_verify(case, &doc, signatures);
     written
 }
 

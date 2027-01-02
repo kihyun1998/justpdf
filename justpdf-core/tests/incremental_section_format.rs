@@ -4,17 +4,20 @@ mod fixture;
 mod sections;
 #[path = "common/signer.rs"]
 mod signer;
+#[path = "common/updates.rs"]
+mod updates;
 
 use fixture::fixture;
 use justpdf_core::PdfDocument;
 use justpdf_core::error::JustPdfError;
 use justpdf_core::page::collect_pages;
-use justpdf_core::sign::{SigningOptions, sign_pdf, verify_all_signatures};
+use justpdf_core::sign::{SigningOptions, sign_pdf};
 use justpdf_core::text::extract_all_text_string;
 use justpdf_core::writer::modify::{DocumentModifier, incremental_save};
 use justpdf_core::xref::{XrefEntry, find_startxref};
 use sections::{Compressed, Entry, File, Free, InUse};
 use signer::{CERT, KEY};
+use updates::{Write, assert_signatures_verify, saved, signed};
 
 const CATALOG: (u32, &str) = (1, "<< /Type /Catalog /Pages 2 0 R >>");
 const PAGES: (u32, &str) = (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
@@ -142,20 +145,6 @@ fn assert_entries_point_at_their_objects(case: &str, pdf: &[u8]) {
     }
 }
 
-type Write = fn(&[u8]) -> Vec<u8>;
-
-fn saved(pdf: &[u8]) -> Vec<u8> {
-    let doc = PdfDocument::from_bytes(pdf.to_vec()).unwrap();
-    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-    let nth = format!("save over {} bytes", pdf.len());
-    modifier.set_info(b"Title", &nth);
-    incremental_save(&doc, modifier).unwrap()
-}
-
-fn signed(pdf: &[u8]) -> Vec<u8> {
-    sign_pdf(pdf, KEY, &[CERT], &SigningOptions::default()).unwrap()
-}
-
 const WRITES: [(&str, Write); 2] = [("saved", saved), ("signed", signed)];
 
 fn assert_opens_right(case: &str, written: &[u8], source: &[u8], signatures: usize) {
@@ -172,12 +161,7 @@ fn assert_opens_right(case: &str, written: &[u8], source: &[u8], signatures: usi
         Some(b"Kept".as_slice()),
         "{case}"
     );
-    let results = verify_all_signatures(&doc).unwrap();
-    assert_eq!(results.len(), signatures, "{case}");
-    for result in results {
-        assert!(result.digest_valid, "{case}: {:?}", result.validity);
-        assert!(result.signature_valid, "{case}: {:?}", result.validity);
-    }
+    assert_signatures_verify(case, &doc, signatures);
 }
 
 #[test]

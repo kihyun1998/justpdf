@@ -30,6 +30,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - `justpdf-core/tests/sign_wiring.rs` — the field, widget and revisions that link a signature in; sign → detect → verify (#37)
 - `justpdf-core/tests/incremental_section_format.rs` — the format of the section a signature appends (#559)
 - `justpdf-core/tests/leading_bytes.rs` — signing and saving a file with bytes before its header (#545)
+- `justpdf-core/tests/common/updates.rs` — `saved`, `signed`, `assert_signatures_verify` (shared by `tests/leading_bytes.rs` and `tests/incremental_section_format.rs`)
 - `justpdf-core/src/sign/byterange.rs` — `compute_byterange_digest`
 - `justpdf-core/src/sign/types.rs` — `SigningOptions`, `DigestAlgorithm`
 - `justpdf-core/src/sign/mod.rs` — `signatures_append_only` (the AppendOnly read every full rewrite asks, public since #538, through `form::parse::acroform_dict`)
