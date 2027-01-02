@@ -39,6 +39,7 @@ From reading the source, and from the maintainer decisions cited.
 - `justpdf-core/src/form/types.rs` — `FieldType`, `FieldFlags`, `ChoiceOption`, `FormField`, `FormField::value_as_string`, `FormField::selected_values`, `FormField::is_checked`, `AcroForm`
 - `justpdf-core/src/form/parse.rs` — `has_form_fields` (whether `/Fields` lists any, through a reference too, #538), `acroform_dict` (catalog → `/AcroForm`, direct or indirect; shared with `detect_signatures` and `sign::signatures_append_only`, #463), `parse_acroform`, `InheritedField`, `quadding`, `walk_field_tree`
 - `justpdf-core/src/form/detach.rs` — `PageAnnotations`, `Detached`, `FieldTree`, `field_above`, `FIELD_ENTRIES`, `VALUE_ENTRIES`; tests in `justpdf-core/tests/redaction_annotations.rs`
+- `justpdf-core/src/form/xfa.rs` — `XfaRemoval`: whether the form exists only as XFA, and what `/XFA` holds; the rule is [Redaction](redaction.md)'s (*The XFA form*)
 
 ## Reference behaviour
 - pdf.js `ChoiceWidgetAnnotation` for choice selection (#346, raw source read 2026-10-23).
@@ -54,7 +55,7 @@ From reading the source, and from the maintainer decisions cited.
 - [Form appearance](form-appearance.md) — draws from `FormField` (value, options, indices, flags, `default_appearance`, `quadding`, `max_len`, first widget); an inheritance rule changed here changes every generated appearance.
 - [Form flatten](form-flatten.md) — gates on `parse_acroform` returning a form, then walks the pages' `/Annots` itself; a document whose AcroForm this parser rejects is not flattened.
 - [Signature detection](signature-detection.md) — walks the same field tree with its own code (`sign/detect.rs — collect_sig_fields`), which neither has #204's widget-kid rule nor inherits `/FT`: a field with `/Kids` is always descended into and only a dictionary with its own `/FT /Sig` counts (inferred). A tree rule changed here is not seen there.
-- [Redaction](redaction.md) — takes widgets and fields out with `form/detach.rs`, whose own rule for what is a field or a widget has to follow this model.
+- [Redaction](redaction.md) — takes widgets and fields out with `form/detach.rs`, whose own rule for what is a field or a widget has to follow this model, and tells an XFA-only form by the `/FT` values `walk_field_tree` knows (`form/xfa.rs`).
 - [Facade](facade.md) — `Document::form_fields` returns `AcroForm` and `FormField`, so a field change is a public API change.
 
 ## Known holes / open

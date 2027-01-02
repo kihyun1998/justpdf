@@ -2,10 +2,14 @@
 mod bytes;
 #[path = "common/file.rs"]
 mod file;
+#[path = "common/missing.rs"]
+mod missing;
 #[path = "common/pdf.rs"]
 mod pdf;
 #[path = "common/redact.rs"]
 mod redact;
+#[path = "common/unchanged.rs"]
+mod unchanged;
 
 use file::{assert_not_in_file, stream};
 use justpdf_core::annot::redact::apply_redactions;
@@ -14,7 +18,9 @@ use justpdf_core::object::{IndirectRef, PdfDict, PdfObject};
 use justpdf_core::page::collect_pages;
 use justpdf_core::writer::DocumentModifier;
 use justpdf_core::{JustPdfError, PdfDocument};
+use missing::without_object;
 use redact::{document, with_redactions_applied};
+use unchanged::result_that_changes_nothing;
 
 const REDACT: (u32, &str) = (
     6,
@@ -176,15 +182,79 @@ fn the_popup_of_the_redact_annotation_goes_with_it() {
 }
 
 #[test]
-fn a_popup_in_the_area_goes_without_its_parent() {
-    let output = redacted(&one_page(
+fn a_popup_in_the_area_takes_its_annotation_along() {
+    let by_popup = "/Popup 8 0 R";
+    let by_parent = "/Parent 7 0 R";
+    for (note, popup) in [(by_popup, by_parent), (by_popup, ""), ("", by_parent)] {
+        for open in ["", "/Open true", "/Open false"] {
+            let output = redacted(&one_page(
+                "7 0 R 8 0 R 9 0 R",
+                &[
+                    annotation(
+                        7,
+                        &format!(
+                            "/Subtype /Text {OUTSIDE} /Contents (secret) {note} /AP << /N 10 0 R >>"
+                        ),
+                    ),
+                    annotation(8, &format!("/Subtype /Popup {INSIDE} {popup} {open}")),
+                    annotation(9, &format!("/Subtype /Popup {OUTSIDE} /Parent 7 0 R")),
+                    (10, stream("/Subtype /Form", "(secret appearance)")),
+                ],
+            ));
+            assert_eq!(annotations(&output, 0), [], "{note} {popup} {open}");
+            assert_gone(&output, &[7, 8, 9]);
+            assert_not_in_file(&output, b"secret");
+        }
+    }
+}
+
+#[test]
+fn a_popup_takes_its_annotation_along_however_it_is_written() {
+    let note = |popup: &str| {
+        annotation(
+            7,
+            &format!("/Subtype /Text {OUTSIDE} /Contents (secret) /Popup {popup}"),
+        )
+    };
+    let unlisted = one_page(
+        "7 0 R",
+        &[
+            note("8 0 R"),
+            annotation(8, &format!("/Subtype /Popup {INSIDE}")),
+        ],
+    );
+    let in_place = one_page("7 0 R", &[note(&format!("<< /Subtype /Popup {INSIDE} >>"))]);
+    let named_by_reference = one_page(
         "7 0 R 8 0 R",
         &[
-            annotation(7, &format!("/Subtype /Text {OUTSIDE} /Popup 8 0 R")),
-            annotation(8, &format!("/Subtype /Popup {INSIDE} /Parent 7 0 R")),
+            annotation(7, &format!("/Subtype /Text {OUTSIDE} /Contents (secret)")),
+            annotation(8, &format!("/Subtype 9 0 R {INSIDE} /Parent 7 0 R")),
+            (9, "/Popup".into()),
+        ],
+    );
+    for source in [unlisted, in_place, named_by_reference] {
+        let output = redacted(&source);
+        assert_eq!(annotations(&output, 0), []);
+        assert_not_in_file(&output, b"secret");
+    }
+}
+
+#[test]
+fn an_annotation_whose_popup_misses_the_area_stays_with_its_text() {
+    let output = redacted(&one_page(
+        "7 0 R 8 0 R 9 0 R 10 0 R",
+        &[
+            annotation(
+                7,
+                &format!("/Subtype /Text {OUTSIDE} /Contents (kept) /Popup 8 0 R"),
+            ),
+            annotation(8, &format!("/Subtype /Popup {OUTSIDE} /Parent 7 0 R")),
+            annotation(9, &format!("/Subtype /Text {INSIDE} /Parent 7 0 R")),
+            annotation(10, &format!("/Subtype /Text {OUTSIDE} /Popup 9 0 R")),
         ],
     ));
-    assert_eq!(annotations(&output, 0), [7]);
+    assert_eq!(annotations(&output, 0), [7, 8, 10]);
+    assert_eq!(dict(&output, 7).get_string(b"Contents"), Some(&b"kept"[..]));
 }
 
 #[test]
@@ -875,4 +945,222 @@ fn what_annots_lists_that_is_no_annotation_is_not_taken_for_one() {
     assert_eq!(numbers(acroform(&output).get(b"Fields")), []);
     assert_eq!(dict(&output, 21).get_name(b"Type"), Some(&b"Page"[..]));
     assert_not_in_file(&output, b"secret");
+}
+
+fn packet(num: u32, text: &str) -> (u32, String) {
+    (num, stream("", &format!("<a>{text}</a>")))
+}
+
+fn xfa_form(catalog: &str, form: &str, page: &str, objects: &[(u32, String)]) -> Vec<u8> {
+    source(
+        &format!("{catalog} /AcroForm << {form} >>"),
+        &[page],
+        objects,
+    )
+}
+
+#[test]
+fn the_xfa_form_goes_with_the_value_it_holds() {
+    let array = "[(template) 31 0 R (datasets) 30 0 R]";
+    let packets = || vec![packet(30, "secret"), packet(31, "secret template")];
+    let mut listed = packets();
+    listed.push((32, array.into()));
+    for (xfa, xfa_objects) in [
+        ("30 0 R", vec![packet(30, "secret")]),
+        (array, packets()),
+        ("32 0 R", listed),
+    ] {
+        let mut objects = vec![
+            annotation(7, &format!("{WIDGET} {INSIDE} /FT /Tx /T (a) /V (secret)")),
+            annotation(8, &format!("{WIDGET} {OUTSIDE} /FT /Tx /T (b) /V (kept)")),
+        ];
+        objects.extend(xfa_objects);
+        let form = format!("/Fields [7 0 R 8 0 R] /NeedAppearances true /XFA {xfa}");
+        let page = "/Annots [6 0 R 7 0 R 8 0 R]";
+        let output = redacted(&xfa_form("/NeedsRendering true", &form, page, &objects));
+        assert_not_in_file(&output, b"secret");
+        assert_eq!(field_names(&output), ["b"]);
+        assert_eq!(dict(&output, 8).get_string(b"V"), Some(&b"kept"[..]));
+        assert_eq!(acroform(&output).get(b"XFA"), None);
+        assert!(acroform(&output).contains_key(b"NeedAppearances"));
+        assert_eq!(dict(&output, 1).get(b"NeedsRendering"), None);
+    }
+}
+
+#[test]
+fn the_xfa_form_goes_where_only_page_text_is_erased() {
+    let text = "BT /F1 10 Tf 60 70 Td (XFALABEL) Tj ET";
+    let page = "/Annots [6 0 R 8 0 R] /Contents 10 0 R \
+                /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+    let field = annotation(8, &format!("{WIDGET} {OUTSIDE} /FT /Tx /T (b) /V (kept)"));
+    for (annots, fields, form) in [
+        (page.to_string(), "[8 0 R]", vec!["b"]),
+        (page.replace(" 8 0 R", ""), "[]", vec![]),
+    ] {
+        let output = redacted(&source(
+            "/AcroForm 11 0 R",
+            &[&annots],
+            &[
+                field.clone(),
+                (10, stream("", text)),
+                (11, format!("<< /Fields {fields} /XFA 30 0 R >>")),
+                packet(30, "XFALABEL"),
+            ],
+        ));
+        assert_not_in_file(&output, b"XFALABEL");
+        assert_eq!(field_names(&output), form);
+        assert_eq!(dict(&output, 11).get(b"XFA"), None);
+        assert_gone(&output, &[30]);
+    }
+}
+
+#[test]
+fn a_form_that_exists_only_as_xfa_is_an_error_that_changes_nothing() {
+    let signature = annotation(
+        8,
+        &format!("{WIDGET} {OUTSIDE} /FT /Sig /T (s) /Parent 9 0 R"),
+    );
+    let group = (9, "<< /T (group) /Kids [8 0 R 9 0 R] >>".to_string());
+    for (fields, rendering) in [
+        ("", "true"),
+        ("/Fields []", "true"),
+        ("/Fields [9 0 R]", "12 0 R"),
+    ] {
+        let result = result_that_changes_nothing(&xfa_form(
+            &format!("/NeedsRendering {rendering}"),
+            &format!("{fields} /XFA [(datasets) 30 0 R]"),
+            "/Annots [6 0 R 8 0 R]",
+            &[
+                signature.clone(),
+                group.clone(),
+                (12, "true".into()),
+                packet(30, "only"),
+            ],
+        ));
+        let Err(JustPdfError::AnnotationError { detail }) = result else {
+            panic!("{fields}: {result:?}");
+        };
+        assert!(detail.contains("only as XFA"), "{detail}");
+    }
+}
+
+#[test]
+fn a_form_with_fields_is_not_only_xfa() {
+    let widget = format!("{WIDGET} {OUTSIDE} /T (a)");
+    let typed = |kind: &str| vec![annotation(8, &format!("{widget} /FT {kind}"))];
+    let forms = [
+        ("[8 0 R]", typed("/Tx")),
+        ("[8 0 R]", typed("/Btn")),
+        ("[8 0 R]", typed("/Ch")),
+        ("10 0 R", {
+            let kind = (12, "/Tx".to_string());
+            let mut objects = typed("12 0 R");
+            objects.extend([(10, "[9 0 R]".into()), kind]);
+            objects.push((9, "<< /T (group) /Kids 11 0 R >>".into()));
+            objects.push((11, "[8 0 R]".into()));
+            objects
+        }),
+    ];
+    for (fields, mut objects) in forms {
+        objects.push(packet(30, "secret"));
+        let form = format!("/Fields {fields} /XFA 30 0 R");
+        let page = "/Annots [6 0 R 8 0 R]";
+        let output = redacted(&xfa_form("/NeedsRendering true", &form, page, &objects));
+        assert_not_in_file(&output, b"secret");
+        assert_eq!(dict(&output, 8).get_string(b"T"), Some(&b"a"[..]));
+    }
+}
+
+#[test]
+fn a_form_whose_xfa_cannot_be_found_is_an_error_that_changes_nothing() {
+    let form = |acroform: &str, packets: &str| {
+        source(
+            "/AcroForm 11 0 R",
+            &["/Annots [6 0 R]"],
+            &[
+                (11, acroform.into()),
+                (32, packets.into()),
+                packet(30, "secret"),
+            ],
+        )
+    };
+    let acroform = "<< /Fields [] /XFA 32 0 R >>";
+    let packets = "[(datasets) 30 0 R]";
+    for source in [
+        form(acroform, "[(datasets) 30 0 R"),
+        form("<< /Fields [] /XFA 32 0 R 7 >>", packets),
+    ] {
+        let result = result_that_changes_nothing(&source);
+        assert!(
+            matches!(result, Err(JustPdfError::InvalidObject { .. })),
+            "{result:?}"
+        );
+    }
+    for num in [11, 32] {
+        let source = without_object(form(acroform, packets), num);
+        let result = result_that_changes_nothing(&source);
+        assert!(
+            matches!(&result, Err(JustPdfError::ObjectNotFound { obj_num, .. }) if *obj_num == num),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn an_xfa_entry_that_leads_to_no_stream_is_no_form_to_refuse() {
+    for xfa in ["[]", "99 0 R"] {
+        let form = format!("/Fields [] /XFA {xfa}");
+        let page = "/Annots [6 0 R]";
+        let output = redacted(&xfa_form("/NeedsRendering true", &form, page, &[]));
+        assert_eq!(acroform(&output).get(b"XFA"), None);
+    }
+}
+
+#[test]
+fn an_xfa_form_on_a_page_without_redact_annotations_stays() {
+    let source = xfa_form(
+        "/NeedsRendering true",
+        "/Fields [] /XFA 30 0 R",
+        "/Annots []",
+        &[packet(30, "kept")],
+    );
+    result_that_changes_nothing(&source).unwrap();
+}
+
+#[test]
+fn an_xfa_form_goes_although_something_else_names_it_or_the_caller_took_it_out() {
+    let source = xfa_form(
+        "/Names << /Other 30 0 R >>",
+        "/Fields [] /XFA [(datasets) 30 0 R]",
+        "/Annots [6 0 R]",
+        &[
+            (30, stream("/Metadata 31 0 R", "secret")),
+            packet(31, "secret"),
+        ],
+    );
+    assert_not_in_file(&redacted(&source), b"secret");
+
+    let doc = PdfDocument::from_bytes(source.clone()).unwrap();
+    let mut modifier = DocumentModifier::from_document(&doc).unwrap();
+    let mut catalog = dict(&source, 1);
+    catalog.remove(b"AcroForm");
+    catalog.remove(b"Names");
+    modifier.set_object(1, PdfObject::Dict(catalog));
+    apply_redactions(&mut modifier, &doc, 0).unwrap();
+    assert_not_in_file(&modifier.build().unwrap(), b"secret");
+}
+
+#[test]
+fn an_xfa_form_goes_once_when_two_pages_are_redacted() {
+    let source = source(
+        "/NeedsRendering true /AcroForm << /Fields [7 0 R] /XFA 30 0 R >>",
+        &["/Annots [6 0 R 7 0 R]", "/Annots [6 0 R]"],
+        &[
+            annotation(7, &format!("{WIDGET} {INSIDE} /FT /Tx /T (a) /V (secret)")),
+            packet(30, "secret"),
+        ],
+    );
+    let (doc, mut modifier) = with_redactions_applied(&source);
+    apply_redactions(&mut modifier, &doc, 1).unwrap();
+    assert_not_in_file(&modifier.build().unwrap(), b"secret");
 }

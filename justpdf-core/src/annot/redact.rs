@@ -50,15 +50,18 @@ use super::types::AnnotColor;
 ///    colour stays. Removes a form that overlaps an area
 /// 5. Paints the areas over the page (black by default, or IC color)
 /// 6. Removes the Redact annotations, every other annotation of the page whose
-///    `/Rect` overlaps an area or cannot be read, the `/Popup` of each, and the
-///    page's `/Thumb`. A removed form-field widget leaves its field, a field
+///    `/Rect`, or that of its Popup, overlaps an area or cannot be read, the
+///    Popup of each, and the page's `/Thumb`. Whether a Popup is open does not
+///    matter. A removed form-field widget leaves its field, a field
 ///    left without a widget on a page goes with its value, and so does an
 ///    ancestor left without fields. A field that stays loses its value where
 ///    none of its widgets left takes the value from it. These annotations and
 ///    fields leave `modifier` also where something else names them, such as
 ///    the structure tree, which then refers to no object. What another page
-///    lists in its `/Annots` stays there, and so do the values an `/XFA` form
-///    holds
+///    lists in its `/Annots` stays there. The AcroForm's `/XFA`, which can hold
+///    the same values and text a second time, goes from `modifier` with its
+///    streams, also where no field does, and the catalog's `/NeedsRendering`
+///    with it
 /// 7. Removes the images, shadings, patterns, property lists, forms and soft
 ///    mask groups the page's old content or a removed annotation used and
 ///    nothing left on the page uses, where no other page of `modifier` uses
@@ -81,13 +84,17 @@ use super::types::AnnotColor;
 /// [`pack_object_streams`](crate::writer::pack_object_streams), or when
 /// [`DocumentModifier::reorder_pages`] or [`DocumentModifier::select_pages`]
 /// gave a page a second object, which would keep what is erased: apply
-/// redactions before either. It is also returned, naming the page, when the
-/// resources of a page, this one or another, lead to something step 7 would
-/// remove and the page or a stream it runs cannot be read, so that it cannot be
-/// told whether the page uses it. Returns
+/// redactions before either. It is also returned for a form that exists only as
+/// XFA, which step 6 would remove whole: `/NeedsRendering` is true and the
+/// AcroForm has no field other than signatures. It is also returned, naming the
+/// page, when the resources of a page, this one or another, lead to something
+/// step 7 would remove and the page or a stream it runs cannot be read, so that
+/// it cannot be told whether the page uses it. Returns
 /// [`JustPdfError::ObjectNotFound`] when the page's `/Annots`, an annotation
-/// in it, a `/Rect`, a `/QuadPoints` or the page content is an object the xref
-/// lists but the file does not hold.
+/// in it, its `/Subtype` or `/Popup`, a `/Rect`, a `/QuadPoints`, the page
+/// content, the AcroForm or what its `/XFA` names is an object the xref lists
+/// but the file does not hold. An AcroForm, or an object its `/XFA` names, that
+/// cannot be parsed is an error too, since what the XFA form holds could stay.
 ///
 /// The page is the one at `page_index` in the list
 /// [`collect_pages`](crate::page::collect_pages) gives for `doc`, also after
@@ -196,6 +203,7 @@ pub fn apply_redactions(
         &annotations.kept,
         &page.page_ref,
     )?;
+    let xfa = modifier.xfa_removal(doc)?;
 
     // Get and filter the content stream
     let content = get_page_content(doc, &page_dict)?;
@@ -315,6 +323,7 @@ pub fn apply_redactions(
         modifier.set_object(page.page_ref.obj_num, PdfObject::Dict(updated_page));
     }
     modifier.remove_annotations(removal);
+    modifier.remove_xfa(xfa);
     modifier.remove_replaced_content(&replaced, &erased, originals.removal);
 
     Ok(())
@@ -1135,7 +1144,7 @@ fn span(points: &[Point], axis: Point) -> Option<(f64, f64)> {
     Some(span)
 }
 
-fn resolve_entry(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfObject> {
+pub(crate) fn resolve_entry(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfObject> {
     match entry {
         Some(PdfObject::Reference(r)) => doc.resolve_held(r),
         Some(obj) => Ok(obj.clone()),

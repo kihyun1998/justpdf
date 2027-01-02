@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::error::Result;
 use crate::font::{Font, FontEmbedding, FontProgram, FontRegistry};
 use crate::form::detach::{Detached, PageAnnotations};
+use crate::form::xfa::XfaRemoval;
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::TreeStep;
 use crate::parser::PdfDocument;
@@ -533,6 +534,30 @@ impl DocumentModifier {
             .objects
             .retain(|(num, _)| !detached.removed.contains(num));
         self.annotation_content.extend(removal.content);
+    }
+
+    pub(crate) fn xfa_removal(&self, doc: &PdfDocument) -> Result<XfaRemoval> {
+        self.with_objects(|objects| XfaRemoval::of(self, objects, doc))
+    }
+
+    pub(crate) fn remove_xfa(&mut self, removal: XfaRemoval) {
+        if removal.values.is_empty() {
+            return;
+        }
+        self.record_replaced_content(&[], &removal.values);
+        for place in &removal.entries {
+            let mut objects = self.writer.objects.iter_mut();
+            if let Some((_, object)) = objects.find(|(num, _)| *num == place.object) {
+                place.remove_from(object);
+            }
+        }
+        self.writer
+            .objects
+            .retain(|(num, _)| !removal.streams.contains(num));
+        let changed = removal.entries.iter().map(|place| place.object);
+        for num in changed.chain(removal.streams) {
+            self.page_uses.forget(num);
+        }
     }
 
     fn drop_unreachable_replaced_content(&mut self) {

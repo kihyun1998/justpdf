@@ -43,6 +43,19 @@ impl Place {
         keys.try_fold(object, |value, key| dict_of(value)?.get(key))
     }
 
+    pub(super) fn remove_from(&self, object: &mut PdfObject) {
+        let Some((last, above)) = self.path.split_last() else {
+            return;
+        };
+        let holder = above.iter().try_fold(object, |value, key| match value {
+            PdfObject::Dict(dict) | PdfObject::Stream { dict, .. } => dict.get_mut(key),
+            _ => None,
+        });
+        if let Some(PdfObject::Dict(dict) | PdfObject::Stream { dict, .. }) = holder {
+            dict.remove(last);
+        }
+    }
+
     pub(crate) fn entry(&self, key: &[u8]) -> Self {
         let mut path = self.path.clone();
         path.push(key.to_vec());

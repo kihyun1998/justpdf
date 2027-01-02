@@ -171,16 +171,16 @@ impl OriginalRemoval {
         writer
             .objects
             .retain(|(num, object)| !(object.is_stream() && is_gone(*num)));
-        let mut direct: HashMap<u32, Vec<&[Vec<u8>]>> = HashMap::new();
+        let mut direct: HashMap<u32, Vec<&Place>> = HashMap::new();
         for place in self.gone.iter().filter(|place| !place.is_object()) {
-            direct.entry(place.object).or_default().push(&place.path);
+            direct.entry(place.object).or_default().push(place);
         }
         for (num, object) in &mut writer.objects {
             if self.named_in.contains(num) {
                 self.remove_names(object, self.category_dicts.contains(num));
             }
-            for path in direct.get(num).into_iter().flatten() {
-                remove_at(object, path);
+            for place in direct.get(num).into_iter().flatten() {
+                place.remove_from(object);
             }
         }
     }
@@ -217,19 +217,6 @@ impl OriginalRemoval {
             PdfObject::Dict(mask) => mask.get(b"G").is_some_and(|group| self.is_one(group)),
             _ => false,
         }
-    }
-}
-
-fn remove_at(object: &mut PdfObject, path: &[Vec<u8>]) {
-    let Some((last, above)) = path.split_last() else {
-        return;
-    };
-    let holder = above.iter().try_fold(object, |value, key| match value {
-        PdfObject::Dict(dict) | PdfObject::Stream { dict, .. } => dict.get_mut(key),
-        _ => None,
-    });
-    if let Some(PdfObject::Dict(dict) | PdfObject::Stream { dict, .. }) = holder {
-        dict.remove(last);
     }
 }
 

@@ -16,7 +16,7 @@ Outside the fact: what a reader needs before it can resolve anything, such as a 
 - [Content interpreter](../territory/content-interpreter.md) — a form's `/Matrix` and its elements, through `image::resolved_without_data`.
 - [Font loading](../territory/font-loading.md) — `resolve_font_entries`, which replaces a font dictionary's references before it is parsed.
 - [Redaction](../territory/redaction.md) — `resolve_entry`; through `image::resolved_without_data`, an XObject's `/Subtype` and the elements of a colour-key `/Mask` (#211).
-- [Document modifier](../territory/document-modifier.md) — `Objects::resolved` in `writer/page_tree.rs`: the boxes, their corners and `/Rotate` that page edits push into a page, and the root `/Count` they check (#80). `form/detach.rs` reads `/Kids`, `/V` and `/Subtype` of a field through it (#212).
+- [Document modifier](../territory/document-modifier.md) — `Objects::resolved` in `writer/page_tree.rs`: the boxes, their corners and `/Rotate` that page edits push into a page, and the root `/Count` they check (#80). `form/detach.rs` reads `/Kids`, `/V` and `/Subtype` of a field through it (#212), and `form/xfa.rs` `/XFA`, `/NeedsRendering`, `/Fields`, `/Kids` and `/FT` (#540).
 - [Render transparency](../territory/render-transparency.md) — `dict_entry`: `/SMask` and `/Group` (#129).
 - [Embedded files](../territory/embedded-files.md) — `array_at`: `/Names` and `/Kids` of a name tree node (#538).
 - [Outlines](../territory/outlines.md) — `has_outlines`: `/Outlines` and its `/First` (#538); `read_outlines` follows them only as references.

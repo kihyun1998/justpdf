@@ -10,16 +10,15 @@ use super::{Area, corners, resolve_entry};
 pub(super) struct ListedAnnotation {
     entry: PdfObject,
     pub(super) dict: PdfDict,
+    is_popup: bool,
 }
 
 impl ListedAnnotation {
     pub(super) fn read(doc: &PdfDocument, entry: &PdfObject) -> Result<Self> {
-        let dict = match resolve_entry(doc, Some(entry))? {
-            PdfObject::Dict(dict) => dict,
-            _ => PdfDict::new(),
-        };
+        let dict = dict_at(doc, Some(entry))?;
         Ok(Self {
             entry: entry.clone(),
+            is_popup: is_popup(doc, &dict)?,
             dict,
         })
     }
@@ -40,24 +39,31 @@ impl SortedAnnotations {
         annotations: &[ListedAnnotation],
         areas: &[&Area],
     ) -> Result<Self> {
-        let goes_itself = annotations
-            .iter()
-            .map(|annotation| {
-                Ok(annotation.has_subtype(b"Redact")
-                    || meets_an_area(doc, &annotation.dict, areas)?)
-            })
-            .collect::<Result<Vec<bool>>>()?;
+        let mut goes = Vec::with_capacity(annotations.len());
         let mut parents = HashSet::new();
+        for annotation in annotations {
+            let meets = meets_an_area(doc, &annotation.dict, areas)?;
+            if meets && annotation.is_popup {
+                parents.extend(annotation.dict.get_ref(b"Parent"));
+            }
+            goes.push(
+                meets
+                    || annotation.has_subtype(b"Redact")
+                    || has_a_popup_in_an_area(doc, &annotation.dict, areas)?,
+            );
+        }
         let mut popups = HashSet::new();
-        for (annotation, &goes_itself) in annotations.iter().zip(&goes_itself) {
-            if goes_itself {
-                parents.extend(annotation.entry.as_reference());
+        for (annotation, goes) in annotations.iter().zip(&mut goes) {
+            let entry = annotation.entry.as_reference();
+            *goes |= entry.is_some_and(|r| parents.contains(r));
+            if *goes {
+                parents.extend(entry);
                 popups.extend(annotation.dict.get_ref(b"Popup"));
             }
         }
         let is_popup_of_removed = |annotation: &ListedAnnotation| {
             let (entry, parent) = (&annotation.entry, annotation.dict.get_ref(b"Parent"));
-            annotation.has_subtype(b"Popup")
+            annotation.is_popup
                 && (entry.as_reference().is_some_and(|r| popups.contains(r))
                     || parent.is_some_and(|r| parents.contains(r)))
         };
@@ -65,8 +71,8 @@ impl SortedAnnotations {
             kept: Vec::new(),
             removed: Vec::new(),
         };
-        for (annotation, goes_itself) in annotations.iter().zip(goes_itself) {
-            let entries = if goes_itself || is_popup_of_removed(annotation) {
+        for (annotation, goes) in annotations.iter().zip(goes) {
+            let entries = if goes || is_popup_of_removed(annotation) {
                 &mut sorted.removed
             } else {
                 &mut sorted.kept
@@ -75,6 +81,27 @@ impl SortedAnnotations {
         }
         Ok(sorted)
     }
+}
+
+fn dict_at(doc: &PdfDocument, entry: Option<&PdfObject>) -> Result<PdfDict> {
+    Ok(match resolve_entry(doc, entry)? {
+        PdfObject::Dict(dict) => dict,
+        _ => PdfDict::new(),
+    })
+}
+
+fn is_popup(doc: &PdfDocument, annotation: &PdfDict) -> Result<bool> {
+    let subtype = resolve_entry(doc, annotation.get(b"Subtype"))?;
+    Ok(subtype.as_name() == Some(b"Popup"))
+}
+
+fn has_a_popup_in_an_area(
+    doc: &PdfDocument,
+    annotation: &PdfDict,
+    areas: &[&Area],
+) -> Result<bool> {
+    let popup = dict_at(doc, annotation.get(b"Popup"))?;
+    Ok(is_popup(doc, &popup)? && meets_an_area(doc, &popup, areas)?)
 }
 
 fn meets_an_area(doc: &PdfDocument, annotation: &PdfDict, areas: &[&Area]) -> Result<bool> {

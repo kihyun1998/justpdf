@@ -10,6 +10,8 @@ mod pdf;
 mod redact;
 #[path = "common/signer.rs"]
 mod signer;
+#[path = "common/unchanged.rs"]
+mod unchanged;
 
 use bytes::contains;
 use file::{assert_not_in_file, stream};
@@ -24,6 +26,7 @@ use justpdf_core::writer::{DocumentModifier, incremental_save, pack_object_strea
 use page::page_content;
 use redact::with_redactions_applied;
 use signer::{CERT, KEY};
+use unchanged::result_that_changes_nothing;
 
 const CONTENT: &str = "BT /F1 12 Tf 72 100 Td (Secret) Tj ET";
 const REDACT_AND_NOTE: &str = "/Annots [6 0 R 7 0 R]";
@@ -300,23 +303,13 @@ fn a_redact_annotation_without_a_usable_rect_is_an_error_that_changes_nothing() 
                 (8, format!("<< /Type /Annot /Subtype /Redact {rect} >>")),
             ],
         );
-        let doc = PdfDocument::from_bytes(source.clone()).unwrap();
-        let untouched = DocumentModifier::from_document(&doc).unwrap();
-        let redact = || {
-            let mut modifier = DocumentModifier::from_document(&doc).unwrap();
-            let err = apply_redactions(&mut modifier, &doc, 0).unwrap_err();
-            (modifier, err)
-        };
-        let (modifier, err) = redact();
+        let err = result_that_changes_nothing(&source).unwrap_err();
         assert!(
             matches!(err, JustPdfError::AnnotationError { .. }),
             "{err:?}"
         );
         let message = err.to_string();
         assert!(message.contains(problem), "{rect:?}: {message}");
-        assert_eq!(modifier.build().unwrap(), untouched.build().unwrap());
-        let (modifier, _) = redact();
-        assert_eq!(incremental_save(&doc, modifier).unwrap(), source);
     }
 }
 
