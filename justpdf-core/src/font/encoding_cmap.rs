@@ -7,6 +7,7 @@ mod cid_to_unicode;
 mod predefined;
 
 use std::collections::BinaryHeap;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 #[cfg(feature = "predefined-cmaps")]
@@ -151,7 +152,7 @@ impl Ranges {
 struct Mappings {
     cids: Ranges,
     notdefs: Ranges,
-    ascii_except: Option<&'static [u8]>,
+    ascii_codes: &'static [RangeInclusive<u8>],
 }
 
 /// One character code read from a string shown in a Type0 font.
@@ -232,11 +233,12 @@ impl EncodingCMap {
     }
 
     pub(crate) fn ascii_character(&self, bytes: &[u8]) -> Option<char> {
-        let &[byte @ b' '..=b'~'] = bytes else {
+        let &[byte] = bytes else {
             return None;
         };
         let (layer, _) = self.mapping(1, byte.into())?;
-        (!layer.ascii_except?.contains(&byte)).then_some(byte.into())
+        let is_ascii = layer.ascii_codes.iter().any(|codes| codes.contains(&byte));
+        is_ascii.then_some(byte.into())
     }
 
     /// Every character code of `bytes`, in order.
@@ -380,7 +382,7 @@ impl EncodingCMap {
         let layer = Mappings {
             cids: Ranges::from_definitions(&cids),
             notdefs: Ranges::from_definitions(&notdefs),
-            ascii_except: None,
+            ascii_codes: &[],
         };
         Parsed {
             cmap: EncodingCMap {

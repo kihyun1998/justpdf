@@ -78,7 +78,7 @@ fn readable(ucs2: &str) -> Option<String> {
         .map(|c| if c == HALF_WIDTH_BAR { '|' } else { c })
         .collect();
     let unreadable = |c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER;
-    (!text.contains(unreadable)).then_some(text)
+    (!text.is_empty() && !text.contains(unreadable)).then_some(text)
 }
 
 const HALF_WIDTH_BAR: char = '\u{FFE8}';
@@ -141,8 +141,8 @@ impl Rank {
         }
     }
 
-    fn of_text(text: &str) -> Option<Self> {
-        text.chars().map(Self::of).max()
+    fn of_text(text: &str) -> Self {
+        text.chars().map(Self::of).fold(Self::Ordinary, Self::max)
     }
 }
 
@@ -154,5 +154,11 @@ mod tests {
     fn a_collection_is_inverted_once() {
         let (first, second) = (characters(CJKOrdering::KR), characters(CJKOrdering::KR));
         assert!(std::ptr::eq(first.unwrap(), second.unwrap()));
+    }
+
+    #[test]
+    fn a_value_of_variation_selectors_alone_is_no_text() {
+        assert_eq!(readable("\u{FE00}\u{E0100}"), None);
+        assert_eq!(readable("一\u{FE00}").as_deref(), Some("一"));
     }
 }

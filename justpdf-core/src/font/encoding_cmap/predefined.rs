@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
 use super::{EncodingCMap, Parsed, named_cmap};
@@ -231,19 +232,19 @@ fn read(bundled: &Bundled) -> EncodingCMap {
     let Parsed {
         mut cmap, use_cmap, ..
     } = EncodingCMap::parse(&inflate(bundled.data));
-    Arc::make_mut(&mut cmap.layers[0]).ascii_except = ascii_except(bundled.name);
+    Arc::make_mut(&mut cmap.layers[0]).ascii_codes = ascii_codes(bundled.name);
     if let Some(parent) = use_cmap.as_deref().and_then(named_cmap) {
         cmap.use_cmap(parent);
     }
     cmap
 }
 
-fn ascii_except(name: &str) -> Option<&'static [u8]> {
+fn ascii_codes(name: &str) -> &'static [RangeInclusive<u8>] {
     match name {
-        "Hiragana" | "Katakana" | "WP-Symbol" => None,
-        "Hankaku" => Some(b"`"),
-        "83pv-RKSJ-H" | "90pv-RKSJ-H" => Some(b"\\"),
-        _ => Some(b""),
+        "Hiragana" | "Katakana" | "WP-Symbol" => &[],
+        "Hankaku" => const { &[b' '..=b'_', b'a'..=b'~'] },
+        "83pv-RKSJ-H" | "90pv-RKSJ-H" => const { &[b' '..=b'[', b']'..=b'~'] },
+        _ => const { &[b' '..=b'~'] },
     }
 }
 
