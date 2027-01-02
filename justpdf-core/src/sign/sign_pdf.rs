@@ -17,7 +17,7 @@ use signature::SignatureEncoding;
 
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject, real_syntax, string_syntax};
-use crate::writer::incremental::UpdateSection;
+use crate::writer::incremental::{UpdateSection, append_object};
 use crate::writer::serialize::serialize_dict;
 
 use super::types::{DigestAlgorithm, SigningOptions};
@@ -303,11 +303,8 @@ fn build_pdf_with_placeholder(
     }
 
     // Write the revised catalog, AcroForm, page and Annots objects
-    for (r, obj) in &revisions {
-        written.push((r.clone(), buf.len()));
-        writeln!(buf, "{} {} obj", r.obj_num, r.gen_num)?;
-        crate::writer::serialize::serialize_object(&mut buf, obj)?;
-        write!(buf, "\nendobj\n")?;
+    for (r, obj) in revisions {
+        append_object(&mut buf, &mut written, r, &obj)?;
     }
 
     UpdateSection {

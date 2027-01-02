@@ -50,7 +50,7 @@ From reading the source (`sign/sign_pdf.rs`), the tests named, probes on 2026-10
 - [Append-only signatures](../invariant/append-only-signatures.md) — the bit set here is what every full rewrite reads.
 
 ## Blast radius
-- [Incremental save](incremental-save.md) — owns the section appended here. The two pick the numbers of their new objects and write them separately, so a defect found there on one side is looked for on the other.
+- [Incremental save](incremental-save.md) — owns the section appended here and `append_object`, which writes the revised catalog, `/AcroForm`, page and `/Annots`. The signature value, whose `/Contents` and `/ByteRange` positions are recorded as it is written, the field and the appearance stream are written in `build_pdf_with_placeholder`. The two pick the numbers of their new objects separately, so a defect found there on one side is looked for on the other.
 - [Xref](xref.md) — reads the appended section through `/Prev`; an entry or `/Size` it misreads hides the signature objects.
 - [Signature appearance](signature-appearance.md) — draws the visible signature from the signer name and reason passed here.
 - [Timestamps](timestamps.md) — the token goes in as an unsigned attribute; it must cover the signature value made here (#180).

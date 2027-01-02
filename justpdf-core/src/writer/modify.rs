@@ -11,7 +11,7 @@ use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::page::TreeStep;
 use crate::parser::PdfDocument;
 use crate::writer::PdfWriter;
-use crate::writer::incremental::UpdateSection;
+use crate::writer::incremental::{UpdateSection, append_object};
 use crate::writer::originals::{ErasedOriginals, OriginalRemoval, PageChange};
 use crate::writer::page::PageBuilder;
 use crate::writer::page_tree::{MovedResources, Objects, PageTree, positions};
@@ -973,8 +973,6 @@ fn each_reference(obj: &PdfObject, is_shown: bool, found: &mut impl FnMut(u32, b
 /// keeps still hold what the redaction erased. Write such a document with a
 /// full save, [`DocumentModifier::build`] or [`DocumentModifier::save`].
 pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Result<Vec<u8>> {
-    use std::io::Write;
-
     if modifier.redactions_applied {
         return Err(crate::error::JustPdfError::RedactionsApplied);
     }
@@ -1071,21 +1069,18 @@ pub fn incremental_save(doc: &PdfDocument, mut modifier: DocumentModifier) -> Re
     );
     let mut written: Vec<(IndirectRef, usize)> = Vec::new();
     for (obj_num, obj) in changed {
-        let gen_num = modifier.writer.generation(*obj_num);
+        let r = modifier.writer.reference_to(*obj_num);
         let write_obj = match security {
             Some(state) => crate::crypto::encrypt_object_for_writing(
                 obj,
                 state,
-                *obj_num,
-                gen_num,
-                Some(*obj_num) == metadata_num,
+                r.obj_num,
+                r.gen_num,
+                Some(r.obj_num) == metadata_num,
             )?,
             None => obj.clone(),
         };
-        written.push((modifier.writer.reference_to(*obj_num), buf.len()));
-        writeln!(buf, "{} {} obj", obj_num, gen_num)?;
-        crate::writer::serialize::serialize_object(&mut buf, &write_obj)?;
-        write!(buf, "\nendobj\n")?;
+        append_object(&mut buf, &mut written, r, &write_obj)?;
     }
 
     UpdateSection {

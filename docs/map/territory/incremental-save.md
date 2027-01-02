@@ -1,7 +1,7 @@
 # Incremental save
 
 ## What it is
-A way of saving that leaves the original bytes untouched and appends the changed objects and a new cross-reference section carrying `/Prev` to the end of the file (inferred, `writer/modify.rs — incremental_save`). Signing needs the original bytes preserved too, so it appends the same way: it writes its objects itself and shares the section, `UpdateSection` ([Signing](signing.md)).
+A way of saving that leaves the original bytes untouched and appends the changed objects and a new cross-reference section carrying `/Prev` to the end of the file (inferred, `writer/modify.rs — incremental_save`). Signing needs the original bytes preserved too, so it appends the same way: it shares `append_object`, which writes an object and records its position, and the section, `UpdateSection` ([Signing](signing.md)).
 
 ## Governing decisions
 - [ADR 0004](../../adr/0004-redaction-never-under-erases.md) — "Incremental save of a document with applied redactions is refused: it appends to the original revision, which still holds what was erased." Built in #213 (Design model, *Refused after redactions*).
@@ -35,7 +35,7 @@ A way of saving that leaves the original bytes untouched and appends the changed
 - **Input size**: bounded by the source document and the modifier. The whole original is copied into the output buffer, and every source object is resolved again for the comparison (inferred).
 
 ## Code
-- `justpdf-core/src/writer/incremental.rs` — `UpdateSection`, `UpdateSection::append_to`, `incremental_trailer`
+- `justpdf-core/src/writer/incremental.rs` — `append_object`, `UpdateSection`, `UpdateSection::append_to`, `incremental_trailer`
 - `justpdf-core/src/writer/object_stream.rs` — `write_xref_stream_object`
 - `justpdf-core/tests/incremental_section_format.rs` — the format of the appended section, for a save and a signature (#559)
 - `justpdf-core/tests/common/updates.rs` — `saved`, `signed`, `assert_signatures_verify` (shared by `tests/leading_bytes.rs` and `tests/incremental_section_format.rs`)
@@ -63,7 +63,7 @@ A way of saving that leaves the original bytes untouched and appends the changed
 
 ## Blast radius
 - [Xref](xref.md) — reads the appended section. It assumes the newest trailer restates every document-level key and that a 65535 free entry hides the earlier object.
-- [Signing](signing.md) — writes its objects by its own code and shares `UpdateSection`, so a change to the section changes both. Both assume the original bytes are carried; when fixing how one writes its objects, check whether the other has the same defect.
+- [Signing](signing.md) — shares `append_object` and `UpdateSection`, so a change to either changes both. It writes the signature value, the field and the appearance stream by its own code, and it picks the numbers of its new objects itself; when fixing either, check whether the other side has the same defect. Both assume the original bytes are carried.
 - [Document modifier](document-modifier.md) — shares `source_objects` as the definition of what was copied, and the guarantee that new numbers never reuse a source number (the 65535 free format depends on it).
 - [Object encryption](object-encryption.md) — appended objects are encrypted with the source key at the writer's generation; a change in how either side derives the object key breaks the appended section.
 - [Redaction](redaction.md) — an incremental save leaves the original bytes, including erased content, in place, so it refuses a modifier on which `apply_redactions` applied a Redact annotation (#213). A new operation that erases content ([Sanitize](sanitize.md), #310) has to set a flag this check reads, or it inherits the leak.

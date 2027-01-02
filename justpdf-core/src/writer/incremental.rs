@@ -3,7 +3,7 @@ use std::io::Write;
 use crate::error::{JustPdfError, Result};
 use crate::object::{IndirectRef, PdfDict, PdfObject};
 use crate::writer::object_stream::write_xref_stream_object;
-use crate::writer::serialize::serialize_dict;
+use crate::writer::serialize::{serialize_dict, serialize_object};
 use crate::xref::{Xref, XrefEntry, is_table_at};
 
 pub(crate) struct UpdateSection<'a> {
@@ -81,6 +81,20 @@ impl UpdateSection<'_> {
             self.previous_startxref,
         )
     }
+}
+
+pub(crate) fn append_object(
+    buf: &mut Vec<u8>,
+    written: &mut Vec<(IndirectRef, usize)>,
+    r: IndirectRef,
+    obj: &PdfObject,
+) -> Result<()> {
+    let at = buf.len();
+    writeln!(buf, "{} {} obj", r.obj_num, r.gen_num)?;
+    serialize_object(buf, obj)?;
+    write!(buf, "\nendobj\n")?;
+    written.push((r, at));
+    Ok(())
 }
 
 const REMOVED: XrefEntry = XrefEntry::Free {
