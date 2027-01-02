@@ -606,34 +606,54 @@ mod tests {
         }
     }
 
+    fn streams_of_images(count: usize) -> Vec<(String, Vec<u8>, usize)> {
+        let wide = format!("BI /W {} /H 1 /BPC 8 /CS /G ID ! EI Q\n", 70 * count);
+        let spaces = vec![b' '; 50 * count];
+        [
+            ("BI /F /A85 ID ! EI Q\n", &b""[..], count),
+            ("BI /F /A85 ID ! EI Q\n", b"~>", count),
+            ("BI /F /RL ID ! EI Q\n", b"", count),
+            ("BI /F /RL ID ! EI Q\n", &[0x80; 130], count),
+            ("BI /F /DCT ID ! EI Q\n", b"", count),
+            ("BI /F /DCT ID ! EI Q\n", b"\xFF\xD9", count),
+            ("BI /F /Fl ID ! EI foo\n", b"", count),
+            ("BI /F /Fl ID ! EI (\n", b"", 1),
+            (&wide, &spaces, count),
+        ]
+        .map(|(image, tail, images)| {
+            let content = [image.repeat(count).as_bytes(), tail].concat();
+            (
+                format!("{image:?} before {} bytes", tail.len()),
+                content,
+                images,
+            )
+        })
+        .into()
+    }
+
     #[test]
     fn many_images_are_read_in_time_linear_in_the_stream() {
-        let a85 = &b"BI /F /A85 ID ! EI Q\n"[..];
-        let run_length = &b"BI /F /RL ID ! EI Q\n"[..];
-        let jpeg = &b"BI /F /DCT ID ! EI Q\n"[..];
-        for (image, tail, images) in [
-            (a85, vec![], 10_000),
-            (a85, b"~>".to_vec(), 10_000),
-            (run_length, vec![], 10_000),
-            (run_length, vec![0x80; 130], 10_000),
-            (jpeg, vec![], 10_000),
-            (jpeg, b"\xFF\xD9".to_vec(), 10_000),
-            (b"BI /F /Fl ID ! EI foo\n", vec![], 10_000),
-            (b"BI /F /Fl ID ! EI (\n", vec![], 1),
-            (
-                b"BI /W 700000 /H 1 /BPC 8 /CS /G ID ! EI Q\n",
-                vec![b' '; 500_000],
-                10_000,
-            ),
-        ] {
-            let content = [image.repeat(10_000), tail].concat();
+        const PARTS: u32 = 8;
+        let time = |parse: Parse, content: &[u8], images: usize| {
+            let start = Instant::now();
+            let ops = parse(content).unwrap();
+            let elapsed = start.elapsed();
+            let read = ops.iter().filter(|op| op.operator == b"BI").count();
+            assert_eq!(read, images);
+            elapsed
+        };
+        let part = streams_of_images(250);
+        let whole = streams_of_images(250 * PARTS as usize);
+        for ((_, part, part_images), (name, whole, images)) in part.iter().zip(&whole) {
             for parse in PARSERS {
-                let start = Instant::now();
-                let ops = parse(&content).unwrap();
-                let name = image.escape_ascii();
-                assert!(start.elapsed() < Duration::from_secs(5), "{name}");
-                let read = ops.iter().filter(|op| op.operator == b"BI").count();
-                assert_eq!(read, images, "{name}");
+                let parts_and_whole = || {
+                    let parts = (0..PARTS).map(|_| time(*parse, part, *part_images));
+                    (parts.sum::<Duration>(), time(*parse, whole, *images))
+                };
+                let is_linear = (0..5)
+                    .map(|_| parts_and_whole())
+                    .any(|(parts, whole)| whole < 3 * parts);
+                assert!(is_linear, "{name}");
             }
         }
     }
