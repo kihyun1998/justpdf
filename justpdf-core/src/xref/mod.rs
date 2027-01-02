@@ -64,24 +64,31 @@ pub fn find_startxref(data: &[u8]) -> Result<usize> {
 ///
 /// `data` is the whole file. Where it has bytes in front of its `%PDF-`
 /// header, its offsets count from the header if `startxref` lands on an xref
-/// section counted from there, and from byte 0 otherwise; [`Xref::origin`]
-/// says which. An offset in an error counts from there too.
+/// section counted from there and the sections can be read from there, and
+/// from byte 0 otherwise; [`Xref::origin`] says which. Where neither can be
+/// read, the error is the one from the header if `startxref` lands there, and
+/// an offset in it counts from the same place.
 pub fn load_xref(data: &[u8]) -> Result<Xref> {
     let startxref = find_startxref(data)?;
-    let origin = find_header(data)
+    let counted_from = |origin: usize| {
+        load_xref_at(&data[origin..], startxref).map(|xref| Xref { origin, ..xref })
+    };
+    let header = find_header(data)
         .map(|(header, _)| header)
-        .filter(|&header| section_starts_at(&data[header..], startxref))
-        .unwrap_or(0);
-    let mut xref = load_xref_at(&data[origin..], startxref)?;
-    xref.origin = origin;
-    Ok(xref)
+        .filter(|&header| header > 0 && section_starts_at(&data[header..], startxref));
+    match header {
+        Some(header) => {
+            counted_from(header).or_else(|refusal| counted_from(0).map_err(|_| refusal))
+        }
+        None => counted_from(0),
+    }
 }
 
 fn section_starts_at(data: &[u8], offset: usize) -> bool {
     let inside_a_word = offset
         .checked_sub(1)
-        .and_then(|before| data.get(before))
-        .is_some_and(|&b| is_pdf_regular(b));
+        .and_then(|before| data.get(before..=offset))
+        .is_some_and(|around| around.iter().all(|&b| is_pdf_regular(b)));
     let Some(section) = data.get(offset..).filter(|_| !inside_a_word) else {
         return false;
     };
@@ -399,6 +406,20 @@ mod tests {
             let from_byte_0 = load_xref_at(file.as_bytes(), offset).unwrap_err();
             assert_eq!(refusal, from_byte_0.to_string(), "{offset}");
         }
+    }
+
+    #[test]
+    fn a_startxref_at_another_object_from_the_header_alone_is_refused_as_from_there() {
+        let file = format!(
+            "{}%PDF-1.7\n7 0 obj\nnull\nendobj\nstartxref\n9\n%%EOF\n",
+            " ".repeat(5)
+        );
+        let refusal = load_xref(file.as_bytes()).unwrap_err().to_string();
+        assert!(load_xref_at(file.as_bytes(), 9).is_err());
+        assert_eq!(
+            refusal,
+            "invalid xref at offset 9: expected xref stream object"
+        );
     }
 
     #[test]

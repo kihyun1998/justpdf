@@ -10,6 +10,7 @@ use justpdf_core::PdfDocument;
 use justpdf_core::sign::{SigningOptions, sign_pdf, verify_all_signatures};
 use justpdf_core::text::extract_all_text_string;
 use justpdf_core::writer::modify::{DocumentModifier, incremental_save};
+use justpdf_core::xref::find_startxref;
 use sections::{Compressed, Entry, File, Free, InUse};
 use signer::{CERT, KEY};
 
@@ -17,6 +18,7 @@ const PAGE: u32 = 3;
 const CONTENT: u32 = 4;
 const CONTAINER: u32 = 5;
 const SECTION: u32 = 6;
+const AFTER_THE_SECTION: u32 = 9;
 
 #[derive(Clone, Copy, Debug)]
 enum CountedFrom {
@@ -34,6 +36,11 @@ const SHAPES: [Shape; 5] = [
     ("table with /Prev", updated_table),
     ("xref stream with /Prev", updated_xref_stream),
     ("hybrid", hybrid),
+];
+
+const STREAM_SHAPES: [Shape; 2] = [
+    ("xref stream", xref_stream),
+    ("xref stream with /Prev", updated_xref_stream),
 ];
 
 fn content(file: &mut File, text: &str) -> (u32, Entry) {
@@ -114,7 +121,7 @@ fn hybrid(file: &mut File) -> usize {
 fn with_leading(
     length: usize,
     counted_from: CountedFrom,
-    shape: fn(&mut File) -> usize,
+    shape: impl Fn(&mut File) -> usize,
 ) -> Vec<u8> {
     let leading = vec![b' '; length];
     let mut file = File::new();
@@ -129,26 +136,88 @@ fn with_leading(
     }
 }
 
+fn landing_from_the_header_on_another_object(
+    line_breaks: usize,
+    shape: fn(&mut File) -> usize,
+) -> Vec<u8> {
+    let mut file = File::new();
+    let section = shape(&mut file);
+    let length = file.bytes.len() - section - line_breaks;
+    let pdf = with_leading(length, Byte0, |file| {
+        let section = shape(file);
+        file.object(AFTER_THE_SECTION, "null");
+        section
+    });
+    let from_the_header = length + find_startxref(&pdf).unwrap();
+    let landing = format!("{}{AFTER_THE_SECTION} 0 obj", "\n".repeat(line_breaks));
+    assert!(pdf[from_the_header..].starts_with(landing.as_bytes()));
+    pdf
+}
+
+fn at_the_line_break(length: usize, shape: fn(&mut File) -> usize) -> Vec<u8> {
+    let pdf = with_leading(length, Header, |file| shape(file) - 1);
+    assert_eq!(pdf[length + find_startxref(&pdf).unwrap()], b'\n');
+    pdf
+}
+
 fn text_of(pdf: &[u8]) -> Result<String, String> {
     let doc = PdfDocument::from_bytes(pdf.to_vec()).map_err(|e| e.to_string())?;
     let text = extract_all_text_string(&doc).map_err(|e| e.to_string())?;
     Ok(text.trim().to_string())
 }
 
+fn assert_all_read_right(files: impl IntoIterator<Item = (String, Vec<u8>)>) {
+    let wrong: Vec<String> = files
+        .into_iter()
+        .map(|(name, pdf)| (name, text_of(&pdf)))
+        .filter(|(_, text)| text.as_deref() != Ok("right"))
+        .map(|(name, text)| format!("{name}: {text:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn a_file_opens_whether_it_counts_from_its_header_or_from_byte_0() {
-    let mut wrong = Vec::new();
+    let mut files = Vec::new();
     for (name, shape) in SHAPES {
         for length in [0, 1, 100, 1000] {
             for counted_from in [Header, Byte0] {
-                let text = text_of(&with_leading(length, counted_from, shape));
-                if text.as_deref() != Ok("right") {
-                    wrong.push(format!("{name}, {length}, {counted_from:?}: {text:?}"));
-                }
+                files.push((
+                    format!("{name}, {length}, {counted_from:?}"),
+                    with_leading(length, counted_from, shape),
+                ));
             }
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_all_read_right(files);
+}
+
+#[test]
+fn a_file_counted_from_byte_0_opens_where_the_header_gives_another_object() {
+    let mut files = Vec::new();
+    for (name, shape) in SHAPES {
+        for line_breaks in [0, 1] {
+            files.push((
+                format!("{name}, {line_breaks} line breaks before the object"),
+                landing_from_the_header_on_another_object(line_breaks, shape),
+            ));
+        }
+    }
+    assert_all_read_right(files);
+}
+
+#[test]
+fn a_startxref_at_the_line_break_before_an_xref_stream_counts_from_the_header() {
+    let mut files = Vec::new();
+    for (name, shape) in STREAM_SHAPES {
+        for length in [0, 1, 5, 100, 1000] {
+            files.push((
+                format!("{name}, {length}"),
+                at_the_line_break(length, shape),
+            ));
+        }
+    }
+    assert_all_read_right(files);
 }
 
 #[test]
@@ -176,10 +245,26 @@ fn signed(pdf: &[u8]) -> Vec<u8> {
     sign_pdf(pdf, KEY, &[CERT], &SigningOptions::default()).unwrap()
 }
 
+fn updated(case: &str, pdf: &[u8], write: Write, signatures: usize, origin: usize) -> Vec<u8> {
+    let written = write(pdf);
+    assert!(written.starts_with(pdf), "{case}");
+    assert_eq!(text_of(&written).as_deref(), Ok("right"), "{case}");
+    let doc = PdfDocument::from_bytes(written.clone()).unwrap();
+    assert!(doc.raw_data() == written, "{case}");
+    assert_eq!(doc.xref.origin, origin, "{case}");
+    let results = verify_all_signatures(&doc).unwrap();
+    assert_eq!(results.len(), signatures, "{case}");
+    for result in results {
+        assert!(result.digest_valid, "{case}: {:?}", result.validity);
+        assert!(result.signature_valid, "{case}: {:?}", result.validity);
+    }
+    written
+}
+
 #[test]
 fn a_save_and_a_signature_keep_every_byte_and_open_again() {
     for (name, shape) in SHAPES {
-        for counted_from in [Header, Byte0] {
+        for (counted_from, origin) in [(Header, 100), (Byte0, 0)] {
             let mut file = with_leading(100, counted_from, shape);
             let steps: [(&str, Write, usize); 4] = [
                 ("signed", signed, 1),
@@ -189,19 +274,32 @@ fn a_save_and_a_signature_keep_every_byte_and_open_again() {
             ];
             for (step, write, signatures) in steps {
                 let case = format!("{name}, {counted_from:?}, {step}");
-                let written = write(&file);
-                assert!(written.starts_with(&file), "{case}");
-                assert_eq!(text_of(&written).as_deref(), Ok("right"), "{case}");
-                let doc = PdfDocument::from_bytes(written.clone()).unwrap();
-                assert!(doc.raw_data() == written, "{case}");
-                let results = verify_all_signatures(&doc).unwrap();
-                assert_eq!(results.len(), signatures, "{case}");
-                for result in results {
-                    assert!(result.digest_valid, "{case}: {:?}", result.validity);
-                    assert!(result.signature_valid, "{case}: {:?}", result.validity);
-                }
-                file = written;
+                file = updated(&case, &file, write, signatures, origin);
             }
         }
+    }
+}
+
+#[test]
+fn a_save_and_a_signature_count_from_the_origin_the_file_opened_with() {
+    for (name, pdf, origin) in [
+        (
+            "table, the header gives another object",
+            landing_from_the_header_on_another_object(0, table),
+            0,
+        ),
+        (
+            "xref stream, the header gives another object",
+            landing_from_the_header_on_another_object(0, xref_stream),
+            0,
+        ),
+        (
+            "xref stream, startxref at the line break",
+            at_the_line_break(100, xref_stream),
+            100,
+        ),
+    ] {
+        updated(&format!("{name}, saved"), &pdf, saved, 0, origin);
+        updated(&format!("{name}, signed"), &pdf, signed, 1, origin);
     }
 }

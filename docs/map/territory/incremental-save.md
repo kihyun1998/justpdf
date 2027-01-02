@@ -34,7 +34,7 @@ A way of saving that leaves the original bytes untouched and appends the changed
 - `justpdf-core/src/error.rs` — `JustPdfError::RedactionsApplied`
 - `justpdf-core/tests/redaction_incremental_save.rs` — `incremental_save_refuses_a_modifier_that_applied_redactions`, `incremental_save_refuses_after_later_edits_too`, `incremental_save_accepts_a_page_without_redact_annotations`, `incremental_save_accepts_a_modifier_whose_redaction_could_not_decode_the_page`, `incremental_save_refuses_a_page_with_redact_annotations_and_no_content`, `build_writes_a_modifier_that_applied_redactions`, `save_writes_a_modifier_that_applied_redactions`, `append_only_with_redactions_applied_saves_only_by_an_opted_in_rewrite`
 - `justpdf-core/src/xref/table.rs` — `defined_generation`
-- `justpdf-core/tests/leading_bytes.rs` — `a_save_and_a_signature_keep_every_byte_and_open_again`
+- `justpdf-core/tests/leading_bytes.rs` — `a_save_and_a_signature_keep_every_byte_and_open_again`, `a_save_and_a_signature_count_from_the_origin_the_file_opened_with`
 - `justpdf-core/tests/integration.rs` — `test_incremental_save_keeps_changed_document_metadata_plain`
 
 ## Reference behaviour
